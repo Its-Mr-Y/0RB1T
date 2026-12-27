@@ -58,6 +58,8 @@ Run a single-writer SQLite + HTTP/1.1 host (loads `winsqlite3.dll` on Windows or
     .\telemetry.exe remote 127.0.0.1:8080 events lumen-1 0
     .\telemetry.exe backup station.db station.bak.db
     .\telemetry.exe restore station.bak.db station_restored.db
+    .\telemetry.exe geometry 0 102
+    .\telemetry.exe maneuver 20
 
 ## Development
 

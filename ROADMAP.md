@@ -50,9 +50,9 @@ T02 needs a versioned save contract before the first write. T03 needs stable obs
 
 ## v0.4 · Shared sky
 
-- [ ] Replace scripted live windows with line-of-sight geometry. Calculate sunlight independently. Keep the original timing fixture for regression tests.
-- [ ] Add one bounded maneuver with a before-and-after forecast, reserve protection and a recovery path.
-- [ ] Give invited operators separate stations. Publish selected observations, reserve relay slots and credit both contributors. Add an observatory relay for solo play.
+- [x] Replace scripted live windows with line-of-sight geometry. Calculate sunlight independently. Keep the original timing fixture for regression tests.
+- [x] Add one bounded maneuver with a before-and-after forecast, reserve protection and a recovery path.
+- [x] Give invited operators separate stations. Publish selected observations, reserve relay slots and credit both contributors. Add an observatory relay for solo play.
 
 **Exit demo** — Two operators on different schedules combine bearings to locate Choir Ridge. Repeat solo. Two competing requests for the same relay slot produce one booking and a useful alternative.
 

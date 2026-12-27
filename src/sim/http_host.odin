@@ -109,7 +109,9 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
         if !has_ep { epoch = now }
         probes_i64, has_pr := json_extract_i64(body, "probes")
         probes := has_pr ? int(probes_i64) : 1
-        err := store_create_station(srv.store, sid, callsign, epoch, ins, probes)
+        ang_i64, has_ang := json_extract_i64(body, "station_angle_deg")
+        angle := has_ang ? f64(ang_i64) : 0.0
+        err := store_create_station(srv.store, sid, callsign, epoch, ins, probes, angle)
         if err == .Already_Exists {
             return HTTP_Response{409, strings.clone(`{"error":"station_already_exists"}`, allocator)}
         }
@@ -117,6 +119,39 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
             return HTTP_Response{500, strings.clone(`{"error":"create_failed"}`, allocator)}
         }
         return HTTP_Response{201, fmt.aprintf(`{{"ok":true,"station_id":"%s","epoch":%d}}`, json_escape(sid), epoch, allocator = allocator)}
+    }
+
+    // POST /v1/relays/book -> exclusive relay slot reservation with conflict alternative
+    if method == "POST" && path == "/v1/relays/book" {
+        rid, ok_r := json_extract_string(body, "relay_id")
+        sid, ok_s := json_extract_string(body, "station_id")
+        pld, ok_p := json_extract_string(body, "payload")
+        rk, ok_k  := json_extract_string(body, "request_key")
+        slot, ok_sl := json_extract_i64(body, "slot_start")
+        if !ok_r || !ok_s || !ok_p || !ok_k || !ok_sl {
+            return HTTP_Response{400, strings.clone(`{"error":"relay_id, station_id, payload, request_key, slot_start required"}`, allocator)}
+        }
+        res, berr := store_book_relay_slot(srv.store, rid, slot, sid, pld, rk, now, context.temp_allocator)
+        if berr != .None {
+            return HTTP_Response{500, strings.clone(`{"error":"relay_booking_failed"}`, allocator)}
+        }
+        code := res.booked ? 200 : 409
+        resp := fmt.aprintf(
+            `{{"booked":%s,"relay_id":"%s","requested_slot":%d,"booked_slot":%d,"owner":"%s","alternative_slot":%d,"message":"%s"}}`,
+            res.booked ? "true" : "false", json_escape(res.relay_id), res.requested_slot, res.booked_slot,
+            json_escape(res.owner_station_id), res.alternative_slot, json_escape(res.message), allocator = allocator)
+        return HTTP_Response{code, resp}
+    }
+
+    // GET /v1/shared/choir-ridge -> triangulation status across published bearings
+    if method == "GET" && path == "/v1/shared/choir-ridge" {
+        cr := store_triangulate_choir_ridge(srv.store, context.temp_allocator)
+        resp := fmt.aprintf(
+            `{{"located":%s,"solo_with_observatory":%s,"contributor_a":"%s","contributor_b":"%s","separation_deg":%.2f,"lat":%.2f,"lon":%.2f}}`,
+            cr.located ? "true" : "false", cr.solo_with_observatory ? "true" : "false",
+            json_escape(cr.contributor_a), json_escape(cr.contributor_b),
+            cr.separation_deg, cr.choir_ridge_lat_deg, cr.choir_ridge_lon_deg, allocator = allocator)
+        return HTTP_Response{200, resp}
     }
 
     // Routes under /v1/stations/{id}/...
@@ -176,6 +211,44 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
                 fc.ack_pending ? "true" : "false", fc.projected_charge, fc.header, fc.complete, fc.latest_send,
                 allocator = allocator)
             return HTTP_Response{200, resp}
+        }
+        if method == "POST" && sub == "publish" {
+            oid, ok_o := json_extract_string(body, "obs_id")
+            if !ok_o {
+                return HTTP_Response{400, strings.clone(`{"error":"obs_id required"}`, allocator)}
+            }
+            perr := store_publish_observation(srv.store, sid, oid, now)
+            if perr == .Not_Found {
+                return HTTP_Response{404, strings.clone(`{"error":"observation_not_delivered_or_not_owned"}`, allocator)}
+            }
+            if perr != .None {
+                return HTTP_Response{500, strings.clone(`{"error":"publish_failed"}`, allocator)}
+            }
+            return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"published":"%s"}}`, json_escape(oid), allocator = allocator)}
+        }
+        if method == "POST" && sub == "observatory" {
+            oid, oerr := store_request_observatory_bearing(srv.store, sid, now)
+            if oerr == .Not_Found {
+                return HTTP_Response{404, strings.clone(`{"error":"station_not_found"}`, allocator)}
+            }
+            if oerr != .None {
+                return HTTP_Response{500, strings.clone(`{"error":"observatory_failed"}`, allocator)}
+            }
+            defer delete(oid)
+            return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"observatory_obs_id":"%s"}}`, json_escape(oid), allocator = allocator)}
+        }
+        if method == "POST" && sub == "maneuver" {
+            rk, ok_k := json_extract_string(body, "request_key")
+            dv_i64, ok_d := json_extract_i64(body, "dv_ms")
+            if !ok_k || !ok_d {
+                return HTTP_Response{400, strings.clone(`{"error":"request_key and dv_ms required"}`, allocator)}
+            }
+            mf, code, _ := store_apply_maneuver(srv.store, sid, rk, f64(dv_i64), now, allocator)
+            resp := fmt.aprintf(
+                `{{"status":"%v","before_radius_km":%.2f,"after_radius_km":%.2f,"before_period_s":%.2f,"after_period_s":%.2f,"projected_charge":%d,"recovery_dv_ms":%.2f}}`,
+                mf.status, mf.before_radius_km, mf.after_radius_km, mf.before_period_s, mf.after_period_s,
+                mf.projected_charge_wh, mf.recovery_dv_ms, allocator = allocator)
+            return HTTP_Response{code, resp}
         }
     }
 

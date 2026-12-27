@@ -127,6 +127,8 @@ main :: proc() {
         fmt.println("  telemetry backup DB DEST         (online SQLite backup)")
         fmt.println("  telemetry restore BAK TARGET_DB  (isolated restore + integrity check)")
         fmt.println("  telemetry remote HOST CMD ...    (snapshot|events|plan|create)")
+        fmt.println("  telemetry geometry [ST_DEG SUN]  (line-of-sight & sunlight windows)")
+        fmt.println("  telemetry maneuver DV_MS [WH]    (before/after bounded burn forecast)")
         fmt.println("  Optional: --at UNIX or TELEMETRY_CLOCK=UNIX for controlled-clock replay.")
         return
     }
@@ -344,6 +346,41 @@ main :: proc() {
         case:
             fail("Unknown remote subcommand. Use health, create, snapshot, events, or plan.")
         }
+    case "geometry":
+        st_deg := 0.0
+        sun_deg := 102.0
+        if len(a) >= 3 {
+            v, ok := strconv.parse_f64(a[2])
+            if !ok { fail("Station angle must be numeric degrees.") }
+            st_deg = v
+        }
+        if len(a) >= 4 {
+            v, ok := strconv.parse_f64(a[3])
+            if !ok { fail("Sun angle must be numeric degrees.") }
+            sun_deg = v
+        }
+        g := sim.compute_orbit_geometry(sim.BASE_ORBIT_R, st_deg, sun_deg)
+        en := sim.project_orbit_energy(g, f64(INITIAL_CHARGE), .Camera)
+        fmt.printf("GEOMETRY   r=%.1f km   Period %.2f s   Station %.1f deg   Sun %.1f deg\n",
+            g.radius_km, g.period_s, g.station_angle_deg, g.sun_angle_deg)
+        fmt.printf("  Radio blackout:  %.1f s .. %.1f s (duration %.1f s)\n", g.blackout_start_s, g.blackout_end_s, g.blackout_duration_s)
+        fmt.printf("  Solar eclipse:   %.1f s .. %.1f s (sunlight %.1f s)\n", g.eclipse_start_s, g.eclipse_end_s, g.sunlight_duration_s)
+        fmt.printf("  North Notch sun: %.1f deg (%s)\n", g.sun_elevation_notch_deg, sim.is_low_sun_lighting(g) ? "LOW SUN WINDOW" : "standard angle")
+        fmt.printf("  Solar budget:    +%.1f Wh sun, -%.1f Wh bus, -%.0f Wh camera -> min %.1f Wh (%s)\n",
+            en.solar_gain_wh, en.avionics_draw_wh, en.instrument_wh, en.min_wh,
+            en.respects_reserve ? "ABOVE 20 Wh RESERVE" : "RESERVE BREACH")
+    case "maneuver":
+        if len(a) != 3 && len(a) != 4 { fail("Usage: telemetry maneuver DV_MS [CURRENT_WH]") }
+        dv, ok_d := strconv.parse_f64(a[2])
+        if !ok_d { fail("Expected numeric delta-v in m/s (e.g. 15 or -12).") }
+        charge := len(a) == 4 ? number(a[3]) : INITIAL_CHARGE
+        mf := sim.forecast_maneuver(sim.BASE_ORBIT_R, charge, dv)
+        fmt.printf("MANEUVER FORECAST   dv %+.1f m/s   Status: %v\n", mf.dv_ms, mf.status)
+        fmt.printf("  Before: r=%.1f km   T=%.2f s   Blackout=%.1f s   Charge=%d Wh\n",
+            mf.before_radius_km, mf.before_period_s, mf.before_blackout_s, mf.before_charge_wh)
+        fmt.printf("  After:  r=%.1f km   T=%.2f s (%+.2f s/orbit)   Blackout=%.1f s   Projected=%d Wh\n",
+            mf.after_radius_km, mf.after_period_s, mf.phase_shift_per_orbit_s, mf.after_blackout_s, mf.projected_charge_wh)
+        fmt.printf("  Recovery: %s (trim %+.1f m/s)\n", mf.recovery_note, mf.recovery_dv_ms)
     case: fail("Run telemetry without arguments for help.")
     }
 }
