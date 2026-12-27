@@ -3,8 +3,16 @@
   "use strict";
   const E = window.OrbitEngine;
   const V3 = window.OrbitViewport3D;
+  const A = window.OrbitAudio || {
+    isOn: () => false, toggle: () => false, playClick: () => {},
+    playLock: () => {}, playSignal: () => {}, playAlert: () => {},
+    playTapeTick: () => {}, updateAmbient: () => {},
+  };
   const D = window.ORBIT_DOSSIERS || {};
   const SAVE_KEY = "0rb1t_workstation_save_v1";
+  const ONBOARD_KEY = "0rb1t_onboarded_v1";
+  const CHECKLIST_KEY = "0rb1t_checklist_v1";
+  const MP_KEY = "0rb1t_multiplayer_cfg_v1";
 
   const APPS = [
     { id: "track",   label: "TRACK" },
@@ -70,6 +78,35 @@
   const stInit = loadOrSeed();
   const wren = stInit.objects.find(o => o.designation === "WREN-01") || stInit.objects[0];
 
+  function loadChecklist() {
+    try {
+      const r = JSON.parse(localStorage.getItem(CHECKLIST_KEY) || "null");
+      if (r && typeof r === "object") return r;
+    } catch (_) {}
+    return { dismissed: false, follow3d: false, classifyUnid: false, claimContract: false, sendCmd: false };
+  }
+  function saveChecklist() {
+    try { localStorage.setItem(CHECKLIST_KEY, JSON.stringify(ui.checklist)); } catch (_) {}
+  }
+
+  function loadMpConfig() {
+    try {
+      const r = JSON.parse(localStorage.getItem(MP_KEY) || "null");
+      if (r && typeof r === "object") return r;
+    } catch (_) {}
+    return { url: "", callsign: stInit.agency.id || "POS-ALPHA", connected: false };
+  }
+  function saveMpConfig() {
+    try { localStorage.setItem(MP_KEY, JSON.stringify({ url: ui.mp.url, callsign: ui.mp.callsign, connected: ui.mp.connected })); } catch (_) {}
+  }
+
+  const mpInit = loadMpConfig();
+  if (mpInit.callsign && mpInit.callsign !== stInit.agency.id) {
+    const oldId = stInit.agency.id;
+    stInit.agency.id = mpInit.callsign;
+    for (const o of stInit.objects) if (o.owner === oldId) o.owner = mpInit.callsign;
+  }
+
   const ui = {
     st: stInit,
     cam: V3.createCamera(),
@@ -83,15 +120,161 @@
     catPage: 0,
     archiveFilter: "ALL",
     trajectDest: "Jupiter",
+    trajectVisitorId: null,
+    maneuverNode: { pro: 0, nrm: 0, rad: 0 },
+    shuttleAstId: null,
+    shuttleStnId: null,
     launchTarget: "Jupiter",
     bp: {
       name: "0RB1T-JOVE-1", bus: "DeepSpace", prop: "HallIon", propKg: 2400,
       instruments: ["Optical", "MassSpec", "RelayDish"], launcher: "Medium",
     },
     autonomy: { capture: true, survey: true, minePt: true, evade: true, safeMode: true },
+    checklist: loadChecklist(),
+    mp: {
+      url: mpInit.url || "",
+      callsign: stInit.agency.id || "POS-ALPHA",
+      connected: Boolean(mpInit.connected && mpInit.url),
+      status: mpInit.connected && mpInit.url ? "CONNECTING..." : "SOLO OFFLINE",
+      agencies: [],
+      lastSyncMs: 0,
+      seenRemoteSeq: 0,
+    },
+    lastEventSeqSeen: stInit.nextEventSeq || 0,
     msg: "Drag 3D to orbit · Scroll to zoom · Double-click any dot to follow.",
   };
   if (!APPS.some(a => a.id === ui.app)) ui.app = "track";
+
+  function markMilestone(key) {
+    if (!ui.checklist[key]) {
+      ui.checklist[key] = true;
+      saveChecklist();
+    }
+  }
+
+  // ---- LIVE SHARED MULTIPLAYER UNIVERSE CLIENT (Odin `0rb1t serve` or Cloudflare Worker + D1) ----
+  function mpBaseUrl() {
+    return String(ui.mp.url || "").trim().replace(/\/+$/, "");
+  }
+
+  async function mpPostAction(payload) {
+    const base = mpBaseUrl();
+    if (!base || !ui.mp.connected) return null;
+    try {
+      const res = await fetch(`${base}/api/v1/universe/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({
+          agency_id: ui.st.agency.id,
+          name: ui.st.agency.name,
+          funds_usd: Math.round(ui.st.agency.funds),
+        }, payload)),
+      });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function mpPushOwnFleet() {
+    const mine = ui.st.objects.filter(o => o.alive && o.owner === ui.st.agency.id && !o.remoteSyncKey).slice(0, 12);
+    for (const o of mine) {
+      await mpPostAction({
+        action: o.isRelay ? "deploy_relay" : "sync_craft",
+        sync_key: `${ui.st.agency.id}:${o.designation}`,
+        designation: o.designation,
+        kind: o.kind,
+        parent: o.orbit.parent,
+        a_km: o.orbit.a,
+        e: o.orbit.e,
+        i_rad: o.orbit.i,
+        lan_rad: o.orbit.lan,
+        argp_rad: o.orbit.argp,
+        m0_rad: o.orbit.m0,
+        orbit_epoch_s: Math.round(o.orbit.epoch),
+        is_relay: o.isRelay ? 1 : 0,
+        relay_disc: o.relayDisc || 0,
+        dv_ms: o.dv || 0,
+      });
+    }
+  }
+
+  async function mpSyncNow(pushFleet = false) {
+    const base = mpBaseUrl();
+    if (!base) {
+      ui.mp.connected = false;
+      ui.mp.status = "SOLO OFFLINE";
+      return false;
+    }
+    try {
+      const hRes = await fetch(`${base}/api/v1/universe/health`);
+      if (!hRes.ok) throw new Error("health");
+      await mpPostAction({ action: "register_agency" });
+      if (pushFleet) await mpPushOwnFleet();
+
+      const sRes = await fetch(`${base}/api/v1/universe/state`);
+      if (!sRes.ok) throw new Error("state");
+      const data = await sRes.json();
+      ui.mp.agencies = Array.isArray(data.agencies) ? data.agencies : [];
+      ui.mp.lastSyncMs = Date.now();
+      ui.mp.status = `UPLINK ACTIVE · ${ui.mp.agencies.length} AGENC${ui.mp.agencies.length === 1 ? "Y" : "IES"}`;
+
+      // Merge remote players' spacecraft & relays directly into the live 3D universe!
+      const remObjs = Array.isArray(data.objects) ? data.objects : [];
+      for (const ro of remObjs) {
+        if (!ro.sync_key || ro.owner_agency === ui.st.agency.id) continue;
+        if (!E.BODIES[ro.parent]) continue;
+        let existing = ui.st.objects.find(o => o.remoteSyncKey === ro.sync_key);
+        const orb = {
+          parent: ro.parent, a: Number(ro.a_km) || 7000, e: Number(ro.e) || 0.01,
+          i: Number(ro.i_rad) || 0.2, lan: Number(ro.lan_rad) || 0, argp: Number(ro.argp_rad) || 0,
+          m0: Number(ro.m0_rad) || 0, epoch: Number(ro.orbit_epoch_s) || ui.st.nowS,
+        };
+        if (existing) {
+          existing.orbit = orb;
+          existing.isRelay = Boolean(ro.is_relay);
+          existing.relayDisc = Number(ro.relay_disc) || 0;
+          existing.dv = Number(ro.dv_ms) || 0;
+          existing.alive = true;
+        } else {
+          const nid = ui.st.nextId++;
+          ui.st.objects.push({
+            id: nid, remoteSyncKey: ro.sync_key,
+            designation: ro.designation || `REM-${nid}`, unid: `UNID-${String(nid).padStart(4, "0")}`,
+            kind: ro.kind === "STN" ? "STN" : "PRB", trueKind: ro.kind === "STN" ? "STN" : "PRB",
+            orbit: orb, mass: 1400, radiusM: 4, spectral: "A-Type (Al-Ti Spacecraft Alloy)",
+            assay: { pt: 0, fe: 20, h2o: 0, ree: 10, salvage: 0 }, health: 100,
+            owner: ro.owner_agency, isRelay: Boolean(ro.is_relay), relayDisc: Number(ro.relay_disc) || 0,
+            relayRange: ro.is_relay ? 1e9 : 250000, transponder: `NET-${ro.owner_agency}`, dv: Number(ro.dv_ms) || 2000, alive: true,
+          });
+          ui.st.knowledge[nid] = { level: 3, sigma: 1.5, obsCnt: 3, cat: true, lastObs: ui.st.nowS };
+        }
+      }
+
+      // Merge remote first-discovery claims
+      for (const rd of (Array.isArray(data.discoveries) ? data.discoveries : [])) {
+        const match = ui.st.objects.find(o => o.unid === rd.unid_code || o.designation === rd.true_name);
+        if (match && !match.discoveredBy) match.discoveredBy = rd.discovered_by;
+      }
+
+      // Merge newly arrived remote events into ARCHIVE
+      const remEvs = Array.isArray(data.events) ? data.events.slice().reverse() : [];
+      for (const rev of remEvs) {
+        if ((rev.seq || 0) <= ui.mp.seenRemoteSeq) continue;
+        ui.mp.seenRemoteSeq = rev.seq;
+        if (rev.agency_id === ui.st.agency.id) continue;
+        E.pushEvent(ui.st, ui.st.nowS, rev.kind || "RELAY", 0, `[LIVE NET] ${rev.headline}`, rev.detail || `Synced from ${rev.agency_id}`);
+      }
+      saveState();
+      if (ui.app === "network" || ui.app === "archive") renderAll();
+      return true;
+    } catch (_) {
+      ui.mp.status = "UNREACHABLE (SOLO FALLBACK)";
+      if (ui.app === "network") renderAll();
+      return false;
+    }
+  }
 
   function findObj(id) { return ui.st.objects.find(o => o.id === id); }
 
@@ -154,7 +337,7 @@
       const b = document.createElement("button");
       b.textContent = a.label;
       if (ui.app === a.id) b.classList.add("active");
-      b.onclick = () => { ui.app = a.id; location.hash = a.id; renderAll(); };
+      b.onclick = () => { A.playClick(); ui.app = a.id; location.hash = a.id; renderAll(); };
       dock.appendChild(b);
     }
   }
@@ -224,10 +407,18 @@
       if (!obj.discoveredBy && obj.kind !== "MOON" && obj.kind !== "STN") {
         obj.discoveredBy = ui.st.agency.id; rew += 120000;
         E.pushEvent(ui.st, now, "DISCOVERY", obj.id, `First discovery logged: ${obj.unid}`, `${ui.st.agency.id} established initial track (1-way LT ${lt.toFixed(1)} s).`);
+        if (ui.mp.connected) {
+          mpPostAction({
+            action: "claim_discovery",
+            request_key: `disc-${ui.st.agency.id}-${obj.unid}`,
+            object_key: obj.unid, unid_code: obj.unid, true_name: obj.designation,
+          });
+        }
       }
       rew = Math.round(rew * sMult);
       ui.st.knowledge[obj.id] = cur;
       ui.st.agency.funds += rew; ui.st.agency.scienceSold += rew;
+      A.playSignal();
       setMsg(`Fix acquired on ${E.visibleName(ui.st, obj)} · LVL ${cur.level}/4 · sigma ${cur.sigma.toFixed(1)} km · +${fmtMoney(rew)}`);
     } else if (kind === "survey") {
       if (obj.kind === "UNID") {
@@ -236,12 +427,15 @@
         ui.st.knowledge[obj.id] = { level: 4, sigma: 0.5, obsCnt: 3, cat: true, lastObs: now };
         const rew = Math.round(175000 * sMult);
         ui.st.agency.funds += rew; ui.st.agency.scienceSold += rew;
+        markMilestone("classifyUnid");
+        A.playSignal();
         E.pushEvent(ui.st, now, "CLASSIFIED", obj.id, `${obj.unid} classified as ${obj.kind} (${obj.designation})`, `Trajectory fit & spectral return verified by ${ui.st.agency.id}.`);
         setMsg(`Classified ${obj.unid} as ${obj.designation} (+${fmtMoney(rew)}).`);
       } else {
         ui.st.knowledge[obj.id] = { level: 4, sigma: 0.4, obsCnt: 4, cat: true, lastObs: now };
         const rew = Math.round((90000 + obj.assay.pt * 1500) * sMult);
         ui.st.agency.funds += rew; ui.st.agency.scienceSold += rew;
+        A.playSignal();
         if (obj.kind === "AST" && obj.assay.pt >= 100) {
           E.pushEvent(ui.st, now, "PLATINUM", obj.id, `Platinum-rich asteroid surveyed: ${obj.designation} (${obj.assay.pt.toFixed(1)} ppm Pt)`, `M-type metallic assay confirmed (${obj.assay.fe.toFixed(1)}% Fe).`);
         }
@@ -307,7 +501,9 @@
     if (!obj || !obj.alive) return;
     ui.selectedObjId = obj.id;
     V3.focusObject(ui.cam, ui.st, obj);
-    // Automatically step playback to 10x/60x if paused so user immediately sees it moving through space
+    markMilestone("follow3d");
+    A.playLock();
+    // Automatically step playback to 1x if paused so user immediately sees it moving through space
     if (ui.timeRate === 0) ui.timeRate = 1;
     setMsg(`3D lock: ${E.visibleName(ui.st, obj)} · Drag to orbit · Pinch/scroll zoom · ESC release.`);
     if (ui.app !== "track") {
@@ -329,6 +525,7 @@
           <div class="vp-hud-top">
             <div class="vp-title" id="vp-title">EARTH LEO <span class="slash">/</span> 3D ORBITAL PROFILE</div>
             <div class="vp-controls">
+              <button class="btn sm ${A.isOn() ? "on" : ""}" id="btn-audio" title="Toggle procedural console audio">Audio ${A.isOn() ? "on" : "off"}</button>
               <button class="btn sm ${ui.cam.gridOn ? "on" : ""}" id="btn-grid">Grid ${ui.cam.gridOn ? "on" : "off"}</button>
               <button class="btn sm ${ui.cam.orbitsOn ? "on" : ""}" id="btn-orbits">Orbits ${ui.cam.orbitsOn ? "on" : "off"}</button>
               <button class="btn sm" id="btn-reset3d">Reset 3D</button>
@@ -365,8 +562,13 @@
       bar.appendChild(b);
     }
 
-    document.getElementById("btn-grid").onclick = () => { ui.cam.gridOn = !ui.cam.gridOn; renderTrack(ws); };
-    document.getElementById("btn-orbits").onclick = () => { ui.cam.orbitsOn = !ui.cam.orbitsOn; renderTrack(ws); };
+    document.getElementById("btn-audio").onclick = () => {
+      const on = A.toggle();
+      setMsg(on ? "Console WebAudio synthesis online." : "Console audio muted.");
+      renderTrack(ws);
+    };
+    document.getElementById("btn-grid").onclick = () => { A.playClick(); ui.cam.gridOn = !ui.cam.gridOn; renderTrack(ws); };
+    document.getElementById("btn-orbits").onclick = () => { A.playClick(); ui.cam.orbitsOn = !ui.cam.orbitsOn; renderTrack(ws); };
     document.getElementById("btn-reset3d").onclick = () => {
       if (ui.cam.focusObjId != null) {
         const fo = findObj(ui.cam.focusObjId);
@@ -416,8 +618,9 @@
     const velKmS = E.vLen(oRel.v);
     const perH = E.keplerPeriod(obj.orbit) / 3600;
     const isFocused = ui.cam.focusObjId === obj.id;
-    const statusText = !obj.alive ? "DESTROYED" : (obj.kind === "UNID" ? "UNIDENTIFIED" : (obj.health < 70 ? "DEGRADED" : (isFocused ? "3D LOCK" : "LINK UP")));
-    const statusCls = !obj.alive ? "crit" : (obj.kind === "UNID" || obj.health < 70 ? "warn" : "");
+    const elLink = V3.computeEclipseAndLink(ui.st, obj, ui.st.nowS);
+    const statusText = !obj.alive ? "DESTROYED" : (obj.kind === "UNID" ? "UNIDENTIFIED" : (!elLink.linkOk ? "NO CONTACT" : (obj.health < 70 ? "DEGRADED" : (isFocused ? "3D LOCK" : "LINK UP"))));
+    const statusCls = !obj.alive ? "crit" : (obj.kind === "UNID" || obj.health < 70 || !elLink.linkOk ? "warn" : "");
 
     const titleEl = document.getElementById("vp-title");
     if (titleEl) {
@@ -465,8 +668,22 @@
 
     const recentEvents = ui.st.events.slice(-4).reverse();
     const warns = (ui.st.warnings || []).slice(0, 2);
+    const cl = ui.checklist;
+    const allClDone = cl.follow3d && cl.classifyUnid && cl.claimContract && cl.sendCmd;
+    const showChecklist = !cl.dismissed && !allClDone;
 
     insp.innerHTML = `
+      ${showChecklist ? `
+        <div class="checklist-box" id="shift-checklist">
+          <div class="checklist-head">
+            <span>SHIFT B // ORIENTATION</span>
+            <button class="btn sm" id="cl-dismiss" style="padding:1px 5px;font-size:9px;">HIDE</button>
+          </div>
+          <div class="checklist-item ${cl.follow3d ? "done" : ""}"><span>${cl.follow3d ? "✓" : "○"}</span><span>Double-tap any dot or zoom in 3D</span></div>
+          <div class="checklist-item ${cl.classifyUnid ? "done" : ""}"><span>${cl.classifyUnid ? "✓" : "○"}</span><span>Observe &amp; classify a UNID track</span></div>
+          <div class="checklist-item ${cl.claimContract ? "done" : ""}"><span>${cl.claimContract ? "✓" : "○"}</span><span>Verify &amp; claim an AGENCY contract</span></div>
+          <div class="checklist-item ${cl.sendCmd ? "done" : ""}"><span>${cl.sendCmd ? "✓" : "○"}</span><span>Plot a TRAJECT burn or FLIGHT command</span></div>
+        </div>` : ""}
       <div class="insp-header">
         <span class="obj-name">${vis}</span>
         <span class="obj-status ${statusCls}">${statusText}</span>
@@ -476,6 +693,8 @@
         <div class="kv-row"><span class="k">Altitude</span><span class="v">${altKm >= 1e6 ? (altKm / E.AU_KM).toFixed(3) + " AU" : altKm.toFixed(1) + " km"}</span></div>
         <div class="kv-row"><span class="k">Orbital speed</span><span class="v">${velKmS.toFixed(2)} km/s</span></div>
         <div class="kv-row"><span class="k">One-way delay</span><span class="v">${lt < 120 ? lt.toFixed(1) + " s" : (lt / 60).toFixed(2) + " min"}</span></div>
+        <div class="kv-row"><span class="k">Illumination</span><span class="v ${elLink.inEclipse ? "sig" : ""}" id="insp-sun">${elLink.sunLabel}</span></div>
+        <div class="kv-row"><span class="k">RF Telemetry</span><span class="v ${elLink.linkOk ? (elLink.viaRelay ? "ok" : "") : "sig"}" id="insp-link">${elLink.linkLabel}</span></div>
         <div class="kv-row"><span class="k">Bus integrity</span><span class="v ${obj.health < 70 ? "sig" : ""}">${Math.round(obj.health)}%</span></div>
       </div>
 
@@ -507,9 +726,11 @@
       el.onclick = () => focusSelectedInTrack(Number(el.getAttribute("data-focus")));
     });
 
-    document.getElementById("seg-track").onclick = () => { ui.inspMode = "track"; updateTrackInspector(); };
-    document.getElementById("seg-survey").onclick = () => { ui.inspMode = "survey"; updateTrackInspector(); };
-    document.getElementById("seg-ops").onclick = () => { ui.inspMode = "ops"; updateTrackInspector(); };
+    const clDismiss = document.getElementById("cl-dismiss");
+    if (clDismiss) clDismiss.onclick = () => { A.playClick(); ui.checklist.dismissed = true; saveChecklist(); updateTrackInspector(); };
+    document.getElementById("seg-track").onclick = () => { A.playClick(); ui.inspMode = "track"; updateTrackInspector(); };
+    document.getElementById("seg-survey").onclick = () => { A.playClick(); ui.inspMode = "survey"; updateTrackInspector(); };
+    document.getElementById("seg-ops").onclick = () => { A.playClick(); ui.inspMode = "ops"; updateTrackInspector(); };
     document.getElementById("insp-cta").onclick = ctaFn;
     document.getElementById("q-obs").onclick = () => doAction("observe", obj.id);
     document.getElementById("q-cat").onclick = () => { ui.app = "catlog"; location.hash = "catlog"; renderAll(); };
@@ -649,6 +870,11 @@
               </div>
             </div>
             <div class="sec-rule">
+              <div class="sec-label"><span>AUTOMATED MINING SHUTTLE LOOPS (OFFLINE HAULS)</span><span class="dim">${(ui.st.shuttleLoops || []).filter(s => s.active).length} ACTIVE</span></div>
+              <div class="toolbar" id="flt-shuttle-bar" style="margin-bottom:8px;"></div>
+              <div id="flt-shuttles" style="margin-bottom:10px;"></div>
+            </div>
+            <div class="sec-rule">
               <div class="sec-label"><span>SPEED-OF-LIGHT SIGNAL QUEUE</span><span class="dim">${(ui.st.cmdQueue || []).filter(c => !c.executed).length} IN FLIGHT</span></div>
               <div id="flt-cmds" style="margin-bottom:10px;"></div>
               <div class="sec-label"><span>ACTIVE TRANSFERS</span><span class="dim">${ui.st.transfers.length}</span></div>
@@ -687,21 +913,75 @@
       document.getElementById("fl-trj").onclick = () => { ui.app = "traject"; location.hash = "traject"; renderAll(); };
       document.getElementById("fl-evade").onclick = () => {
         const res = E.queueCommand(ui.st, prb.id, "EVADE", { dv1: 12 });
+        markMilestone("sendCmd"); A.playSignal();
         saveState(); setMsg(res.msg); renderAll();
       };
       document.getElementById("fl-rel").onclick = () => {
         const res = E.queueCommand(ui.st, prb.id, "TOGGLE_RELAY", {});
+        markMilestone("sendCmd"); A.playSignal();
+        if (ui.mp.connected && res.immediate) mpPushOwnFleet();
         saveState(); setMsg(res.msg); renderAll();
       };
       document.getElementById("fl-coop").onclick = () => {
         const riv = ui.st.objects.find(o => o.alive && o.kind === "PRB" && o.owner !== ui.st.agency.id);
         if (riv) {
           const rLt = E.vDist(eP, E.objHelio(riv.orbit, ui.st.nowS).p) / E.C_KM_S;
-          ui.st.agency.funds += 40000; saveState();
+          ui.st.agency.funds += 40000; A.playSignal(); saveState();
           setMsg(`Linked with ${riv.designation} (${riv.owner}), 1-way LT ${rLt.toFixed(1)} s (+$40k).`);
           renderAll();
         }
       };
+
+      // Automated Mining Shuttle Loop assignment & live ledger
+      const shBar = document.getElementById("flt-shuttle-bar");
+      const shList = document.getElementById("flt-shuttles");
+      const candAsts = ui.st.objects.filter(o => o.alive && o.kind === "AST" && (o.oreRemKg == null || o.oreRemKg > 0))
+        .sort((a, b) => (b.assay.pt || 0) - (a.assay.pt || 0)).slice(0, 18);
+      const myStns = ui.st.objects.filter(o => o.alive && o.kind === "STN" && o.owner === ui.st.agency.id);
+      if (shBar && candAsts.length > 0 && myStns.length > 0) {
+        if (!ui.shuttleAstId || !candAsts.some(a => a.id === ui.shuttleAstId)) ui.shuttleAstId = candAsts[0].id;
+        if (!ui.shuttleStnId || !myStns.some(s => s.id === ui.shuttleStnId)) ui.shuttleStnId = myStns[0].id;
+        const selAst = document.createElement("select"); selAst.className = "mono-select";
+        for (const a of candAsts) {
+          const opt = document.createElement("option");
+          opt.value = a.id;
+          const k = ui.st.knowledge[a.id];
+          opt.textContent = `${a.designation} (${k && k.level >= 4 ? `Pt ${a.assay.pt.toFixed(0)}ppm` : "unassayed"} · ${Math.round((a.oreRemKg || 40000) / 1000)}t)`;
+          if (a.id === ui.shuttleAstId) opt.selected = true;
+          selAst.appendChild(opt);
+        }
+        selAst.onchange = () => { ui.shuttleAstId = Number(selAst.value); };
+        const selStn = document.createElement("select"); selStn.className = "mono-select";
+        for (const s of myStns) {
+          const opt = document.createElement("option");
+          opt.value = s.id; opt.textContent = `${s.designation} (Ref:${s.modules?.refinery || 0})`;
+          if (s.id === ui.shuttleStnId) opt.selected = true;
+          selStn.appendChild(opt);
+        }
+        selStn.onchange = () => { ui.shuttleStnId = Number(selStn.value); };
+        const btnSh = document.createElement("button");
+        btnSh.className = "btn sm on"; btnSh.textContent = "ASSIGN SHUTTLE LOOP";
+        btnSh.onclick = () => {
+          const r = E.createShuttleLoop(ui.st, prb.id, ui.shuttleAstId, ui.shuttleStnId);
+          if (r.ok) { markMilestone("sendCmd"); A.playSignal(); }
+          saveState(); setMsg(r.msg); renderAll();
+        };
+        shBar.append(selAst, selStn, btnSh);
+      } else if (shBar) {
+        shBar.innerHTML = `<span class="dim">Build/own an orbital station in AGENCY to receive automated mining shuttles.</span>`;
+      }
+      if (shList) {
+        const loops = (ui.st.shuttleLoops || []).filter(s => s.active);
+        shList.innerHTML = loops.length === 0
+          ? `<div class="dim" style="font-size:11px;">No automated shuttle loops active. Assigned rigs haul 2,500 kg/day offline until the vein depletes.</div>`
+          : loops.map(lp => `<div class="ev-row" style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div><div class="h">LOOP#${lp.id} ${lp.probeName}: ${lp.astName} ↔ ${lp.stnName}</div><div class="d">Hauled ${Math.round(lp.totalKg).toLocaleString()} kg · Revenue +${fmtMoney(lp.totalRev)}</div></div><button class="btn sm" data-stop-sh="${lp.id}">STOP</button></div>`).join("");
+        shList.querySelectorAll("[data-stop-sh]").forEach(btn => {
+          btn.onclick = () => {
+            E.cancelShuttleLoop(ui.st, Number(btn.getAttribute("data-stop-sh")));
+            A.playClick(); saveState(); setMsg("Automated mining shuttle loop halted."); renderAll();
+          };
+        });
+      }
       const cmds = (ui.st.cmdQueue || []).filter(c => !c.executed);
       const cmdEl = document.getElementById("flt-cmds");
       if (cmdEl) {
@@ -724,60 +1004,228 @@
     }
   }
 
-  // ---- APP 4: TRAJECT ----
+  // ---- APP 4: TRAJECT (Interactive Maneuver Node Editor + Gravity-Assist Slingshot + Interstellar Intercept) ----
   function renderTraject(ws) {
     ws.className = "workspace split-ref";
+    const visitors = ui.st.objects.filter(o => o.alive && o.orbit.e >= 1.0 && o.orbit.parent === "Sun");
+    const activeVisitor = ui.trajectDest === "VISITOR"
+      ? (visitors.find(v => v.id === ui.trajectVisitorId) || visitors[0] || null)
+      : null;
+    if (ui.trajectDest === "VISITOR" && !activeVisitor) ui.trajectDest = "Jupiter";
+
     const dest = ui.trajectDest;
+    const isSlingshot = dest === "SLINGSHOT";
+    const isVisitor = dest === "VISITOR" && activeVisitor != null;
     const isLocal = dest === "Earth" || dest === "Moon";
     const parent = isLocal ? "Earth" : "Sun";
     const r1 = isLocal ? 6820 : E.BODIES.Earth.orbit.a;
-    const r2 = dest === "Earth" ? 42164 : (dest === "Moon" ? 384400 : E.BODIES[dest].orbit.a);
-    const plan = E.hohmann(parent, r1, r2);
+
+    let r2, plan, titleLbl, destBodyActual;
+    if (isSlingshot) {
+      // Earth -> Mars gravity-assist slingshot -> Jupiter (lower departure+capture delta-v via Mars Oberth/flyby bend)
+      const leg1 = E.hohmann("Sun", E.BODIES.Earth.orbit.a, E.BODIES.Mars.orbit.a);
+      const directJup = E.hohmann("Sun", E.BODIES.Earth.orbit.a, E.BODIES.Jupiter.orbit.a);
+      r2 = E.BODIES.Jupiter.orbit.a;
+      destBodyActual = "Jupiter";
+      titleLbl = "MARS SLINGSHOT → JUPITER";
+      plan = {
+        parent: "Sun", r1, r2,
+        dv1: Math.round(leg1.dv1 * 1.18),
+        dv2: Math.round(directJup.dv2 * 0.72),
+        total: Math.round(leg1.dv1 * 1.18 + directJup.dv2 * 0.72),
+        tof: Math.round(leg1.tof + directJup.tof * 0.88),
+        aT: 0.5 * (r1 + r2),
+        eT: Math.abs(r2 - r1) / (r1 + r2),
+        assistBody: "Mars",
+        savedDv: Math.round(directJup.total - (leg1.dv1 * 1.18 + directJup.dv2 * 0.72)),
+      };
+    } else if (isVisitor) {
+      const vState = E.objHelio(activeVisitor.orbit, ui.st.nowS);
+      const vDistSun = Math.max(0.5 * E.AU_KM, Math.min(8 * E.AU_KM, E.vLen(vState.p)));
+      const h = E.hohmann("Sun", r1, vDistSun);
+      r2 = vDistSun;
+      destBodyActual = "Sun";
+      titleLbl = `INTERCEPT ${activeVisitor.designation}`;
+      plan = {
+        parent: "Sun", r1, r2,
+        dv1: Math.round(h.dv1 + 1400),
+        dv2: Math.round(h.dv2 + 900),
+        total: Math.round(h.dv1 + h.dv2 + 2300),
+        tof: Math.max(14 * E.DAY_S, Math.round(h.tof * 0.65)),
+        aT: h.aT, eT: h.eT,
+      };
+    } else {
+      r2 = dest === "Earth" ? 42164 : (dest === "Moon" ? 384400 : E.BODIES[dest].orbit.a);
+      destBodyActual = dest;
+      titleLbl = dest === "Earth" ? "EARTH GEO" : E.BODIES[dest].name.toUpperCase();
+      plan = E.hohmann(parent, r1, r2);
+    }
+
     const prb = findObj(ui.selectedProbeId);
-    const canCap = prb && (prb.dv || 0) >= plan.total;
-    const canFly = prb && (prb.dv || 0) >= plan.dv1;
+    const mn = ui.maneuverNode;
+
+    // Evaluate live perturbed maneuver-node Kepler orbit!
+    function computePerturbed() {
+      const mu = E.BODIES[parent].mu;
+      const vDepBase = Math.sqrt(mu * (2 / r1 - 1 / plan.aT));
+      const vPro = vDepBase + mn.pro / 1000;
+      const vRad = mn.rad / 1000;
+      const vNrm = mn.nrm / 1000;
+      const orb = E.stateToKepler(parent, [r1, 0, 0], [vRad, vPro, vNrm], ui.st.nowS);
+      const trimDv = Math.hypot(mn.pro, mn.nrm, mn.rad);
+      const effDv1 = Math.max(50, plan.dv1 + mn.pro * 0.6 + Math.hypot(mn.nrm, mn.rad));
+      const effTotal = effDv1 + plan.dv2;
+      const periKm = orb.e < 1 ? orb.a * (1 - orb.e) : Math.abs(orb.a) * (orb.e - 1);
+      const apoKm = orb.e >= 1 ? Infinity : orb.a * (1 + orb.e);
+      return { orb, trimDv, effDv1, effTotal, periKm, apoKm };
+    }
+    const pert = computePerturbed();
+    const canCap = prb && (prb.dv || 0) >= pert.effTotal;
+    const canFly = prb && (prb.dv || 0) >= pert.effDv1;
 
     ws.innerHTML = `
       <section class="pane viewport-pane">
-        <div class="pane-head"><span class="title">TRAJECT // HOHMANN TRANSFER PLOT</span><span class="meta">${E.BODIES[parent].name.toUpperCase()} FRAME</span></div>
+        <div class="pane-head"><span class="title">TRAJECT // MANEUVER NODE PLANNER</span><span class="meta">${E.BODIES[parent].name.toUpperCase()} FRAME</span></div>
         <div class="pane-body flush"><canvas class="plot-canvas" id="trj-canvas" style="flex:1;border:none;"></canvas></div>
-        <div class="vp-legend"><span class="leg-fix">□ DEPARTURE ORBIT</span><span class="leg-pred">- - TRANSFER ELLIPSE</span><span>NOT TO SCALE</span></div>
+        <div class="vp-legend"><span class="leg-fix">□ DEPARTURE / TARGET</span><span class="leg-pred">- - LIVE PERTURBED TRAJECTORY</span><span>INTERACTIVE ΔV NODE</span></div>
       </section>
       <aside class="pane">
         <div class="pane-body">
-          <div class="insp-header"><span class="obj-name">${dest === "Earth" ? "EARTH GEO" : E.BODIES[dest].name.toUpperCase()}</span><span class="obj-status">${(plan.tof / E.DAY_S).toFixed(1)} d</span></div>
+          <div class="insp-header"><span class="obj-name">${titleLbl}</span><span class="obj-status">${(plan.tof / E.DAY_S).toFixed(1)} d</span></div>
           <div class="toolbar" id="trj-dests"></div>
-          <div class="kv-list" style="margin-top:10px;">
-            <div class="kv-row"><span class="k">Departure burn</span><span class="v">${plan.dv1.toFixed(1)} m/s</span></div>
+          ${isSlingshot ? `<div class="dossier-box" style="margin:6px 0 10px;"><b>GRAVITY ASSIST:</b> Mars flyby hyperbola bends heliocentric velocity, saving ~<b>${plan.savedDv} m/s</b> vs direct Hohmann transfer.</div>` : ""}
+          ${isVisitor ? `<div class="dossier-box" style="margin:6px 0 10px;border-color:var(--signal);"><b class="sig">HYPERBOLIC VISITOR (e=${activeVisitor.orbit.e.toFixed(2)}):</b> Time-limited fast intercept before solar escape!</div>` : ""}
+          <div class="sec-rule" style="margin-top:8px;padding-top:8px;">
+            <div class="sec-label"><span>MANEUVER NODE TRIM (LIVE)</span><button class="btn sm" id="mn-zero" style="padding:1px 6px;font-size:9px;">ZERO TRIM</button></div>
+            <div class="range-row"><div class="range-head"><span>PROGRADE Δv</span><b id="mn-pro-v">${mn.pro >= 0 ? "+" : ""}${mn.pro} m/s</b></div><input type="range" class="mono-range" id="mn-pro" min="-1500" max="1500" step="25" value="${mn.pro}"></div>
+            <div class="range-row"><div class="range-head"><span>NORMAL (INC) Δv</span><b id="mn-nrm-v">${mn.nrm >= 0 ? "+" : ""}${mn.nrm} m/s</b></div><input type="range" class="mono-range" id="mn-nrm" min="-800" max="800" step="25" value="${mn.nrm}"></div>
+            <div class="range-row"><div class="range-head"><span>RADIAL Δv</span><b id="mn-rad-v">${mn.rad >= 0 ? "+" : ""}${mn.rad} m/s</b></div><input type="range" class="mono-range" id="mn-rad" min="-800" max="800" step="25" value="${mn.rad}"></div>
+          </div>
+          <div class="kv-list" style="margin-top:8px;" id="trj-kv">
+            <div class="kv-row"><span class="k">Departure + trim</span><span class="v" id="kv-dv1">${pert.effDv1.toFixed(1)} m/s</span></div>
             <div class="kv-row"><span class="k">Capture burn</span><span class="v">${plan.dv2.toFixed(1)} m/s</span></div>
-            <div class="kv-row"><span class="k">Total delta-v</span><span class="v sig">${plan.total.toFixed(1)} m/s</span></div>
-            <div class="kv-row"><span class="k">Transfer semi-major</span><span class="v">${Math.round(plan.aT).toLocaleString()} km</span></div>
-            <div class="kv-row"><span class="k">Transit time</span><span class="v">${(plan.tof / E.DAY_S).toFixed(1)} days</span></div>
+            <div class="kv-row"><span class="k">Total delta-v</span><span class="v sig" id="kv-tot">${pert.effTotal.toFixed(1)} m/s</span></div>
+            <div class="kv-row"><span class="k">Resulting peri / apo</span><span class="v" id="kv-pa">${isLocal ? `${Math.round(pert.periKm).toLocaleString()} / ${Number.isFinite(pert.apoKm) ? Math.round(pert.apoKm).toLocaleString() + " km" : "ESC"}` : `${(pert.periKm / E.AU_KM).toFixed(2)} / ${Number.isFinite(pert.apoKm) ? (pert.apoKm / E.AU_KM).toFixed(2) + " AU" : "ESCAPE"}`}</span></div>
+            <div class="kv-row"><span class="k">Eccentricity / Inc</span><span class="v" id="kv-ei">e=${pert.orb.e.toFixed(3)} · i=${(pert.orb.i * E.RAD2DEG).toFixed(1)}°</span></div>
           </div>
           ${prb ? `
-            <div class="bar-wrap"><div class="bar-fill ${canCap ? "ok" : (canFly ? "sig" : "crit")}" style="width:${Math.min(100, (prb.dv / Math.max(1, plan.total)) * 100)}%"></div>
-            <div class="bar-txt"><span>${prb.designation}</span><span>${Math.round(prb.dv)} / ${Math.round(plan.total)} m/s</span></div></div>
-            <div style="margin-top:12px;display:flex;flex-direction:column;gap:8px;">
+            <div class="bar-wrap"><div class="bar-fill ${canCap ? "ok" : (canFly ? "sig" : "crit")}" id="trj-bar-fill" style="width:${Math.min(100, (prb.dv / Math.max(1, pert.effTotal)) * 100)}%"></div>
+            <div class="bar-txt"><span>${prb.designation}</span><span id="trj-bar-txt">${Math.round(prb.dv)} / ${Math.round(pert.effTotal)} m/s</span></div></div>
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">
               <button class="btn cta" id="trj-cap" ${canCap ? "" : "disabled"}>EXECUTE ORBIT CAPTURE</button>
-              <button class="btn" id="trj-fly" style="width:100%;" ${canFly ? "" : "disabled"}>EXECUTE FLYBY ONLY</button>
+              <button class="btn" id="trj-fly" style="width:100%;" ${canFly ? "" : "disabled"}>EXECUTE FLYBY / INTERCEPT</button>
             </div>` : ""}
         </div>
       </aside>`;
 
     const dbar = document.getElementById("trj-dests");
-    for (const [b, l] of [["Earth", "GEO"], ["Moon", "LUNA"], ["Mars", "MARS"], ["Ceres", "BELT"], ["Jupiter", "JUPITER"], ["Saturn", "SATURN"]]) {
+    for (const [b, l] of [["Earth", "GEO"], ["Moon", "LUNA"], ["Mars", "MARS"], ["Ceres", "BELT"], ["Jupiter", "JUPITER"], ["Saturn", "SATURN"], ["SLINGSHOT", "MARS SLINGSHOT"]]) {
       const btn = document.createElement("button");
       btn.className = "btn sm" + (dest === b ? " on" : ""); btn.textContent = l;
-      btn.onclick = () => { ui.trajectDest = b; renderTraject(ws); };
+      btn.onclick = () => { A.playClick(); ui.trajectDest = b; ui.maneuverNode = { pro: 0, nrm: 0, rad: 0 }; renderTraject(ws); };
       dbar.appendChild(btn);
     }
+    for (const vis of visitors.slice(0, 2)) {
+      const btn = document.createElement("button");
+      btn.className = "btn sm signal" + (isVisitor && activeVisitor.id === vis.id ? " on" : "");
+      btn.textContent = `INTERCEPT ${vis.designation}`;
+      btn.onclick = () => { A.playClick(); ui.trajectDest = "VISITOR"; ui.trajectVisitorId = vis.id; ui.maneuverNode = { pro: 0, nrm: 0, rad: 0 }; renderTraject(ws); };
+      dbar.appendChild(btn);
+    }
+
+    function drawTrajectPlot() {
+      const c = document.getElementById("trj-canvas");
+      if (!c) return;
+      const w = c.width = c.clientWidth || 640, h = c.height = c.clientHeight || 480;
+      const ctx = c.getContext("2d"), cx = w * 0.5, cy = h * 0.5;
+      ctx.fillStyle = "#0a0c0d"; ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = "rgba(130,138,144,0.18)"; ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (let gx = 28; gx < w; gx += 46) for (let gy = 28; gy < h; gy += 46) {
+        ctx.moveTo(gx - 3, gy); ctx.lineTo(gx + 3, gy); ctx.moveTo(gx, gy - 3); ctx.lineTo(gx, gy + 3);
+      }
+      ctx.stroke();
+
+      const pNow = computePerturbed();
+      const maxR = Math.max(r1, r2, Number.isFinite(pNow.apoKm) ? Math.min(r2 * 1.8, pNow.apoKm) : r2 * 1.4);
+      const scale = Math.min(w, h) * 0.39 / Math.max(1, maxR);
+      const p1 = Math.max(18, r1 * scale), p2 = Math.max(34, r2 * scale);
+
+      ctx.fillStyle = "#e8e6e0"; ctx.beginPath(); ctx.arc(cx, cy, 5.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = "#7c8185"; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(cx, cy, p1, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = "#e8e6e0"; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.arc(cx, cy, p2, 0, Math.PI * 2); ctx.stroke();
+
+      // If Mars gravity-assist slingshot, draw Mars intermediate orbit & flyby node
+      if (isSlingshot) {
+        const pMars = E.BODIES.Mars.orbit.a * scale;
+        ctx.strokeStyle = "rgba(226,125,76,0.35)"; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(cx, cy, pMars, 0, Math.PI * 2); ctx.stroke();
+        const mx = cx - pMars * 0.72, my = cy - pMars * 0.69;
+        ctx.strokeStyle = "#e27d4c"; ctx.strokeRect(mx - 4, my - 4, 8, 8);
+        ctx.fillStyle = "#e27d4c"; ctx.font = "10px monospace"; ctx.fillText("MARS FLYBY ASSIST", mx + 9, my + 3);
+      }
+
+      // Draw live perturbed Kepler trajectory curve!
+      const orb = pNow.orb;
+      const per = E.keplerPeriod(orb);
+      const spanS = per > 0 ? per : Math.max(plan.tof * 1.5, 90 * E.DAY_S);
+      ctx.save(); ctx.setLineDash([6, 5]); ctx.strokeStyle = "#e27d4c"; ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      const segs = 110;
+      const tmp = [0, 0, 0];
+      for (let i = 0; i <= segs; i++) {
+        const dt = per > 0 ? (i / segs) * spanS : ((i / segs) * spanS * 0.8);
+        E.keplerPosInto(orb, ui.st.nowS + dt, tmp);
+        const sx = cx + tmp[0] * scale;
+        const sy = cy - (tmp[1] * Math.cos(0.28) - tmp[2] * 0.55) * scale;
+        if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      }
+      ctx.stroke(); ctx.restore();
+
+      ctx.fillStyle = "#e8e6e0"; ctx.font = "10px monospace";
+      ctx.strokeStyle = "#e8e6e0"; ctx.strokeRect(cx + p1 - 4, cy - 4, 8, 8); ctx.fillText("NODE / DEPART", cx + p1 + 8, cy + 3);
+      ctx.strokeStyle = "#e27d4c"; ctx.strokeRect(cx - p2 - 4, cy - 4, 8, 8); ctx.fillStyle = "#e27d4c"; ctx.fillText(isVisitor ? "INTERCEPT" : "TARGET", cx - p2 - 58, cy - 8);
+    }
+
+    function updateNodeMetrics() {
+      const pNow = computePerturbed();
+      document.getElementById("mn-pro-v").textContent = `${mn.pro >= 0 ? "+" : ""}${mn.pro} m/s`;
+      document.getElementById("mn-nrm-v").textContent = `${mn.nrm >= 0 ? "+" : ""}${mn.nrm} m/s`;
+      document.getElementById("mn-rad-v").textContent = `${mn.rad >= 0 ? "+" : ""}${mn.rad} m/s`;
+      document.getElementById("kv-dv1").textContent = `${pNow.effDv1.toFixed(1)} m/s`;
+      document.getElementById("kv-tot").textContent = `${pNow.effTotal.toFixed(1)} m/s`;
+      document.getElementById("kv-pa").textContent = isLocal
+        ? `${Math.round(pNow.periKm).toLocaleString()} / ${Number.isFinite(pNow.apoKm) ? Math.round(pNow.apoKm).toLocaleString() + " km" : "ESC"}`
+        : `${(pNow.periKm / E.AU_KM).toFixed(2)} / ${Number.isFinite(pNow.apoKm) ? (pNow.apoKm / E.AU_KM).toFixed(2) + " AU" : "ESCAPE"}`;
+      document.getElementById("kv-ei").textContent = `e=${pNow.orb.e.toFixed(3)} · i=${(pNow.orb.i * E.RAD2DEG).toFixed(1)}°`;
+      if (prb) {
+        const capOk = (prb.dv || 0) >= pNow.effTotal;
+        const flyOk = (prb.dv || 0) >= pNow.effDv1;
+        const fill = document.getElementById("trj-bar-fill");
+        const txt = document.getElementById("trj-bar-txt");
+        if (fill) { fill.style.width = `${Math.min(100, (prb.dv / Math.max(1, pNow.effTotal)) * 100)}%`; fill.className = "bar-fill " + (capOk ? "ok" : (flyOk ? "sig" : "crit")); }
+        if (txt) txt.textContent = `${Math.round(prb.dv)} / ${Math.round(pNow.effTotal)} m/s`;
+        const bCap = document.getElementById("trj-cap"); const bFly = document.getElementById("trj-fly");
+        if (bCap) bCap.disabled = !capOk;
+        if (bFly) bFly.disabled = !flyOk;
+      }
+      drawTrajectPlot();
+    }
+
+    document.getElementById("mn-pro").oninput = ev => { mn.pro = Number(ev.target.value); updateNodeMetrics(); };
+    document.getElementById("mn-nrm").oninput = ev => { mn.nrm = Number(ev.target.value); updateNodeMetrics(); };
+    document.getElementById("mn-rad").oninput = ev => { mn.rad = Number(ev.target.value); updateNodeMetrics(); };
+    document.getElementById("mn-zero").onclick = () => { A.playClick(); mn.pro = 0; mn.nrm = 0; mn.rad = 0; renderTraject(ws); };
+
     const launchTr = (autoCapture) => {
       if (!prb) return;
-      const need = autoCapture ? plan.total : plan.dv1;
+      const pNow = computePerturbed();
+      const need = autoCapture ? pNow.effTotal : pNow.effDv1;
       if (prb.dv < need) return setMsg(`Insufficient delta-v on ${prb.designation}: need ${Math.round(need)} m/s.`);
       const res = E.queueCommand(ui.st, prb.id, "TRANSFER", {
-        destBody: dest, tof: plan.tof, dv1: plan.dv1, dv2: plan.dv2, autoCapture,
+        destBody: destBodyActual, tof: plan.tof, dv1: pNow.effDv1, dv2: plan.dv2, autoCapture,
       });
+      markMilestone("sendCmd"); A.playSignal();
       saveState();
       setMsg(res.msg);
       ui.app = "flight"; location.hash = "flight"; renderAll();
@@ -786,27 +1234,7 @@
       document.getElementById("trj-cap").onclick = () => launchTr(true);
       document.getElementById("trj-fly").onclick = () => launchTr(false);
     }
-
-    const c = document.getElementById("trj-canvas");
-    const w = c.width = c.clientWidth || 640, h = c.height = c.clientHeight || 480;
-    const ctx = c.getContext("2d"), cx = w * 0.5, cy = h * 0.5;
-    ctx.fillStyle = "#0a0c0d"; ctx.fillRect(0, 0, w, h);
-    // Subtle `+` grid matching reference
-    ctx.strokeStyle = "rgba(130,138,144,0.2)"; ctx.lineWidth = 1;
-    for (let gx = 28; gx < w; gx += 46) for (let gy = 28; gy < h; gy += 46) {
-      ctx.beginPath(); ctx.moveTo(gx - 3, gy); ctx.lineTo(gx + 3, gy); ctx.moveTo(gx, gy - 3); ctx.lineTo(gx, gy + 3); ctx.stroke();
-    }
-    const scale = Math.min(w, h) * 0.40 / Math.max(r1, r2);
-    const p1 = Math.max(20, r1 * scale), p2 = Math.max(36, r2 * scale);
-    ctx.fillStyle = "#e8e6e0"; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = "#8a9094"; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(cx, cy, p1, 0, Math.PI * 2); ctx.stroke();
-    ctx.strokeStyle = "#e8e6e0"; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(cx, cy, p2, 0, Math.PI * 2); ctx.stroke();
-    const aPx = 0.5 * (p1 + p2), cOff = aPx - p1, bPx = Math.sqrt(Math.max(40, aPx * aPx - cOff * cOff));
-    ctx.save(); ctx.setLineDash([6, 5]); ctx.strokeStyle = "#e27d4c"; ctx.lineWidth = 1.6;
-    ctx.beginPath(); ctx.ellipse(cx - cOff, cy, aPx, bPx, 0, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
-    ctx.fillStyle = "#e8e6e0"; ctx.font = "10px monospace";
-    ctx.strokeStyle = "#e8e6e0"; ctx.strokeRect(cx + p1 - 4, cy - 4, 8, 8); ctx.fillText("DEPART", cx + p1 + 8, cy + 3);
-    ctx.strokeStyle = "#e27d4c"; ctx.strokeRect(cx - p2 - 4, cy - 4, 8, 8); ctx.fillStyle = "#e27d4c"; ctx.fillText("CAPTURE", cx - p2 - 58, cy - 8);
+    drawTrajectPlot();
   }
 
   // ---- APP 5: SPECTRA ----
@@ -951,22 +1379,56 @@
       });
       ui.st.knowledge[id] = { level: 4, sigma: 0.02, obsCnt: 1, cat: true, lastObs: ui.st.nowS };
       ui.selectedProbeId = id; ui.selectedObjId = id;
+      A.playSignal();
+      if (ui.mp.connected) {
+        mpPostAction({
+          action: isRel ? "deploy_relay" : "sync_craft",
+          request_key: `launch-${ui.st.agency.id}-${id}`,
+          sync_key: `${ui.st.agency.id}:${name}`,
+          designation: name, kind: ui.bp.bus === "StationCore" ? "STN" : "PRB",
+          parent: "Earth", a_km: 6820, e: 0.002, i_rad: 28.5 * E.DEG2RAD,
+          lan_rad: 0.3, argp_rad: 0, m0_rad: 0, orbit_epoch_s: Math.round(ui.st.nowS),
+          is_relay: isRel ? 1 : 0, relay_disc: isRel ? 24 : 0, dv_ms: m.dv,
+        });
+      }
       saveState();
       setMsg(`Deployed ${name} into Earth LEO (dv ${Math.round(m.dv)} m/s, paid ${fmtMoney(m.finalCost)}).`);
       focusSelectedInTrack(id);
     };
   }
 
-  // ---- APP 7: NETWORK ----
+  // ---- APP 7: NETWORK (Ground Stations, Light-Time & Live Shared Multiplayer Universe Uplink) ----
   function renderNetwork(ws) {
     ws.className = "workspace split-even";
     const eP = E.bodyHelio("Earth", ui.st.nowS).p;
     const rel = E.bestRelayDiscount(ui.st, "Jupiter");
-    const relays = ui.st.objects.filter(o => o.alive && o.isRelay);
+    const relays = ui.st.objects
+      .filter(o => o.alive && o.isRelay)
+      .sort((a, b) => {
+        const score = r => (r.remoteSyncKey ? 200 : 0) + (r.owner === ui.st.agency.id ? 100 : 0) + (r.relayDisc || 0);
+        return score(b) - score(a);
+      });
     ws.innerHTML = `
       <section class="pane">
-        <div class="pane-head"><span class="title">NETWORK // GROUND STATIONS & LIGHT-TIME</span><span class="meta">c = 299,792 km/s</span></div>
+        <div class="pane-head"><span class="title">NETWORK // SHARED UNIVERSE & GROUND STATIONS</span><span class="meta">c = 299,792 km/s</span></div>
         <div class="pane-body">
+          <div class="dossier-box" style="margin-top:0;border-color:${ui.mp.connected ? "var(--ok)" : "var(--rule)"};">
+            <div class="sec-label" style="margin-bottom:6px;">
+              <span>SHARED UNIVERSE UPLINK (MULTIPLAYER)</span>
+              <span class="${ui.mp.connected ? "ok" : "dim"}" id="mp-status-lbl">${ui.mp.status}</span>
+            </div>
+            <div class="toolbar" style="margin-bottom:6px;">
+              <input class="search" id="mp-callsign" value="${ui.mp.callsign}" placeholder="Agency Callsign (e.g. POS-ALPHA)" style="min-width:110px;max-width:160px;">
+              <input class="search" id="mp-url" value="${ui.mp.url}" placeholder="Server URL (http://127.0.0.1:8080 or https://api.0rb1t.dev)">
+            </div>
+            <div class="toolbar" style="margin-bottom:4px;">
+              <button class="btn sm ${ui.mp.connected ? "" : "on"}" id="mp-connect">${ui.mp.connected ? "RECONNECT" : "CONNECT UPLINK"}</button>
+              <button class="btn sm" id="mp-sync" ${ui.mp.connected ? "" : "disabled"}>SYNC NOW</button>
+              <button class="btn sm" id="mp-disc" ${ui.mp.connected ? "" : "disabled"}>DISCONNECT (SOLO)</button>
+            </div>
+            <div class="dim" style="font-size:10px;">Leave blank for offline solo mode, or connect to <code>0rb1t serve</code> / Cloudflare D1 Worker to share live probes, relays, and first discoveries.</div>
+            ${ui.mp.agencies.length > 0 ? `<div style="margin-top:6px;font-size:11px;"><b>LIVE AGENCIES:</b> ${ui.mp.agencies.map(a => `${a.agency_id} (${fmtMoney(a.funds_usd || 0)})`).join(" · ")}</div>` : ""}
+          </div>
           ${ui.st.agency.groundStations.map(g => `<div class="ev-row"><div class="h">${g.name}</div><div class="d">Lon ${g.lon}° · Dish ${g.dishM}m · Range ${(g.rangeKm / 1000).toFixed(0)}k km</div></div>`).join("")}
           <div class="sec-rule">
             <div class="sec-label"><span>LIVE ONE-WAY LIGHT-TIME FROM EARTH</span></div>
@@ -989,9 +1451,44 @@
         <div class="pane-head"><span class="title">RELAY DIRECTORY</span><span class="meta">${relays.length} ONLINE</span></div>
         <div class="pane-body"><div class="table-scroll">
           <table class="tbl"><thead><tr><th>RELAY</th><th>OWNER</th><th>ZONE</th><th>SAVINGS</th></tr></thead>
-          <tbody>${relays.slice(0, 32).map(r => `<tr><td>${r.designation}</td><td class="dim">${r.owner}</td><td>${E.BODIES[r.orbit.parent].name}</td><td class="ok">${r.relayDisc}%</td></tr>`).join("")}</tbody></table>
+          <tbody>${relays.slice(0, 32).map(r => `<tr><td>${r.designation}</td><td class="${r.remoteSyncKey ? "ok" : "dim"}">${r.owner}${r.remoteSyncKey ? " [LIVE]" : ""}</td><td>${E.BODIES[r.orbit.parent].name}</td><td class="ok">${r.relayDisc}%</td></tr>`).join("")}</tbody></table>
         </div></div>
       </aside>`;
+
+    document.getElementById("mp-connect").onclick = async () => {
+      const cs = (document.getElementById("mp-callsign").value || "POS-ALPHA").trim().toUpperCase().slice(0, 24);
+      const urlVal = (document.getElementById("mp-url").value || "").trim();
+      if (!urlVal) return setMsg("Enter a shared universe server URL (e.g. http://127.0.0.1:8080) or stay in solo offline mode.");
+      if (cs && cs !== ui.st.agency.id) {
+        const old = ui.st.agency.id;
+        ui.st.agency.id = cs;
+        for (const o of ui.st.objects) if (o.owner === old) o.owner = cs;
+      }
+      ui.mp.callsign = ui.st.agency.id;
+      ui.mp.url = urlVal;
+      ui.mp.connected = true;
+      ui.mp.status = "CONNECTING...";
+      saveMpConfig(); saveState();
+      renderNetwork(ws);
+      const ok = await mpSyncNow(true);
+      if (ok) { A.playSignal(); setMsg(`Shared universe uplink active (${ui.mp.agencies.length} live agencies synced).`); }
+      else { setMsg("Server unreachable — continuing cleanly in solo offline fallback."); }
+      renderNetwork(ws);
+    };
+    document.getElementById("mp-sync").onclick = async () => {
+      const ok = await mpSyncNow(true);
+      if (ok) { A.playSignal(); setMsg(`Synced fleet & remote tracks (${ui.mp.agencies.length} live agencies).`); }
+      else setMsg("Sync failed — solo fallback active.");
+    };
+    document.getElementById("mp-disc").onclick = () => {
+      A.playClick();
+      ui.mp.connected = false;
+      ui.mp.status = "SOLO OFFLINE";
+      ui.mp.agencies = [];
+      saveMpConfig();
+      setMsg("Disconnected from shared universe server (solo offline mode).");
+      renderNetwork(ws);
+    };
     document.getElementById("net-dish").onclick = () => {
       if (ui.st.agency.funds < 18000000) return setMsg("Need $18.0M to commission a 70m DSN dish.");
       ui.st.agency.funds -= 18000000;
@@ -1126,6 +1623,7 @@
           focusSelectedInTrack(c.targetId);
         } else {
           c.completed = true; ui.st.agency.funds += c.reward;
+          markMilestone("claimContract"); A.playSignal();
           E.pushEvent(ui.st, ui.st.nowS, "CONTRACT", c.targetId, `Contract verified & paid: ${c.title} (+${fmtMoney(c.reward)})`, c.brief);
           E.refreshContracts(ui.st);
           setMsg(`Contract #${c.id} verified and paid (+${fmtMoney(c.reward)}).`);
@@ -1167,7 +1665,7 @@
       </aside>`;
 
     const fbar = document.getElementById("arc-filters");
-    for (const k of ["ALL", "COLLISION", "GRAVITY", "ARRIVAL", "INTERSTELLAR", "DISCOVERY", "CONTRACT", "FINANCE", "SIGNAL", "RELAY"]) {
+    for (const k of ["ALL", "COLLISION", "GRAVITY", "ARRIVAL", "INTERSTELLAR", "SHUTTLE", "DISCOVERY", "CONTRACT", "FINANCE", "SIGNAL", "RELAY"]) {
       const b = document.createElement("button");
       b.className = "btn sm" + (filt === k ? " on" : ""); b.textContent = k;
       b.onclick = () => { ui.archiveFilter = k; renderArchive(ws); };
@@ -1268,6 +1766,7 @@
       // Allow smooth visual tape replay scrubbing backward/forward within the 6h tape window
       ui.st.nowS = target;
     }
+    A.playTapeTick();
     updateChrome();
   }
   tl.onpointerdown = ev => { scrubbing = true; tl.setPointerCapture(ev.pointerId); scrubAt(ev); };
@@ -1349,13 +1848,20 @@
     if (ui.app === "track") {
       V3.stepCamera(ui.cam, dt);
       const c = document.getElementById("track-canvas");
-      if (c) V3.renderViewport3D(c, ui.st, ui.cam, ui.selectedObjId);
+      let frameInfo = null;
+      if (c) frameInfo = V3.renderViewport3D(c, ui.st, ui.cam, ui.selectedObjId);
+
+      // Update gentle ambient audio hum when zoomed close onto a target
+      const isClose = !!(ui.cam.focusObjId != null && ui.cam.distKm < 260);
+      const focO = isClose ? findObj(ui.cam.focusObjId) : null;
+      A.updateAmbient(isClose, !!(focO && (focO.kind === "DER" || focO.kind === "UNID")));
+
       if (nowMs - lastInspTick > 450) {
         lastInspTick = nowMs;
         const obj = findObj(ui.selectedObjId);
         if (obj) {
           const kv = document.querySelectorAll("#track-inspector .kv-row .v");
-          if (kv.length >= 4) {
+          if (kv.length >= 6) {
             const par = E.BODIES[obj.orbit.parent];
             const oRel = E.keplerToState(obj.orbit, ui.st.nowS);
             const eP = E.bodyHelio("Earth", ui.st.nowS).p;
@@ -1365,11 +1871,70 @@
             kv[1].textContent = altKm >= 1e6 ? `${(altKm / E.AU_KM).toFixed(3)} AU` : `${altKm.toFixed(1)} km`;
             kv[2].textContent = `${E.vLen(oRel.v).toFixed(2)} km/s`;
             kv[3].textContent = lt < 120 ? `${lt.toFixed(1)} s` : `${(lt / 60).toFixed(2)} min`;
+            const elLink = (frameInfo && frameInfo.selTelemetry) || V3.computeEclipseAndLink(ui.st, obj, ui.st.nowS);
+            const sunEl = document.getElementById("insp-sun");
+            const lnkEl = document.getElementById("insp-link");
+            if (sunEl) { sunEl.textContent = elLink.sunLabel; sunEl.className = "v" + (elLink.inEclipse ? " sig" : ""); }
+            if (lnkEl) { lnkEl.textContent = elLink.linkLabel; lnkEl.className = "v" + (elLink.linkOk ? (elLink.viaRelay ? " ok" : "") : " sig"); }
           }
         }
       }
+    } else {
+      A.updateAmbient(false, false);
+    }
+
+    // Play muted archival chime if a new critical emergent event was just logged
+    if ((ui.st.nextEventSeq || 0) > ui.lastEventSeqSeen) {
+      const fresh = ui.st.events.filter(e => e.seq > ui.lastEventSeqSeen);
+      ui.lastEventSeqSeen = ui.st.nextEventSeq || 0;
+      if (fresh.some(e => e.kind === "COLLISION" || e.kind === "GRAVITY" || e.kind === "INTERSTELLAR")) {
+        A.playAlert();
+      }
     }
   }
+
+  // First-visit skippable archival Shift-B Handover boot overlay (auto-dismisses cleanly in 1.6s)
+  (function maybeShowHandover() {
+    try {
+      if (localStorage.getItem(ONBOARD_KEY) === "1") return;
+      localStorage.setItem(ONBOARD_KEY, "1");
+    } catch (_) { return; }
+    const ov = document.createElement("div");
+    ov.className = "handover-banner";
+    ov.innerHTML = `
+      <div class="handover-card">
+        <div class="hk">0RB1T DEEP SPACE NETWORK // RESTRICTED WORKSTATION</div>
+        <div class="ht">SHIFT B HANDOVER — STN 01</div>
+        <div class="hl">
+          Ephemeris lock active across 1,540+ Solar System bodies.<br>
+          Real-time orbital propagation continues while offline.<br>
+          Drag 3D to orbit · Double-tap any dot to follow · Toggle Audio in top-right HUD.
+        </div>
+        <button class="btn cta" id="handover-enter">ENTER WORKSTATION</button>
+      </div>`;
+    document.body.appendChild(ov);
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      ov.classList.add("hidden");
+      setTimeout(() => { if (ov.parentNode) ov.parentNode.removeChild(ov); }, 280);
+    };
+    ov.onclick = close;
+    const btn = ov.querySelector("#handover-enter");
+    if (btn) btn.onclick = ev => { ev.stopPropagation(); close(); };
+    setTimeout(close, 1600);
+  })();
+
+  // Periodic background multiplayer sync (ONLY runs when user explicitly connected a shared server!)
+  if (ui.mp.connected && mpBaseUrl()) {
+    mpSyncNow(true);
+  }
+  setInterval(() => {
+    if (!document.hidden && ui.mp.connected && mpBaseUrl()) {
+      mpSyncNow(false);
+    }
+  }, 10000);
 
   renderAll();
   requestAnimationFrame(animFrame);

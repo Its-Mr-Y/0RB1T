@@ -1,0 +1,19 @@
+{
+  "name": "0RB1T // Orbital Tracking Network",
+  "short_name": "0RB1T",
+  "description": "Persistent 3D Solar System orbital tracking network and restricted-access aerospace workstation.",
+  "start_url": "/terminal/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0c0d",
+  "theme_color": "#101214",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

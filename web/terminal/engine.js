@@ -305,13 +305,19 @@
       setKnow(id, 3, 0.5, 1, true);
     }
 
-    // 2. 220 Artificial Satellites (SAT-0001 & SAT-0002 cross naturally in LEO!)
+    // 2. 220 Artificial Satellites (purely procedural crowded LEO shells, MEO, GEO, Luna, Mars — zero scripted crashes!)
+    const leoShells = [6920, 7150, 7580];
     for (let i = 0; i < 220; i++) {
       const id = alloc();
       let parent = "Earth", a, e, inc, lan, argp, m0, owner = "COM-ORBITEL", isRelay = false, disc = 0;
-      if (i === 0) { a=7120; e=0.001; inc=51.6*DEG2RAD; lan=0; argp=0; m0=0; owner="COM-AETHER"; }
-      else if (i === 1) { a=7120; e=0.001; inc=128.4*DEG2RAD; lan=0; argp=0; m0=0; owner="GOV-METSAT"; }
-      else if (i < 150) { a=rngRange(rng,6790,7950); e=rngRange(rng,0.0002,0.015); inc=rngRange(rng,28,98.5)*DEG2RAD; lan=rngRange(rng,0,2*Math.PI); argp=rngRange(rng,0,2*Math.PI); m0=rngRange(rng,0,2*Math.PI); owner = i%3===0?"GOV-NAVNET":"COM-ORBITEL"; }
+      if (i < 150) {
+        const shell = leoShells[i % leoShells.length];
+        a = shell + rngRange(rng, -32, 32);
+        e = rngRange(rng, 0.0002, 0.012);
+        inc = (i % 4 === 0 ? rngRange(rng, 96.5, 99.2) : rngRange(rng, 42, 86)) * DEG2RAD;
+        lan = rngRange(rng, 0, 2*Math.PI); argp = rngRange(rng, 0, 2*Math.PI); m0 = rngRange(rng, 0, 2*Math.PI);
+        owner = i%3===0 ? "GOV-NAVNET" : (i%5===0 ? "COM-AETHER" : "COM-ORBITEL");
+      }
       else if (i < 195) { a=i<170?rngRange(rng,20100,26600):42164; e=rngRange(rng,0.0001,0.004); inc=rngRange(rng,0.1,55)*DEG2RAD; lan=rngRange(rng,0,2*Math.PI); argp=rngRange(rng,0,2*Math.PI); m0=rngRange(rng,0,2*Math.PI); isRelay = i>=175; disc = isRelay?12:0; owner = isRelay?"COOP-GEORELAY":"COM-BROADCAST"; }
       else { parent = i<208?"Moon":"Mars"; a = parent==="Moon"?rngRange(rng,1900,4500):rngRange(rng,3800,12000); e=rngRange(rng,0.001,0.04); inc=rngRange(rng,10,88)*DEG2RAD; lan=rngRange(rng,0,2*Math.PI); argp=rngRange(rng,0,2*Math.PI); m0=rngRange(rng,0,2*Math.PI); isRelay=true; disc=15; owner=parent==="Moon"?"LUNA-COMMS":"ARES-NET"; }
       const health = i % 11 === 0 ? rngRange(rng,38,68) : rngRange(rng,84,100);
@@ -324,19 +330,28 @@
       if (parent==="Earth" && i < 160) setKnow(id, i<120?3:1, i<120?1.2:18, i<120?3:1, i<120);
     }
 
-    // 3. 650 Asteroids (NEAs, Main Belt, Jupiter Trojans + 2026-KA4 & 16-Psyche-B!)
+    // 3. 650 Procedural Asteroids (NEAs, Main Belt, Jupiter Trojans — zero rigged Earth flybys or fixed veins)
     for (let i = 0; i < 650; i++) {
       const id = alloc();
       let aAu, e, incDeg, spec, pt, h2o, fe;
-      if (i === 0) { aAu=1.002; e=0.04; incDeg=0.6; spec="S-Type (Silicaceous)"; pt=14; h2o=2; fe=24; }
-      else if (i === 1) { aAu=2.38; e=0.09; incDeg=4.2; spec="M-Type (Metallic / Pt-Group)"; pt=185; h2o=0.5; fe=74; }
-      else if (i < 90) { aAu=rngRange(rng,0.85,1.45); e=rngRange(rng,0.05,0.42); incDeg=rngRange(rng,0.5,22); const r=rng(); spec=r<0.14?"M-Type (Metallic / Pt-Group)":(r<0.52?"S-Type (Silicaceous)":"C-Type (Carbonaceous)"); pt=spec[0]==="M"?rngRange(rng,50,155):rngRange(rng,1,16); h2o=spec[0]==="C"?rngRange(rng,8,26):1.5; fe=spec[0]==="M"?rngRange(rng,60,82):18; }
-      else if (i < 560) { aAu=rngRange(rng,2.1,3.32); e=rngRange(rng,0.02,0.24); incDeg=rngRange(rng,0.4,18); const r=rng(); spec=r<0.12?"M-Type (Metallic / Pt-Group)":(r<0.45?"S-Type (Silicaceous)":"C-Type (Carbonaceous)"); pt=spec[0]==="M"?rngRange(rng,55,168):rngRange(rng,1,14); h2o=spec[0]==="C"?rngRange(rng,10,28):2; fe=spec[0]==="M"?rngRange(rng,60,85):16; }
-      else { aAu=rngRange(rng,5.05,5.35); e=rngRange(rng,0.02,0.15); incDeg=rngRange(rng,2,28); spec="C-Type (Carbonaceous)"; pt=rngRange(rng,2,20); h2o=rngRange(rng,15,35); fe=12; }
-      const des = i===0 ? "2026-KA4" : (i===1 ? "16-Psyche-B" : `AST-${String(i+1).padStart(4,"0")}`);
-      const m0 = i===0 ? 1.76 : rngRange(rng,0,2*Math.PI);
-      const lan = i===0 ? 0 : rngRange(rng,0,2*Math.PI);
-      const argp = i===0 ? 102.9*DEG2RAD : rngRange(rng,0,2*Math.PI);
+      if (i < 95) {
+        aAu = rngRange(rng, 0.82, 1.52); e = rngRange(rng, 0.04, 0.44); incDeg = rngRange(rng, 0.4, 22);
+        const r = rng(); spec = r<0.14?"M-Type (Metallic / Pt-Group)":(r<0.52?"S-Type (Silicaceous)":"C-Type (Carbonaceous)");
+        const u = rng(); pt = spec[0]==="M" ? (35 + u*u*u*175) : rngRange(rng,1,18);
+        h2o = spec[0]==="C"?rngRange(rng,8,26):1.5; fe = spec[0]==="M"?rngRange(rng,60,82):18;
+      } else if (i < 560) {
+        aAu = rngRange(rng, 2.1, 3.32); e = rngRange(rng, 0.02, 0.24); incDeg = rngRange(rng, 0.4, 18);
+        const r = rng(); spec = r<0.12?"M-Type (Metallic / Pt-Group)":(r<0.45?"S-Type (Silicaceous)":"C-Type (Carbonaceous)");
+        const u = rng(); pt = spec[0]==="M" ? (40 + u*u*u*185) : rngRange(rng,1,15);
+        h2o = spec[0]==="C"?rngRange(rng,10,28):2; fe = spec[0]==="M"?rngRange(rng,60,85):16;
+      } else {
+        aAu = rngRange(rng, 5.05, 5.35); e = rngRange(rng, 0.02, 0.15); incDeg = rngRange(rng, 2, 28);
+        spec = "C-Type (Carbonaceous)"; pt = rngRange(rng,2,20); h2o = rngRange(rng,15,35); fe = 12;
+      }
+      const des = `AST-${String(i+1).padStart(4,"0")}`;
+      const m0 = rngRange(rng, 0, 2*Math.PI);
+      const lan = rngRange(rng, 0, 2*Math.PI);
+      const argp = rngRange(rng, 0, 2*Math.PI);
       const rad = rngRange(rng,50,14000);
       objects.push({
         id, designation:des, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"AST", trueKind:"AST",
@@ -477,6 +492,7 @@
       nextEventSeq: 0,
       nextTransferId: 1,
       nextCmdId: 1,
+      nextShuttleId: 1,
       collisions: 0,
       fragments: 0,
       perturbations: 0,
@@ -489,6 +505,7 @@
       events: [],
       transfers: [],
       cmdQueue: [],
+      shuttleLoops: [],
       warnings: [],
       agency,
     };
@@ -596,6 +613,60 @@
     };
   }
 
+  // Physics-derived NASA Standard Breakup Model fragment count from colliding masses & closing speed
+  function computeBreakupFragments(massA, massB, relVKms) {
+    const mSmall = Math.min(Math.max(10, massA || 500), Math.max(10, massB || 500));
+    const mBig = Math.max(Math.max(10, massA || 500), Math.max(10, massB || 500));
+    const relVMs = Math.max(0.05, relVKms) * 1000;
+    const specJPerG = (0.5 * mSmall * relVMs * relVMs) / (mBig * 1000);
+    if (specJPerG >= 40) {
+      const raw = 0.24 * Math.pow((mSmall + mBig) * relVKms * relVKms, 0.44);
+      return clamp(Math.round(raw), 48, 380);
+    }
+    return clamp(Math.round(14 + relVKms * 5), 14, 48);
+  }
+
+  function createShuttleLoop(st, probeId, asteroidId, stationId) {
+    if (!st.shuttleLoops) st.shuttleLoops = [];
+    if (!st.nextShuttleId) st.nextShuttleId = 1;
+    const prb = st.objects.find(o => o.id === probeId && o.alive && o.owner === st.agency.id);
+    if (!prb) return { ok: false, msg: "Select an active owned probe first." };
+    const ast = st.objects.find(o => o.id === asteroidId && o.alive && o.kind === "AST");
+    if (!ast) return { ok: false, msg: "Target must be an intact asteroid." };
+    if ((ast.oreRemKg != null ? ast.oreRemKg : 40000) <= 0) return { ok: false, msg: `${ast.designation} ore vein is depleted.` };
+    const stn = st.objects.find(o => o.id === stationId && o.alive && o.kind === "STN");
+    if (!stn) return { ok: false, msg: "Destination must be an active space station." };
+    if (st.shuttleLoops.some(s => s.active && s.probeId === probeId)) {
+      return { ok: false, msg: `${prb.designation} is already running an active shuttle loop.` };
+    }
+    const loop = {
+      id: st.nextShuttleId++,
+      probeId, asteroidId, stationId,
+      probeName: prb.designation,
+      astName: ast.designation,
+      stnName: stn.designation,
+      lastHaulS: st.nowS,
+      intervalS: DAY_S,
+      kgPerTrip: 2500,
+      totalKg: 0,
+      totalRev: 0,
+      active: true,
+    };
+    st.shuttleLoops.push(loop);
+    pushEvent(st, st.nowS, "SHUTTLE", ast.id,
+      `Mining shuttle loop #${loop.id} online: ${prb.designation}`,
+      `Automated 24h ore hauls from ${ast.designation} to ${stn.designation}.`);
+    return { ok: true, loop, msg: `Assigned ${prb.designation} to automated mining loop: ${ast.designation} ↔ ${stn.designation}.` };
+  }
+
+  function cancelShuttleLoop(st, loopId) {
+    if (!st.shuttleLoops) return false;
+    const lp = st.shuttleLoops.find(s => s.id === loopId);
+    if (!lp) return false;
+    lp.active = false;
+    return true;
+  }
+
   function refreshContracts(st) {
     // Prune oldest completed contracts beyond 24 history items
     let comp = 0;
@@ -688,11 +759,12 @@
             if (d <= 1.5 && sa && sb) {
               const relV = vLen(vSub(sa.v, sb.v));
               const cmV = vScale(vAdd(sa.v, sb.v), 0.5);
+              const fragCount = computeBreakupFragments(oa.mass, ob.mass, relV);
               oa.alive = false; oa.health = 0; ob.alive = false; ob.health = 0;
               st.collisions += 1;
               const colId = st.collisions;
               const rng = makeRng((st.seed ^ Math.floor(hitTs) ^ (oa.id << 8)) >>> 0);
-              for (let f = 0; f < 340; f++) {
+              for (let f = 0; f < fragCount; f++) {
                 const th = rngRange(rng, 0, 2*Math.PI), cph = rngRange(rng, -1, 1), sph = Math.sqrt(Math.max(0, 1 - cph*cph));
                 const ej = rngRange(rng, 0.015, 0.25);
                 let fv = vAdd(cmV, [ej*sph*Math.cos(th), ej*sph*Math.sin(th), ej*cph]);
@@ -710,10 +782,10 @@
                 });
                 st.knowledge[fid] = { level:3, sigma:2.8, obsCnt:1, cat:true, lastObs:hitTs };
               }
-              st.fragments += 340;
+              st.fragments += fragCount;
               pushEvent(st, hitTs, "COLLISION", oa.id,
-                `Collision overnight: ${oa.designation} & ${ob.designation} created 340 new debris fragments`,
-                `Impact relative speed ${relV.toFixed(2)} km/s around Earth. Radar network tracking 340 fragments.`);
+                `Collision overnight: ${oa.designation} & ${ob.designation} created ${fragCount} new debris fragments`,
+                `Impact relative speed ${relV.toFixed(2)} km/s around Earth (NASA breakup model). Radar tracking ${fragCount} shards.`);
             } else if (d <= 30 && st.warnings.length < 12) {
               st.warnings.push({ objA: oa.id, objB: ob.id, nameA: oa.designation, nameB: ob.designation, tcaS: hitTs, missKm: d });
             }
@@ -896,6 +968,47 @@
         `Autonomous capture burn executed (remaining delta-v ${Math.round(prb.dv)} m/s).`);
     }
 
+    // 4. Recurring Automated Mining Shuttle Loops (runs offline while you're away!)
+    if (Array.isArray(st.shuttleLoops)) {
+      for (const sh of st.shuttleLoops) {
+        if (!sh.active || targetS < sh.lastHaulS + sh.intervalS) continue;
+        const prb = st.objects.find(o => o.id === sh.probeId && o.alive);
+        const ast = st.objects.find(o => o.id === sh.asteroidId && o.alive);
+        const stn = st.objects.find(o => o.id === sh.stationId && o.alive);
+        if (!prb || !ast || !stn) { sh.active = false; continue; }
+        const trips = Math.floor((targetS - sh.lastHaulS) / sh.intervalS);
+        if (trips <= 0) continue;
+        sh.lastHaulS += trips * sh.intervalS;
+        const rem = ast.oreRemKg != null ? ast.oreRemKg : 40000;
+        const hauled = Math.min(trips * sh.kgPerTrip, Math.max(0, rem));
+        if (hauled <= 0) {
+          sh.active = false;
+          pushEvent(st, targetS, "SHUTTLE", ast.id,
+            `Shuttle ${prb.designation} halted: ${ast.designation} ore vein depleted`,
+            `Total delivered to ${stn.designation}: ${Math.round(sh.totalKg).toLocaleString()} kg ($${Math.round(sh.totalRev / 1000)}k).`);
+          continue;
+        }
+        ast.oreRemKg = rem - hauled;
+        ast.minedKg = (ast.minedKg || 0) + hauled;
+        const refMult = (stn.modules && stn.modules.refinery > 0) ? 1.25 : 1.0;
+        const val = Math.round(hauled * (14 + ast.assay.pt * 1.2 + ast.assay.h2o * 1.8) * refMult);
+        sh.totalKg += hauled;
+        sh.totalRev += val;
+        st.agency.funds += val;
+        st.agency.oreRevenue = (st.agency.oreRevenue || 0) + val;
+        if (ast.oreRemKg <= 0.5) {
+          sh.active = false;
+          pushEvent(st, targetS, "SHUTTLE", ast.id,
+            `Shuttle ${prb.designation} finished mining ${ast.designation} (vein depleted)`,
+            `Final haul ${Math.round(hauled).toLocaleString()} kg (+$${Math.round(val / 1000)}k) to ${stn.designation}.`);
+        } else if (trips >= 3) {
+          pushEvent(st, targetS, "SHUTTLE", ast.id,
+            `Shuttle ${prb.designation}: ${trips} hauls from ${ast.designation} (+$${Math.round(val / 1000)}k)`,
+            `Delivered ${Math.round(hauled).toLocaleString()} kg to ${stn.designation} (${Math.round(ast.oreRemKg).toLocaleString()} kg left).`);
+        }
+      }
+    }
+
     st.nowS = targetS;
     st.lastWallMs = Date.now();
     refreshContracts(st);
@@ -926,5 +1039,6 @@
     stateToKepler, bodyHelio, objHelio, hohmann, tsiolkovsky, seedState,
     advanceUniverse, pushEvent, visibleName, bestRelayDiscount, refreshContracts,
     evalBlueprint, hasLocalCraft, dispatchFee, hasShipyard, contractFulfilled, queueCommand,
+    computeBreakupFragments, createShuttleLoop, cancelShuttleLoop,
   };
 })(window);

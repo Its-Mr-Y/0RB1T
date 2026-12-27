@@ -79,7 +79,7 @@ phase1_all_9_object_interaction_verbs :: proc(t: ^testing.T) {
     testing.expect(t, sat.health_pct == 100.0)
 
     // 2. Asteroid survey, mine & orbital redirect
-    ast, ok_ast := sim.universe_find_by_designation(&u, "16-Psyche-B")
+    ast, ok_ast := sim.universe_find_by_designation(&u, "AST-0001")
     testing.expect(t, ok_ast)
     old_a := ast.orbit.a_km
     testing.expect(t, sim.act_survey_asteroid(&u, "POS-ALPHA", ast.id, now).ok)

@@ -24,6 +24,102 @@
   function vNorm(a) { const l = vLen(a); return l < 1e-12 ? [1,0,0] : [a[0]/l, a[1]/l, a[2]/l]; }
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
+  // Exact 3D line-segment vs sphere occlusion test (used for RF telemetry occultation behind planets/moons!)
+  function segmentBlockedBySphere(a, b, center, radius) {
+    const abX = b[0] - a[0], abY = b[1] - a[1], abZ = b[2] - a[2];
+    const ab2 = abX * abX + abY * abY + abZ * abZ;
+    if (ab2 < 1e-9) return false;
+    const acX = center[0] - a[0], acY = center[1] - a[1], acZ = center[2] - a[2];
+    const t = clamp((acX * abX + acY * abY + acZ * abZ) / ab2, 0, 1);
+    if (t <= 0.001 || t >= 0.999) return false;
+    const dx = a[0] + abX * t - center[0];
+    const dy = a[1] + abY * t - center[1];
+    const dz = a[2] + abZ * t - center[2];
+    return (dx * dx + dy * dy + dz * dz) < (radius * radius);
+  }
+
+  // Exact 3D planetary eclipse (umbra cylinder) + RF line-of-sight occultation with relay fallback!
+  function computeEclipseAndLink(st, obj, nowS, bodyCache) {
+    const bc = bodyCache || E.computeAllBodyHelio(nowS, {});
+    const parId = obj.orbit.parent;
+    const parPos = bc[parId];
+    const sunPos = bc.Sun;
+    const earthPos = bc.Earth;
+    const rel = E.keplerToState(obj.orbit, nowS).p;
+    const objHelio = [parPos[0] + rel[0], parPos[1] + rel[1], parPos[2] + rel[2]];
+
+    // 1. Solar illumination vs Planetary Umbra Eclipse
+    let inEclipse = false;
+    if (parId !== "Sun") {
+      const parR = E.BODIES[parId].r;
+      const toSun = vNorm([sunPos[0] - parPos[0], sunPos[1] - parPos[1], sunPos[2] - parPos[2]]);
+      const proj = rel[0] * toSun[0] + rel[1] * toSun[1] + rel[2] * toSun[2];
+      if (proj < 0) {
+        const px = rel[0] - toSun[0] * proj;
+        const py = rel[1] - toSun[1] * proj;
+        const pz = rel[2] - toSun[2] * proj;
+        if (Math.hypot(px, py, pz) < parR * 1.02) inEclipse = true;
+      }
+    }
+
+    // 2. RF Link Occultation: direct to Earth first, then check unobstructed active relays!
+    let linkTarget = earthPos;
+    let linkLabel = "LINK UP (DIRECT)";
+    let linkOk = true;
+    let viaRelay = null;
+
+    if (parId === "Earth") {
+      // Check line-of-sight from spacecraft to P.O.S. Tracking Station Alpha on rotating Earth surface!
+      const lonRad = ((nowS * (2 * Math.PI / 86164)) - 116.8 * E.DEG2RAD);
+      const stnR = E.BODIES.Earth.r * 1.005;
+      const stnHelio = [earthPos[0] + stnR * Math.cos(lonRad), earthPos[1] + stnR * Math.sin(lonRad), earthPos[2]];
+      linkTarget = stnHelio;
+      // Visible from station if elevation > 0 deg (dot(objRel - stnRel, stnNormal) > 0)
+      const sRelX = stnHelio[0] - earthPos[0], sRelY = stnHelio[1] - earthPos[1], sRelZ = stnHelio[2] - earthPos[2];
+      const dX = rel[0] - sRelX, dY = rel[1] - sRelY, dZ = rel[2] - sRelZ;
+      if ((dX * sRelX + dY * sRelY + dZ * sRelZ) <= 0) {
+        linkOk = false;
+        linkLabel = "NO CONTACT (HORIZON)";
+      }
+    } else if (parId !== "Sun") {
+      const parR = E.BODIES[parId].r;
+      if (segmentBlockedBySphere(objHelio, earthPos, parPos, parR)) {
+        linkOk = false;
+        linkLabel = "NO CONTACT (OCCULTED)";
+      }
+    }
+
+    // If direct station/Earth sightline is blocked, check if any active relay satellite/station bridges the signal!
+    if (!linkOk && st && Array.isArray(st.objects)) {
+      const parR = parId !== "Sun" ? E.BODIES[parId].r : 0;
+      const tmpR = [0, 0, 0];
+      for (let i = 0; i < st.objects.length; i++) {
+        const r = st.objects[i];
+        if (!r.alive || !r.isRelay || r.id === obj.id) continue;
+        if (r.orbit.parent !== parId && r.orbit.parent !== "Earth") continue;
+        E.keplerPosInto(r.orbit, nowS, tmpR);
+        const rp = bc[r.orbit.parent];
+        const rHelio = [rp[0] + tmpR[0], rp[1] + tmpR[1], rp[2] + tmpR[2]];
+        if (parR > 0 && segmentBlockedBySphere(objHelio, rHelio, parPos, parR)) continue;
+        linkOk = true;
+        viaRelay = r.designation;
+        linkTarget = rHelio;
+        linkLabel = `RELAY (${r.designation})`;
+        break;
+      }
+    }
+
+    return {
+      inEclipse,
+      sunLabel: inEclipse ? "IN ECLIPSE" : "SUNLIT",
+      linkOk,
+      linkLabel,
+      viaRelay,
+      objHelio,
+      linkTarget,
+    };
+  }
+
   // Fixed monochrome starfield (packed Float32Arrays for cache locality & fast iteration)
   const STAR_COUNT = 420;
   const STAR_X = new Float32Array(STAR_COUNT);
@@ -857,6 +953,33 @@
 
     let horizonLandmark = null;
     for (const item of bodiesToDraw) {
+      // Draw subtle 3D planetary umbra shadow cone extending anti-solar behind local bodies!
+      if (item.b.id !== "Sun" && (item.b.id === cam.centerBody || item.b.id === focusParent) && item.dist > item.b.r * 2.2) {
+        const antiSun = vNorm([item.bp[0] - sunHelio[0], item.bp[1] - sunHelio[1], item.bp[2] - sunHelio[2]]);
+        const perp1 = vNorm(vCross(antiSun, Math.abs(antiSun[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]));
+        const coneLen = item.b.r * 6.5;
+        const pL0 = projectRel([item.rel[0] + perp1[0] * item.b.r, item.rel[1] + perp1[1] * item.b.r, item.rel[2] + perp1[2] * item.b.r]);
+        const pR0 = projectRel([item.rel[0] - perp1[0] * item.b.r, item.rel[1] - perp1[1] * item.b.r, item.rel[2] - perp1[2] * item.b.r]);
+        const pL1 = projectRel([item.rel[0] + antiSun[0] * coneLen + perp1[0] * item.b.r * 0.92, item.rel[1] + antiSun[1] * coneLen + perp1[1] * item.b.r * 0.92, item.rel[2] + antiSun[2] * coneLen + perp1[2] * item.b.r * 0.92]);
+        const pR1 = projectRel([item.rel[0] + antiSun[0] * coneLen - perp1[0] * item.b.r * 0.92, item.rel[1] + antiSun[1] * coneLen - perp1[1] * item.b.r * 0.92, item.rel[2] + antiSun[2] * coneLen - perp1[2] * item.b.r * 0.92]);
+        if (pL0 && pR0 && pL1 && pR1) {
+          ctx.save();
+          ctx.fillStyle = "rgba(6,8,10,0.44)";
+          ctx.beginPath();
+          ctx.moveTo(pL0.x, pL0.y); ctx.lineTo(pL1.x, pL1.y);
+          ctx.lineTo(pR1.x, pR1.y); ctx.lineTo(pR0.x, pR0.y);
+          ctx.closePath();
+          ctx.fill();
+          ctx.setLineDash([4, 6]);
+          ctx.strokeStyle = "rgba(120,126,132,0.22)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pL0.x, pL0.y); ctx.lineTo(pL1.x, pL1.y);
+          ctx.moveTo(pR0.x, pR0.y); ctx.lineTo(pR1.x, pR1.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
       const res = drawBody3D(ctx, item.b, item.rel, camOffset, fwd, right, up, focal, w, h, sunHelio, item.bp, orbitAngle);
       if (!res) continue;
       if (res.isHorizon) {
@@ -874,8 +997,32 @@
         `${horizonLandmark.bodyName.toUpperCase()} SUBPOINT ${String(subLon).padStart(3,"0")}°E`, isMobile ? -18 : -36, 18, "#e8e6e0");
     }
 
-    // 5. Selected / Focused Object 3D Orbit Arc (`LAST FIX` solid ivory + `- - PREDICTED` dashed orange)
+    // 5. Selected / Focused Object 3D Orbit Arc (`LAST FIX` solid ivory + `- - PREDICTED` dashed orange) + Live 3D RF Link
     const selObj = st.objects.find(o => o.id === selectedObjId && o.alive) || focusObj;
+    let selTelemetry = null;
+    if (selObj) {
+      selTelemetry = computeEclipseAndLink(st, selObj, nowS, BODY_POS_CACHE);
+      // Draw live 3D RF telemetry beam from selected craft to Earth station or active relay!
+      if (cam.orbitsOn && selObj.kind !== "MOON") {
+        const pObj = projectRel([selTelemetry.objHelio[0] - pivX, selTelemetry.objHelio[1] - pivY, selTelemetry.objHelio[2] - pivZ]);
+        const pTgt = projectRel([selTelemetry.linkTarget[0] - pivX, selTelemetry.linkTarget[1] - pivY, selTelemetry.linkTarget[2] - pivZ]);
+        if (pObj && pTgt) {
+          ctx.save();
+          ctx.setLineDash(selTelemetry.linkOk ? [3, 5] : [2, 6]);
+          ctx.strokeStyle = selTelemetry.linkOk ? "rgba(232,230,224,0.34)" : "rgba(226,125,76,0.45)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pObj.x, pObj.y);
+          ctx.lineTo(pTgt.x, pTgt.y);
+          ctx.stroke();
+          if (selTelemetry.viaRelay) {
+            ctx.fillStyle = "#e8e6e0";
+            ctx.strokeRect(pTgt.x - 4, pTgt.y - 4, 8, 8);
+          }
+          ctx.restore();
+        }
+      }
+    }
     if (selObj && cam.orbitsOn) {
       const per = E.keplerPeriod(selObj.orbit);
       const parPos = BODY_POS_CACHE[selObj.orbit.parent];
@@ -1109,7 +1256,7 @@
       const par = E.BODIES[selObj.orbit.parent];
       const altKm = Math.max(0, E.vLen(rel.p) - par.r);
       const altStr = altKm >= 1e6 ? `${(altKm / E.AU_KM).toFixed(3)} AU` : `${altKm.toFixed(1)} km`;
-      altBadge = isMobile ? `ALT ${altStr} · ${E.vLen(rel.v).toFixed(1)}km/s` : `ALT  ${altStr}   ·   VEL ${E.vLen(rel.v).toFixed(2)} km/s`;
+      altBadge = isMobile ? `ALT ${altStr} · ${E.vLen(rel.v).toFixed(1)}km/s` : `ALT  ${altStr}   ·   VEL ${E.vLen(rel.v).toFixed(2)} km/s${selTelemetry && selTelemetry.inEclipse ? "   ·   ECLIPSE" : ""}`;
     } else {
       altBadge = `CAM  ${cam.distKm >= 1e6 ? (cam.distKm / E.AU_KM).toFixed(2) + " AU" : Math.round(cam.distKm).toLocaleString() + " km"}`;
     }
@@ -1134,7 +1281,7 @@
     }
 
     ctx.restore();
-    return { plotted, focusObj };
+    return { plotted, focusObj, selTelemetry };
   }
 
   // Full desktop mouse + mobile multi-touch (1-finger 3D orbit, 2-finger pinch zoom & pan, double-tap focus)
@@ -1284,6 +1431,7 @@
     exitFocus,
     zoomByFactor,
     stepCamera,
+    computeEclipseAndLink,
     renderViewport3D,
     bindViewportControls,
   };

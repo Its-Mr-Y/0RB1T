@@ -1,0 +1,140 @@
+name: 0RB1T CI & Cross-Platform Release
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Also publish a GitHub Release tag build"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  web-lint:
+    name: Web & Worker JS Syntax Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check terminal & Cloudflare Worker JavaScript
+        run: |
+          node --check web/terminal/dossiers.js
+          node --check web/terminal/engine.js
+          node --check web/terminal/viewport3d.js
+          node --check web/terminal/audio.js
+          node --check web/terminal/app.js
+          node --check web/sw.js
+          node --check server/cloudflare/worker.js
+
+  odin-build-test:
+    name: Odin Test & Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: 0rb1t-linux-x64
+            archive_ext: tar.gz
+          - os: windows-latest
+            artifact_name: 0rb1t-windows-x64
+            archive_ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux SQLite runtime & Odin
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev clang lld curl jq
+          ODIN_URL=$(curl -sS https://api.github.com/repos/odin-lang/Odin/releases/latest \
+            | jq -r '.assets[] | select(.name | test("linux-amd64.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
+          echo "Downloading Odin from: $ODIN_URL"
+          curl -fSL "$ODIN_URL" -o odin.tar.gz
+          mkdir -p "$HOME/odin"
+          tar -xzf odin.tar.gz -C "$HOME/odin" --strip-components=1
+          echo "$HOME/odin" >> "$GITHUB_PATH"
+
+      - name: Install Odin on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/odin-lang/Odin/releases/latest"
+          $asset = $rel.assets | Where-Object { $_.name -match 'windows-amd64.*\.zip$' } | Select-Object -First 1
+          Write-Host "Downloading Odin from: $($asset.browser_download_url)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile odin.zip
+          Expand-Archive -Path odin.zip -DestinationPath "$env:USERPROFILE\odin" -Force
+          $odinBin = Get-ChildItem "$env:USERPROFILE\odin" -Recurse -Filter odin.exe | Select-Object -First 1
+          $odinBin.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify Odin version
+        run: odin version
+
+      - name: Run full Odin test suite (native OS, strict zero-leak tracker)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            odin test src -out:0rb1t-tests.exe
+            rm -f 0rb1t-tests.exe
+          else
+            odin test src -out:0rb1t-tests
+            rm -f 0rb1t-tests
+          fi
+
+      - name: Build release binaries & package archive (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p dist/0rb1t-linux-x64
+          odin build src -o:speed -out:dist/0rb1t-linux-x64/0rb1t
+          odin check desk
+          cp README.md dist/0rb1t-linux-x64/
+          tar -czf 0rb1t-linux-x64.tar.gz -C dist 0rb1t-linux-x64
+
+      - name: Build release binaries & package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\0rb1t-windows-x64 | Out-Null
+          odin build src -o:speed -out:dist\0rb1t-windows-x64\0rb1t.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          odin build desk -o:speed -out:dist\0rb1t-windows-x64\0rb1t-desk.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $odinDir = Split-Path (Get-Command odin).Source
+          $sdlDll = Join-Path $odinDir "vendor\sdl3\SDL3.dll"
+          if (Test-Path $sdlDll) { Copy-Item $sdlDll dist\0rb1t-windows-x64\ }
+          Copy-Item README.md dist\0rb1t-windows-x64\
+          Compress-Archive -Path dist\0rb1t-windows-x64\* -DestinationPath 0rb1t-windows-x64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}.${{ matrix.archive_ext }}
+
+  publish-release:
+    name: Publish Cross-Platform GitHub Release
+    needs: [web-lint, odin-build-test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/0rb1t-linux-x64/0rb1t-linux-x64.tar.gz
+            artifacts/0rb1t-windows-x64/0rb1t-windows-x64.zip

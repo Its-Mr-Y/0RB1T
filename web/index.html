@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101214">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <title>0RB1T // Deep Space Orbital Tracking Network</title>
   <meta name="description" content="0RB1T (0RB1T.DEV) — Persistent Solar System orbital simulator and restricted-access aerospace workstation. Thousands of simulated objects moving in real time.">
   <style>
@@ -295,7 +297,8 @@
       </p>
       <div class="cta-row">
         <a class="btn-primary" href="./terminal/">PLAY NOW &nbsp;▸</a>
-        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T" target="_blank" rel="noopener">NATIVE ODIN + SDL3 SOURCE</a>
+        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T/releases" target="_blank" rel="noopener">DESKTOP RELEASES (WIN / LINUX)</a>
+        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T" target="_blank" rel="noopener">ODIN + SDL3 SOURCE</a>
       </div>
       <div class="route-note">
         Terminal mounts at <code>0rb1t.dev/terminal</code> · Persists locally across real wall-clock time.
@@ -337,15 +340,15 @@
     </div>
 
     <div class="sec-head">
-      <h2>03 // Unscripted Events</h2>
-      <span>PRODUCED ENTIRELY BY SIMULATION PHYSICS</span>
+      <h2 id="feed-heading">03 // Emergent Simulation Mechanics</h2>
+      <span id="feed-sub">EXAMPLE OUTCOMES · NO SCRIPTED STORYLINE</span>
     </div>
-    <div class="feed-box">
-      <div class="feed-item"><span class="tag sig">[COLLISION]</span> Two LEO satellites collided overnight, creating 340 newly tracked debris fragments with live ejecta orbits.</div>
-      <div class="feed-item"><span class="tag">[PLATINUM]</span> An autonomous mining probe surveyed an unusually platinum-rich M-type asteroid (185 ppm Pt).</div>
-      <div class="feed-item"><span class="tag">[RELAY]</span> Another agency established a deep-space relay, cutting your next interplanetary mission cost substantially.</div>
-      <div class="feed-item"><span class="tag sig">[GRAVITY]</span> A previously harmless asteroid passed through a planetary sphere of influence and swung onto a new trajectory.</div>
-      <div class="feed-item"><span class="tag">[ARRIVAL]</span> A spacecraft launched three months ago reached Jupiter and executed its capture burn.</div>
+    <div class="feed-box" id="live-feed-box">
+      <div class="feed-item"><span class="tag sig">[COLLISION]</span> Close approaches in crowded LEO shells are solved analytically; catastrophic impacts spawn debris fields scaled by colliding mass &amp; kinetic energy.</div>
+      <div class="feed-item"><span class="tag">[MINING]</span> Automated mining shuttles survey rare metallic veins and haul finite asteroid ore back to your orbital refineries while you're offline.</div>
+      <div class="feed-item"><span class="tag">[RELAY]</span> Deep-space relays — yours or other agencies synced over the shared universe server — cut launch costs across their orbital zone.</div>
+      <div class="feed-item"><span class="tag sig">[GRAVITY]</span> Near-Earth asteroids and comets entering planetary spheres of influence undergo real hyperbolic gravity deflections onto new orbits.</div>
+      <div class="feed-item"><span class="tag">[ARRIVAL]</span> Interplanetary transfers propagate continuously in real time and execute autonomous capture burns when they arrive weeks or months later.</div>
     </div>
 
     <div class="manifesto">
@@ -452,6 +455,39 @@
       drawOnce();
       if (!reduceMotion) requestAnimationFrame(frame);
     })();
+
+    // Populate Section 03 with REAL events from this browser's live 0RB1T workstation save (if any exist!)
+    (function loadRealStationFeed() {
+      try {
+        const raw = localStorage.getItem("0rb1t_workstation_save_v1");
+        if (!raw) return;
+        const st = JSON.parse(raw);
+        if (!st || !Array.isArray(st.events) || st.events.length === 0) return;
+        const box = document.getElementById("live-feed-box");
+        const hd = document.getElementById("feed-heading");
+        const sub = document.getElementById("feed-sub");
+        if (!box) return;
+        const recent = st.events.slice(-6).reverse();
+        if (hd) hd.textContent = "03 // Live Station Log";
+        if (sub) sub.textContent = `PULLED LIVE FROM YOUR WORKSTATION (${st.events.length} RECORDED EVENTS)`;
+        box.innerHTML = "";
+        for (const ev of recent) {
+          const row = document.createElement("div");
+          row.className = "feed-item";
+          const tag = document.createElement("span");
+          tag.className = "tag" + (ev.kind === "COLLISION" || ev.kind === "GRAVITY" || ev.kind === "INTERSTELLAR" ? " sig" : "");
+          tag.textContent = `[${ev.kind || "EVENT"}]`;
+          const txt = document.createTextNode(` ${ev.headline} — ${ev.detail}`);
+          row.appendChild(tag);
+          row.appendChild(txt);
+          box.appendChild(row);
+        }
+      } catch (_) {}
+    })();
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
   </script>
 </body>
 </html>

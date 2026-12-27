@@ -62,11 +62,28 @@ Queued_Command :: struct {
     executed:      bool,
 }
 
+// Recurring automated mining shuttle loop (asteroid -> orbital refinery station) running offline!
+Mining_Shuttle_Loop :: struct {
+    id:                u64,
+    probe_id:          u64,
+    asteroid_id:       u64,
+    station_id:        u64,
+    agency_id:         string,
+    last_haul_s:       i64,
+    interval_s:        i64,
+    kg_per_trip:       f64,
+    total_hauled_kg:   f64,
+    total_revenue_usd: i64,
+    active:            bool,
+}
+
 Emergent_Sim_State :: struct {
     next_transfer_id:     u64,
     next_cmd_id:          u64,
+    next_shuttle_id:      u64,
     transfers:            [dynamic]Active_Transfer,
     cmd_queue:            [dynamic]Queued_Command,
+    shuttle_loops:        [dynamic]Mining_Shuttle_Loop,
     warnings:             [dynamic]Conjunction_Warning,
     perturbed_pairs:      map[u64]i64, // object_id -> last perturbation epoch (avoid double-counting same SOI pass)
     collisions_triggered: int,
@@ -77,14 +94,18 @@ Emergent_Sim_State :: struct {
     rival_events_logged:  int,
     commands_delivered:   int,
     evasions_executed:    int,
+    shuttle_hauls_done:   int,
+    shuttle_revenue_usd:  i64,
 }
 
 emergent_init :: proc() -> Emergent_Sim_State {
     return Emergent_Sim_State{
         next_transfer_id = 1,
         next_cmd_id      = 1,
+        next_shuttle_id  = 1,
         transfers        = make([dynamic]Active_Transfer),
         cmd_queue        = make([dynamic]Queued_Command),
+        shuttle_loops    = make([dynamic]Mining_Shuttle_Loop),
         warnings         = make([dynamic]Conjunction_Warning),
         perturbed_pairs  = make(map[u64]i64),
     }
@@ -99,8 +120,51 @@ emergent_destroy :: proc(es: ^Emergent_Sim_State) {
         delete(cmd.agency_id)
     }
     delete(es.cmd_queue)
+    for sh in es.shuttle_loops {
+        delete(sh.agency_id)
+    }
+    delete(es.shuttle_loops)
     delete(es.warnings)
     delete(es.perturbed_pairs)
+}
+
+// Assigns an owned probe/rig to run recurring automated mining hauls between an asteroid and refinery station.
+create_mining_shuttle_loop :: proc(
+    u: ^Universe,
+    es: ^Emergent_Sim_State,
+    agency_id: string,
+    probe_id, asteroid_id, station_id: u64,
+    now_s: i64,
+    kg_per_trip := 2_500.0,
+) -> (loop_id: u64, ok: bool, msg: string) {
+    prb, ok_p := universe_find_object(u, probe_id)
+    if !ok_p || !prb.alive || prb.owner_agency != agency_id { return 0, false, "Owned probe required." }
+    ast, ok_a := universe_find_object(u, asteroid_id)
+    if !ok_a || !ast.alive || ast.kind != .Asteroid { return 0, false, "Target must be an intact asteroid." }
+    if ast.ore_remaining_kg <= 0.0 { return 0, false, "Target asteroid ore vein is depleted." }
+    stn, ok_s := universe_find_object(u, station_id)
+    if !ok_s || !stn.alive || stn.kind != .Space_Station { return 0, false, "Destination must be an active space station." }
+
+    for existing in es.shuttle_loops {
+        if existing.active && existing.probe_id == probe_id {
+            return 0, false, "Probe already assigned to an active mining shuttle loop."
+        }
+    }
+    loop_id = es.next_shuttle_id
+    es.next_shuttle_id += 1
+    append(&es.shuttle_loops, Mining_Shuttle_Loop{
+        id          = loop_id,
+        probe_id    = probe_id,
+        asteroid_id = asteroid_id,
+        station_id  = station_id,
+        agency_id   = strings.clone(agency_id),
+        last_haul_s = now_s,
+        interval_s  = 86_400,
+        kg_per_trip = clamp(kg_per_trip, 500.0, 8_000.0),
+        active      = true,
+    })
+    return loop_id, true, fmt.tprintf("Mining shuttle loop #%d assigned: %s (%s <-> %s).",
+        loop_id, prb.designation, ast.designation, stn.designation)
 }
 
 // Executes a delivered command on a probe (either immediately in LEO or after light-time delay in deep space).
@@ -231,14 +295,29 @@ schedule_probe_transfer :: proc(
         tr_id, probe.designation, SOLAR_BODIES[dest_body].name, f64(flight_duration_s) / DAY_S)
 }
 
-// Triggers a Kessler-style fragmentation: destroys both colliding bodies and spawns `frag_count`
-// distinct debris objects with physically derived Keplerian orbits from isotropic ejecta delta-v.
+// Physics-derived NASA Standard Breakup Model fragment count from colliding mass & closing speed!
+compute_breakup_fragments :: proc(mass_a_kg, mass_b_kg, rel_v_kms: f64) -> int {
+    m_small := min(max(10.0, mass_a_kg), max(10.0, mass_b_kg))
+    m_big   := max(max(10.0, mass_a_kg), max(10.0, mass_b_kg))
+    rel_v_ms := max(0.05, rel_v_kms) * 1000.0
+    // Specific impact energy in J/g (NASA catastrophic breakup threshold is 40 J/g)
+    spec_energy_j_per_g := (0.5 * m_small * rel_v_ms * rel_v_ms) / (m_big * 1000.0)
+    if spec_energy_j_per_g >= 40.0 {
+        m_tot := m_small + m_big
+        raw := 0.24 * math.pow(m_tot * rel_v_kms * rel_v_kms, 0.44)
+        return clamp(int(math.round(raw)), 48, 380)
+    }
+    return clamp(int(math.round(14.0 + rel_v_kms * 5.0)), 14, 48)
+}
+
+// Triggers a Kessler-style fragmentation: destroys both colliding bodies and spawns a physics-derived
+// number of distinct debris objects with Keplerian orbits from isotropic ejecta delta-v.
 spawn_collision_debris :: proc(
     u: ^Universe,
     es: ^Emergent_Sim_State,
     idx_a, idx_b: int,
     impact_s: i64,
-    frag_count := 340,
+    frag_count_override := 0,
     agency_notify := "AGENCY-01",
 ) -> int {
     obj_a := &u.objects[idx_a]
@@ -248,6 +327,7 @@ spawn_collision_debris :: proc(
     _, vel_b     := kepler_to_state(obj_b.orbit, impact_s)
     cm_vel := v3_scale(v3_add(vel_a, vel_b), 0.5)
     rel_v := v3_len(v3_sub(vel_a, vel_b))
+    frag_count := frag_count_override > 0 ? frag_count_override : compute_breakup_fragments(obj_a.mass_kg, obj_b.mass_kg, rel_v)
 
     name_a := strings.clone(obj_a.designation, context.temp_allocator)
     name_b := strings.clone(obj_b.designation, context.temp_allocator)
@@ -431,7 +511,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                         }
                     }
                     if d <= 1.5 {
-                        _ = spawn_collision_debris(u, es, ia, ib, hit_ts, 340, agency_notify)
+                        _ = spawn_collision_debris(u, es, ia, ib, hit_ts, 0, agency_notify)
                     } else if d <= 30.0 {
                         append(&es.warnings, Conjunction_Warning{
                             obj_a = u.objects[ia].id, obj_b = u.objects[ib].id,
@@ -694,6 +774,45 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                     _ = act_mine_asteroid(u, tr.agency_id, tgt.id, 24.0, tr.arrive_s)
                 }
             }
+        }
+    }
+
+    // 4. Recurring Automated Mining Shuttle Loops (deliver ore while offline!)
+    for &sh in es.shuttle_loops {
+        if !sh.active || target_s < sh.last_haul_s + sh.interval_s { continue }
+        prb, ok_p := universe_find_object(u, sh.probe_id)
+        ast, ok_a := universe_find_object(u, sh.asteroid_id)
+        stn, ok_s := universe_find_object(u, sh.station_id)
+        if !ok_p || !prb.alive || !ok_a || !ast.alive || !ok_s || !stn.alive {
+            sh.active = false
+            continue
+        }
+        trips := int((target_s - sh.last_haul_s) / sh.interval_s)
+        if trips <= 0 { continue }
+        sh.last_haul_s += i64(trips) * sh.interval_s
+        want_kg := f64(trips) * sh.kg_per_trip
+        hauled := min(want_kg, max(0.0, ast.ore_remaining_kg))
+        if hauled <= 0.0 {
+            sh.active = false
+            universe_push_event(u, target_s, .Autonomous_Action, sh.agency_id, ast.id,
+                fmt.tprintf("Shuttle %s halted: %s ore vein depleted", prb.designation, ast.designation),
+                fmt.tprintf("Cumulative haul %.0f kg ($%d) delivered to %s.", sh.total_hauled_kg, sh.total_revenue_usd, stn.designation))
+            continue
+        }
+        ast.ore_remaining_kg -= hauled
+        ast.mined_ore_kg += hauled
+        ref_mult := stn.modules.refinery > 0 ? 1.25 : 1.0
+        val_per_kg := (14.0 + ast.assay.platinum_ppm * 1.2 + ast.assay.water_ice_pct * 1.8) * ref_mult
+        rev := i64(math.round(hauled * val_per_kg))
+        sh.total_hauled_kg += hauled
+        sh.total_revenue_usd += rev
+        es.shuttle_hauls_done += trips
+        es.shuttle_revenue_usd += rev
+        if ast.ore_remaining_kg <= 0.5 {
+            sh.active = false
+            universe_push_event(u, target_s, .Autonomous_Action, sh.agency_id, ast.id,
+                fmt.tprintf("Shuttle %s finished mining %s (vein depleted)", prb.designation, ast.designation),
+                fmt.tprintf("Final delivery %.0f kg (+$%d) to %s.", hauled, rev, stn.designation))
         }
     }
 

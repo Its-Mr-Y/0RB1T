@@ -219,3 +219,81 @@ v03_backup_and_isolated_restore :: proc(t: ^testing.T) {
     defer sim.store_close(restored)
     testing.expect_value(t, sim.store_observation_count(restored, "backup-st"), 5)
 }
+
+@(test)
+v04_shared_universe_multi_agency_sync_and_cors :: proc(t: ^testing.T) {
+    db_path := "test_v04_shared_universe.db"
+    cleanup_db(db_path)
+    defer cleanup_db(db_path)
+
+    epoch := i64(1750000000)
+    store, serr := sim.store_open(db_path)
+    testing.expect_value(t, serr, sim.Store_Error.None)
+    defer sim.store_close(store)
+
+    srv, ok_srv := sim.server_start(store, 0, sim.fixed_clock(epoch))
+    testing.expect(t, ok_srv)
+    defer sim.server_stop(srv)
+    host := fmt.tprintf("127.0.0.1:%d", srv.port)
+
+    // CORS preflight succeeds with 204
+    opt, ok_opt := sim.http_request(host, "OPTIONS", "/api/v1/universe/action", "")
+    testing.expect(t, ok_opt)
+    defer delete(opt.body)
+    testing.expect_value(t, opt.status, 204)
+
+    // Shared universe health endpoint
+    uh, ok_uh := sim.http_request(host, "GET", "/api/v1/universe/health", "")
+    testing.expect(t, ok_uh)
+    defer delete(uh.body)
+    testing.expect_value(t, uh.status, 200)
+    testing.expect(t, strings.contains(uh.body, `"service":"0rb1t-universe"`))
+
+    // Agency A deploys a shared Jupiter relay (idempotent on retry)
+    rel_body := `{"action":"deploy_relay","agency_id":"POS-ALPHA","name":"Meridian Dynamics","request_key":"rk-rel-1","designation":"ALPHA-JOVE-REL","kind":"PRB","parent":"Jupiter","a_km":920000,"e":0.01,"is_relay":1,"relay_disc":34,"dv_ms":3800}`
+    r1, ok_r1 := sim.http_request(host, "POST", "/api/v1/universe/action", rel_body)
+    testing.expect(t, ok_r1)
+    defer delete(r1.body)
+    testing.expect_value(t, r1.status, 200)
+    testing.expect(t, strings.contains(r1.body, `"is_relay":true`))
+
+    r1_dup, ok_r1d := sim.http_request(host, "POST", "/api/v1/universe/action", rel_body)
+    testing.expect(t, ok_r1d)
+    defer delete(r1_dup.body)
+    testing.expect_value(t, r1_dup.body, r1.body)
+
+    // Agency A claims first discovery on UNID-1042 -> claimed:true
+    d1, ok_d1 := sim.http_request(host, "POST", "/api/v1/universe/action",
+        `{"action":"claim_discovery","agency_id":"POS-ALPHA","request_key":"rk-disc-a","object_key":"UNID-1042","unid_code":"UNID-1042","true_name":"16-Psyche-B"}`)
+    testing.expect(t, ok_d1)
+    defer delete(d1.body)
+    testing.expect_value(t, d1.status, 200)
+    testing.expect(t, strings.contains(d1.body, `"claimed":true`))
+
+    // Agency B races for UNID-1042 -> claimed:false, owner:POS-ALPHA
+    d2, ok_d2 := sim.http_request(host, "POST", "/api/v1/universe/action",
+        `{"action":"claim_discovery","agency_id":"KRONOS-OPS","name":"Kronos Orbital","request_key":"rk-disc-b","object_key":"UNID-1042","unid_code":"UNID-1042","true_name":"16-Psyche-B"}`)
+    testing.expect(t, ok_d2)
+    defer delete(d2.body)
+    testing.expect_value(t, d2.status, 200)
+    testing.expect(t, strings.contains(d2.body, `"claimed":false`))
+    testing.expect(t, strings.contains(d2.body, `"owner":"POS-ALPHA"`))
+
+    // Agency B syncs its own spacecraft
+    p2, ok_p2 := sim.http_request(host, "POST", "/api/v1/universe/action",
+        `{"action":"sync_craft","agency_id":"KRONOS-OPS","name":"Kronos Orbital","request_key":"rk-prb-b","designation":"KRONOS-VANGUARD","kind":"PRB","parent":"Mars","a_km":6400,"e":0.02,"is_relay":0,"dv_ms":4200}`)
+    testing.expect(t, ok_p2)
+    defer delete(p2.body)
+    testing.expect_value(t, p2.status, 200)
+
+    // Combined universe state returns BOTH agencies, shared relay, rival probe, discovery rights, and shared events!
+    st_resp, ok_st := sim.http_request(host, "GET", "/api/v1/universe/state", "")
+    testing.expect(t, ok_st)
+    defer delete(st_resp.body)
+    testing.expect_value(t, st_resp.status, 200)
+    testing.expect(t, strings.contains(st_resp.body, `"POS-ALPHA"`))
+    testing.expect(t, strings.contains(st_resp.body, `"KRONOS-OPS"`))
+    testing.expect(t, strings.contains(st_resp.body, `"ALPHA-JOVE-REL"`))
+    testing.expect(t, strings.contains(st_resp.body, `"KRONOS-VANGUARD"`))
+    testing.expect(t, strings.contains(st_resp.body, `"UNID-1042"`))
+}

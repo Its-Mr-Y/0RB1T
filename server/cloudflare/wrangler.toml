@@ -1,0 +1,12 @@
+name = "0rb1t-universe"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "UNIVERSE_DB"
+database_name = "0rb1t-universe"
+# Replace with the ID returned by `wrangler d1 create 0rb1t-universe`
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Optional custom route once ready:
+# routes = [{ pattern = "api.0rb1t.dev/*", zone_name = "0rb1t.dev" }]

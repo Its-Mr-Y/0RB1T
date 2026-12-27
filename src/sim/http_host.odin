@@ -72,11 +72,33 @@ json_extract_i64 :: proc(body, key: string) -> (i64, bool) {
     return strconv.parse_i64_of_base(rest[:end], 10)
 }
 
+json_extract_f64 :: proc(body, key: string) -> (f64, bool) {
+    needle := fmt.tprintf(`"%s"`, key)
+    idx := strings.index(body, needle)
+    if idx < 0 { return 0, false }
+    rest := body[idx + len(needle):]
+    colon := strings.index_byte(rest, ':')
+    if colon < 0 { return 0, false }
+    rest = strings.trim_left_space(rest[colon + 1:])
+    end := 0
+    for end < len(rest) {
+        ch := rest[end]
+        if (ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E' {
+            end += 1
+        } else {
+            break
+        }
+    }
+    if end == 0 { return 0, false }
+    return strconv.parse_f64(rest[:end])
+}
+
 @(private)
 status_reason :: proc(code: int) -> string {
     switch code {
     case 200: return "OK"
     case 201: return "Created"
+    case 204: return "No Content"
     case 400: return "Bad Request"
     case 404: return "Not Found"
     case 409: return "Conflict"
@@ -95,8 +117,29 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
     }
     now := server_now(srv)
 
+    if method == "OPTIONS" {
+        return HTTP_Response{204, strings.clone("", allocator)}
+    }
+
     if method == "GET" && path == "/health" {
         return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"sqlite":"%s"}}`, sqlite_version_string(), allocator = allocator)}
+    }
+
+    // Shared 0RB1T multiplayer universe routes (CORS-enabled for 0RB1T.DEV & local terminal)
+    if method == "GET" && path == "/api/v1/universe/health" {
+        return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"service":"0rb1t-universe","sqlite":"%s","serverTimeS":%d}}`,
+            sqlite_version_string(), now, allocator = allocator)}
+    }
+    if method == "GET" && path == "/api/v1/universe/state" {
+        code, resp, _ := shared_universe_state_json(srv.store, now, allocator)
+        return HTTP_Response{code, resp}
+    }
+    if method == "POST" && path == "/api/v1/universe/action" {
+        act, _ := json_extract_string(body, "action")
+        aid, _ := json_extract_string(body, "agency_id")
+        rkey, _ := json_extract_string(body, "request_key")
+        code, resp, _ := shared_universe_apply_action(srv.store, act, aid, rkey, body, now, allocator)
+        return HTTP_Response{code, resp}
     }
 
     // POST /v1/stations -> create station
@@ -266,7 +309,7 @@ handle_client :: proc(srv: ^Station_Server, client: net.TCP_Socket) {
     defer net.close(client)
     defer free_all(context.temp_allocator)
 
-    buf: [8192]byte
+    buf: [32768]byte
     total := 0
     header_end := -1
     content_len := 0
@@ -307,7 +350,7 @@ handle_client :: proc(srv: ^Station_Server, client: net.TCP_Socket) {
 
     res := dispatch_http(srv, method, target, body, context.temp_allocator)
     wire := fmt.tprintf(
-        "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
         res.status, status_reason(res.status), len(res.body), res.body)
     _, _ = net.send_tcp(client, transmute([]byte)wire)
 }
@@ -363,7 +406,7 @@ server_run_blocking :: proc(store: ^Station_Store, port: int, clk: Clock) -> boo
     if err != nil { return false }
     defer net.close(sock)
     srv := Station_Server{store = store, listener = sock, port = port, clk = clk, running = true}
-    fmt.printf("TELEMETRY HOST listening on http://127.0.0.1:%d  (SQLite %s)\n", port, sqlite_version_string())
+    fmt.printf("0RB1T UNIVERSE HOST listening on http://127.0.0.1:%d  (SQLite %s)\n", port, sqlite_version_string())
     for {
         client, _, aerr := net.accept_tcp(sock)
         if aerr != nil { break }

@@ -14,40 +14,65 @@ phase2_all_five_unscripted_emergent_stories :: proc(t: ^testing.T) {
     ag := sim.agency_init("POS-ALPHA", "Meridian Orbital Dynamics", 18_000_000)
     defer sim.agency_destroy(&ag)
 
-    // --- Story 1: Overnight satellite collision spawns 340 newly tracked debris fragments ---
+    // --- Story 1: Physics-derived satellite collision & NASA breakup fragment scaling ---
+    // Live universe seed is un-rigged; place two test satellites on crossing LEO planes to test breakup physics!
+    sat_a, ok_sa := sim.universe_find_by_designation(&u, "SAT-0001")
+    sat_b, ok_sb := sim.universe_find_by_designation(&u, "SAT-0002")
+    testing.expect(t, ok_sa && ok_sb)
+    sat_a.orbit = sim.Kepler_Elements{.Earth, 7_120.0, 0.001, 51.6 * sim.DEG2RAD, 0.0, 0.0, 0.0, sim.SOLAR_EPOCH}
+    sat_b.orbit = sim.Kepler_Elements{.Earth, 7_120.0, 0.001, 128.4 * sim.DEG2RAD, 0.0, 0.0, 0.0, sim.SOLAR_EPOCH}
+    sat_a.mass_kg = 2_400.0
+    sat_b.mass_kg = 2_800.0
+
     before_objs := len(u.objects)
     sim.universe_advance(&u, &es, sim.SOLAR_EPOCH + 12 * 3600, "POS-ALPHA")
     testing.expect(t, es.collisions_triggered >= 1)
-    testing.expect(t, es.fragments_spawned >= 340)
-    testing.expect(t, len(u.objects) >= before_objs + 340)
+    testing.expect(t, es.fragments_spawned >= 48)
+    testing.expect(t, len(u.objects) >= before_objs + es.fragments_spawned)
 
     has_col_ev := false
     for ev in u.events {
-        if ev.kind == .Satellite_Collision && strings.contains(ev.headline, "340") {
+        if ev.kind == .Satellite_Collision && strings.contains(ev.headline, "debris fragments") {
             has_col_ev = true
             break
         }
     }
     testing.expect(t, has_col_ev)
 
-    // --- Story 2: Mining probe surveys & mines platinum-rich asteroid (16-Psyche-B) ---
-    psyche, ok_ps := sim.universe_find_by_designation(&u, "16-Psyche-B")
-    testing.expect(t, ok_ps)
+    // --- Story 2: Mining probe surveys, mines, and runs an offline shuttle loop on a rich M-type asteroid ---
+    rich_ast_id: u64 = 0
+    for &o in u.objects {
+        if o.alive && o.kind == .Asteroid && o.assay.platinum_ppm >= 100.0 {
+            rich_ast_id = o.id
+            break
+        }
+    }
+    testing.expect(t, rich_ast_id != 0)
     prospector, ok_pr := sim.universe_find_by_designation(&u, "PROSPECTOR-1")
     testing.expect(t, ok_pr)
     _, ok_tr_mine, _ := sim.schedule_probe_transfer(
-        &u, &es, "POS-ALPHA", prospector.id, .Sun, psyche.id, u.now_s,
+        &u, &es, "POS-ALPHA", prospector.id, .Sun, rich_ast_id, u.now_s,
         2 * 86400, 350.0, 250.0,
         {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Mine_And_Flag_Platinum},
     )
     testing.expect(t, ok_tr_mine)
     sim.universe_advance(&u, &es, u.now_s + 3 * 86400, "POS-ALPHA")
-    testing.expect(t, psyche.mined_ore_kg > 1000.0)
+    rich_ast, ok_ra := sim.universe_find_object(&u, rich_ast_id)
+    testing.expect(t, ok_ra && rich_ast.mined_ore_kg > 1000.0)
     has_pt_ev := false
     for ev in u.events {
         if ev.kind == .Platinum_Discovery { has_pt_ev = true; break }
     }
     testing.expect(t, has_pt_ev)
+
+    // Automated mining shuttle loop delivers recurring ore offline!
+    stn_1, ok_stn := sim.universe_find_by_designation(&u, "STN-ORBITAL-1")
+    testing.expect(t, ok_stn)
+    _, ok_sh, _ := sim.create_mining_shuttle_loop(&u, &es, "POS-ALPHA", prospector.id, rich_ast_id, stn_1.id, u.now_s, 2_500.0)
+    testing.expect(t, ok_sh)
+    sim.universe_advance(&u, &es, u.now_s + 3 * 86400, "POS-ALPHA")
+    testing.expect(t, es.shuttle_hauls_done >= 3)
+    testing.expect(t, es.shuttle_revenue_usd > 0)
 
     // --- Story 3: Another player establishes a relay making our next mission substantially cheaper ---
     jupiter_bp := sim.Spacecraft_Blueprint{
@@ -68,8 +93,8 @@ phase2_all_five_unscripted_emergent_stories :: proc(t: ^testing.T) {
     cost_after := sim.evaluate_blueprint(&u, "POS-ALPHA", jupiter_bp, .Jupiter).final_cost_usd
     testing.expect(t, cost_after < cost_before)
 
-    // --- Story 4: Harmless asteroid (2026-KA4) undergoes gravitational encounter near Earth ---
-    nea, ok_nea := sim.universe_find_by_designation(&u, "2026-KA4")
+    // --- Story 4: Harmless asteroid undergoes gravitational encounter near Earth ---
+    nea, ok_nea := sim.universe_find_by_designation(&u, "AST-0001")
     testing.expect(t, ok_nea)
     nea_id := nea.id
     // Clear any earlier encounter cooldown on nea, place inside Earth's SOI, and verify deflection!

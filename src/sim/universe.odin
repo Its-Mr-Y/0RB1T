@@ -325,8 +325,9 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         universe_set_knowledge(&u, default_agency, Catalog_Entry{object_id = id, level = .Identified, sigma_km = 0.5, last_observed_s = epoch_s, observation_count = 1, catalogued = true, notes = "ephemeris_known"})
     }
 
-    // 2. Artificial Satellites (220 across LEO, MEO, GEO, Lunar & Mars orbit)
-    // Satellites #1 and #2 are placed on crossing 7,120 km LEO orbits for natural conjunction physics!
+    // 2. Artificial Satellites (220 across congested LEO shells, MEO, GEO, Lunar & Mars orbit)
+    // Purely procedural orbits across realistic crowded altitude shells — zero hand-scripted crashes!
+    leo_shells := [3]f64{6_920.0, 7_150.0, 7_580.0}
     for i in 0..<220 {
         id := alloc_id(&u)
         parent := Body_ID.Earth
@@ -339,22 +340,16 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         owner := "CIV-SATCOM"
         is_relay := false
         disc := 0.0
-        if i == 0 {
-            // Crossing LEO pair A (collides naturally with B at epoch + ~3600s if unmitigated!)
-            a_km = 7_120.0; e = 0.001; inc_rad = 51.6 * DEG2RAD; lan = 0.0; argp = 0.0; m0 = 0.0
-            owner = "COM-AETHER"
-        } else if i == 1 {
-            // Crossing LEO pair B (retrograde inclination crossing ascending node at same radius & time!)
-            a_km = 7_120.0; e = 0.001; inc_rad = 128.4 * DEG2RAD; lan = 0.0; argp = 0.0; m0 = 0.0
-            owner = "GOV-METSAT"
-        } else if i < 150 {
-            a_km = rng_range(&rng, 6_790.0, 7_950.0)
-            e = rng_range(&rng, 0.0002, 0.015)
-            inc_rad = rng_range(&rng, 28.0, 98.5) * DEG2RAD
+        if i < 150 {
+            // Crowded commercial/navigation/SSO LEO shells where conjunctions emerge organically
+            shell := leo_shells[i % len(leo_shells)]
+            a_km = shell + rng_range(&rng, -32.0, 32.0)
+            e = rng_range(&rng, 0.0002, 0.012)
+            inc_rad = (i % 4 == 0 ? rng_range(&rng, 96.5, 99.2) : rng_range(&rng, 42.0, 86.0)) * DEG2RAD
             lan = rng_range(&rng, 0.0, 2.0 * math.PI)
             argp = rng_range(&rng, 0.0, 2.0 * math.PI)
             m0 = rng_range(&rng, 0.0, 2.0 * math.PI)
-            owner = i % 3 == 0 ? "GOV-NAVNET" : "COM-ORBITEL"
+            owner = i % 3 == 0 ? "GOV-NAVNET" : (i % 5 == 0 ? "COM-AETHER" : "COM-ORBITEL")
         } else if i < 195 {
             a_km = i < 170 ? rng_range(&rng, 20_100.0, 26_600.0) : 42_164.0
             e = rng_range(&rng, 0.0001, 0.004)
@@ -409,7 +404,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         }
     }
 
-    // 3. Asteroids (650 across NEAs, Main Belt, and Jupiter Trojans)
+    // 3. Asteroids (650 procedural NEAs, Main Belt, and Jupiter Trojans — zero hand-rigged flybys or veins)
     for i in 0..<650 {
         id := alloc_id(&u)
         a_au: f64
@@ -419,30 +414,34 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         pt_ppm: f64
         ice_pct: f64
         fe_pct: f64
-        if i == 0 {
-            // Harmless NEA placed near Earth's orbital radius so a planetary SOI flyby can perturb it!
-            a_au = 1.002; e = 0.04; inc_deg = 0.6; spec = .S_Silicaceous; pt_ppm = 14.0; ice_pct = 2.0; fe_pct = 24.0
-        } else if i == 1 {
-            // Unusually platinum-rich metallic Main Belt asteroid!
-            a_au = 2.38; e = 0.09; inc_deg = 4.2; spec = .M_Metallic; pt_ppm = 185.0; ice_pct = 0.5; fe_pct = 74.0
-        } else if i < 90 {
-            // Near-Earth Asteroids (NEAs)
-            a_au = rng_range(&rng, 0.85, 1.45)
-            e = rng_range(&rng, 0.05, 0.42)
-            inc_deg = rng_range(&rng, 0.5, 22.0)
+        if i < 95 {
+            // Near-Earth & Mars-crossing Asteroids (NEAs)
+            a_au = rng_range(&rng, 0.82, 1.52)
+            e = rng_range(&rng, 0.04, 0.44)
+            inc_deg = rng_range(&rng, 0.4, 22.0)
             r := rng_f64(&rng)
             spec = r < 0.14 ? .M_Metallic : (r < 0.52 ? .S_Silicaceous : .C_Carbonaceous)
-            pt_ppm = spec == .M_Metallic ? rng_range(&rng, 45.0, 145.0) : rng_range(&rng, 1.0, 18.0)
+            if spec == .M_Metallic {
+                u_pt := rng_f64(&rng)
+                pt_ppm = 35.0 + u_pt * u_pt * u_pt * 175.0
+            } else {
+                pt_ppm = rng_range(&rng, 1.0, 18.0)
+            }
             ice_pct = spec == .C_Carbonaceous ? rng_range(&rng, 8.0, 24.0) : rng_range(&rng, 0.2, 3.0)
             fe_pct = spec == .M_Metallic ? rng_range(&rng, 58.0, 82.0) : rng_range(&rng, 10.0, 28.0)
         } else if i < 560 {
-            // Main Asteroid Belt (2.1 - 3.3 AU)
+            // Main Asteroid Belt (2.1 - 3.3 AU) with skewed rare-metal distribution
             a_au = rng_range(&rng, 2.10, 3.32)
             e = rng_range(&rng, 0.02, 0.24)
             inc_deg = rng_range(&rng, 0.4, 18.0)
             r := rng_f64(&rng)
             spec = r < 0.12 ? .M_Metallic : (r < 0.45 ? .S_Silicaceous : .C_Carbonaceous)
-            pt_ppm = spec == .M_Metallic ? rng_range(&rng, 55.0, 165.0) : rng_range(&rng, 0.5, 15.0)
+            if spec == .M_Metallic {
+                u_pt := rng_f64(&rng)
+                pt_ppm = 40.0 + u_pt * u_pt * u_pt * 185.0
+            } else {
+                pt_ppm = rng_range(&rng, 0.5, 15.0)
+            }
             ice_pct = spec == .C_Carbonaceous ? rng_range(&rng, 10.0, 28.0) : rng_range(&rng, 0.5, 4.0)
             fe_pct = spec == .M_Metallic ? rng_range(&rng, 60.0, 85.0) : rng_range(&rng, 8.0, 26.0)
         } else {
@@ -455,13 +454,13 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             ice_pct = rng_range(&rng, 15.0, 35.0)
             fe_pct = rng_range(&rng, 8.0, 18.0)
         }
-        m0 := i == 0 ? 1.76 : rng_range(&rng, 0.0, 2.0 * math.PI)
-        lan := i == 0 ? 0.0 : rng_range(&rng, 0.0, 2.0 * math.PI)
-        argp := i == 0 ? 102.9 * DEG2RAD : rng_range(&rng, 0.0, 2.0 * math.PI)
+        m0 := rng_range(&rng, 0.0, 2.0 * math.PI)
+        lan := rng_range(&rng, 0.0, 2.0 * math.PI)
+        argp := rng_range(&rng, 0.0, 2.0 * math.PI)
         rad_m := rng_range(&rng, 45.0, 14_000.0)
         obj := Space_Object{
             id          = id,
-            designation = i == 0 ? strings.clone("2026-KA4") : (i == 1 ? strings.clone("16-Psyche-B") : fmt.aprintf("AST-%04d", i + 1)),
+            designation = fmt.aprintf("AST-%04d", i + 1),
             unid_code   = fmt.aprintf("UNID-%04d", id),
             kind        = .Asteroid,
             true_kind   = .Asteroid,
