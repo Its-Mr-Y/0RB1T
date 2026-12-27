@@ -1,0 +1,68 @@
+package telemetry
+
+import "core:fmt"
+import "core:testing"
+import "sim"
+
+@(test)
+soak_90_day_multi_agency_solar_system_and_sqlite_restore :: proc(t: ^testing.T) {
+    db_path := "test_0rb1t_90day_soak.db"
+    bak_path := "test_0rb1t_90day.bak.db"
+    res_path := "test_0rb1t_90day_restored.db"
+    cleanup_db(db_path)
+    cleanup_db(bak_path)
+    cleanup_db(res_path)
+    defer cleanup_db(db_path)
+    defer cleanup_db(bak_path)
+    defer cleanup_db(res_path)
+
+    u := sim.universe_seed(42026, sim.SOLAR_EPOCH, "MERIDIAN")
+    defer sim.universe_destroy(&u)
+    es := sim.emergent_init()
+    defer sim.emergent_destroy(&es)
+    ag := sim.agency_init("MERIDIAN", "Meridian Orbital Dynamics", 25_000_000)
+    defer sim.agency_destroy(&ag)
+
+    // Launch a deep-space Jupiter spacecraft and a Belt mining rig
+    bp_jup := sim.Spacecraft_Blueprint{
+        name = "0RB1T-JOVE-1", bus = .DeepSpace_Bus, propulsion = .Hall_Ion_Drive,
+        propellant_kg = 2_400.0, instruments = {.Optical_Imager, .Mass_Spectrometer, .Deep_Relay_Dish},
+        launcher = .Medium_GTO_Rocket,
+    }
+    jup_id, _, ok_j, _ := sim.agency_launch_spacecraft(&u, &ag, bp_jup, .Jupiter, u.now_s)
+    testing.expect(t, ok_j)
+    _, ok_tj, _ := sim.schedule_probe_transfer(&u, &es, ag.id, jup_id, .Jupiter, 0, u.now_s, 90*86400, 6_200.0, 2_100.0)
+    testing.expect(t, ok_tj)
+
+    // Advance 90 full days in multi-day chunks, verifying zero crashes, overnight collisions, and Jupiter arrival!
+    for day := 1; day <= 90; day += 5 {
+        sim.universe_advance(&u, &es, sim.SOLAR_EPOCH + i64(day) * 86400, ag.id)
+    }
+    sim.universe_advance(&u, &es, sim.SOLAR_EPOCH + 91 * 86400, ag.id)
+
+    testing.expect(t, len(u.objects) >= 1880)
+    testing.expect(t, es.collisions_triggered >= 1)
+    testing.expect(t, es.fragments_spawned >= 340)
+    testing.expect(t, es.arrivals_logged >= 1)
+
+    jcraft, ok_jc := sim.universe_find_object(&u, jup_id)
+    testing.expect(t, ok_jc)
+    testing.expect_value(t, jcraft.orbit.parent, sim.Body_ID.Jupiter)
+
+    // Persist entire 1,880+ object Solar System to SQLite WAL, backup online, and restore in isolation!
+    store, serr := sim.store_open(db_path)
+    testing.expect_value(t, serr, sim.Store_Error.None)
+    defer sim.store_close(store)
+
+    testing.expect_value(t, sim.universe_store_save(store, &u, &ag), sim.Store_Error.None)
+    testing.expect_value(t, sim.store_backup(store, bak_path), sim.Store_Error.None)
+    testing.expect_value(t, sim.store_restore_isolated(bak_path, res_path), sim.Store_Error.None)
+
+    restored, rerr := sim.store_open(res_path)
+    testing.expect_value(t, rerr, sim.Store_Error.None)
+    defer sim.store_close(restored)
+    ocnt, ecnt := sim.universe_store_counts(restored)
+    testing.expect_value(t, ocnt, len(u.objects))
+    testing.expect_value(t, ecnt, len(u.events))
+    _ = fmt.tprintf("Soak verified: %d objects, %d events", ocnt, ecnt)
+}

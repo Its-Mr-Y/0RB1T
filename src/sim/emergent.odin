@@ -259,8 +259,8 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
         }
     }
 
-    // Check crossing pairs whose radial shells overlap.
-    collision_sample_end := min(target_s, start_s + i64(24 * 3600))
+    // Check crossing pairs whose co-altitude radial shells overlap over one LEO orbital period (~6,000 s).
+    collision_sample_end := min(target_s, start_s + i64(6_000))
     for i := 0; i < len(sat_indices); i += 1 {
         ia := sat_indices[i]
         if !u.objects[ia].alive { continue }
@@ -271,10 +271,11 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
             ib := sat_indices[j]
             if !u.objects[ib].alive { continue }
             ob := u.objects[ib].orbit
+            if math.abs(oa.a_km - ob.a_km) > 45.0 { continue }
             if kepler_apoapsis_km(ob) < ra_min - 30.0 || kepler_periapsis_km(ob) > ra_max + 30.0 {
                 continue
             }
-            // Check crossing node times (fast scan at 60 s steps for exact orbital intersection!)
+            // Check crossing node times across one orbital period at 60 s steps
             hit := false
             for ts := start_s; ts <= collision_sample_end; ts += 60 {
                 pa, va := kepler_to_state(oa, ts)

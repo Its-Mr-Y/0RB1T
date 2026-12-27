@@ -113,23 +113,22 @@ format_offset :: proc(seconds: i64, allocator := context.temp_allocator) -> stri
 main :: proc() {
     args, clk := parse_clock_and_args(os.args, context.temp_allocator)
     a := args[:]
-    fmt.println("T E L E M E T R Y   /   WREN-01   /   Precision Orbital Systems")
+    fmt.println("0 R B 1 T   /   0RB1T.DEV   /   Precision Orbital Systems")
     if len(a) == 1 {
-        fmt.println("Recover frame 43. Contact closes at 90 s. Uplink takes 2 s.")
-        fmt.println("  telemetry preview camera 87      (forecast timing and energy)")
-        fmt.println("  telemetry rehearse camera 60     (instrument, send second)")
-        fmt.println("  telemetry rehearse radio 87 180  (optional stop second)")
-        fmt.println("  telemetry launch camera          (or radio, one flight per folder)")
-        fmt.println("  telemetry plan [camera|radio]    (view or override next orbit)")
-        fmt.println("  telemetry status                 (return after 6 minutes)")
-        fmt.println("  telemetry journal                (durable log of delivered passes)")
-        fmt.println("  telemetry serve [DB] [PORT]      (persistent SQLite + HTTP station host)")
-        fmt.println("  telemetry backup DB DEST         (online SQLite backup)")
-        fmt.println("  telemetry restore BAK TARGET_DB  (isolated restore + integrity check)")
-        fmt.println("  telemetry remote HOST CMD ...    (snapshot|events|plan|create)")
-        fmt.println("  telemetry geometry [ST_DEG SUN]  (line-of-sight & sunlight windows)")
-        fmt.println("  telemetry maneuver DV_MS [WH]    (before/after bounded burn forecast)")
-        fmt.println("  telemetry sim [DAYS] [SEED]      (run persistent Solar System simulation)")
+        fmt.println("Persistent Solar System tracking network & orbital workstation.")
+        fmt.println("  0rb1t sim [DAYS] [SEED]          (simulate 1,540+ Solar System objects)")
+        fmt.println("  0rb1t preview camera 87          (forecast timing and energy)")
+        fmt.println("  0rb1t rehearse camera 60 [STOP]  (instant orbital pass rehearsal)")
+        fmt.println("  0rb1t launch camera              (or radio, one flight per folder)")
+        fmt.println("  0rb1t plan [camera|radio]        (view or override next orbit)")
+        fmt.println("  0rb1t status                     (live orbit & telemetry report)")
+        fmt.println("  0rb1t journal                    (durable log of delivered passes)")
+        fmt.println("  0rb1t geometry [ST_DEG SUN_DEG]  (line-of-sight & sunlight windows)")
+        fmt.println("  0rb1t maneuver DV_MS [WH]        (before/after bounded burn forecast)")
+        fmt.println("  0rb1t serve [DB] [PORT]          (persistent SQLite + HTTP host)")
+        fmt.println("  0rb1t backup DB DEST             (online SQLite backup)")
+        fmt.println("  0rb1t restore BAK TARGET_DB      (isolated restore + integrity check)")
+        fmt.println("  0rb1t remote HOST CMD ...        (health|create|snapshot|events|plan)")
         fmt.println("  Optional: --at UNIX or TELEMETRY_CLOCK=UNIX for controlled-clock replay.")
         return
     }
@@ -279,7 +278,7 @@ main :: proc() {
             s.next_pass_in, s.next_orbit.orbit, s.next_orbit.sensor,
             s.next_orbit.overridden ? "override" : "auto")
     case "serve":
-        db_path := len(a) >= 3 ? a[2] : "telemetry.db"
+        db_path := len(a) >= 3 ? a[2] : "0rb1t.db"
         port := len(a) >= 4 ? number(a[3]) : 8080
         store, serr := sim.store_open(db_path)
         if serr != .None { fail(fmt.tprintf("Cannot open station database %s (%v).", db_path, serr)) }

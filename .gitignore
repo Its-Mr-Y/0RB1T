@@ -9,5 +9,7 @@
 *.db-shm
 /telemetry
 /telemetry-desk
+/0rb1t
+/0rb1t-desk
 /tests
 .DS_Store

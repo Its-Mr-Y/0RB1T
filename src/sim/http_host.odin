@@ -62,7 +62,13 @@ json_extract_i64 :: proc(body, key: string) -> (i64, bool) {
     end := 0
     if end < len(rest) && rest[end] == '-' { end += 1 }
     for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' { end += 1 }
-    if end == 0 { return 0, false }
+    if end == 0 || (end == 1 && rest[0] == '-') { return 0, false }
+    if end < len(rest) {
+        ch := rest[end]
+        if ch != ',' && ch != '}' && ch != ']' && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
+            return 0, false
+        }
+    }
     return strconv.parse_i64_of_base(rest[:end], 10)
 }
 

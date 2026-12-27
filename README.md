@@ -1,43 +1,58 @@
-# Telemetry
+# 0RB1T (`0RB1T.DEV`)
 
 **A persistent Solar System orbital simulator and space-agency workstation written in Odin.**
 
-You operate a suspiciously obtained, restricted-access aerospace terminal connected to an orbital tracking network spanning the Solar System. Thousands of artificial satellites, asteroids, comets, debris clouds, derelict spacecraft, space stations, moons, unidentified tracks, and other agencies' probes move under continuous Keplerian physics — whether anyone is watching or not.
+You have acquired access to a restricted-access Precision Orbital Systems tracking network spanning the Solar System. Thousands of artificial satellites, asteroids, comets, debris clouds, derelict spacecraft, space stations, natural moons, unidentified tracks, and other agencies' probes move under continuous 3D Keplerian physics — whether anyone is watching or not.
 
-**Everything takes real time. Everything continues while you're offline. Zero mandatory storyline. The universe is the protagonist.**
+**Everything takes real time. Everything continues while you're offline. Zero mandatory storyline. Zero main character. No predetermined ending. The universe is the protagonist.**
 
-## The 9-Application Workstation Suite
+## The 9-Application Workstation Suite (`0rb1t-desk`)
 
 | App | Purpose |
 | --- | --- |
-| `TRACK` | Live Solar System & planetary orbital visualization |
-| `CATLOG` | Searchable celestial object database (`UNID` discovery & classification) |
-| `FLIGHT` | Spacecraft command, light-time telemetry & autonomous flight rules |
-| `TRAJECT` | Orbital maneuver & interplanetary transfer planning |
-| `SPECTRA` | Signal decoding, spectral classes & material assay analysis |
-| `LAUNCH` | Modular spacecraft assembly, delta-v budgeting & deployment |
-| `NETWORK` | Ground stations, light-time coverage & shared player relays |
-| `AGENCY` | Budgets, government/commercial contracts, personnel & stations |
-| `ARCHIVE` | Historical observations, first-discovery credits & overnight event log |
+| `TRACK` | Live Solar System & planetary orbital visualization (1,540–1,880+ plotted objects) |
+| `CATLOG` | Searchable celestial object database (`UNID` fog-of-knowledge & field dossiers) |
+| `FLIGHT` | Spacecraft fleet command, light-time telemetry & autonomous flight rules |
+| `TRAJECT` | Hohmann / patched-conic maneuver & interplanetary transfer planning |
+| `SPECTRA` | Optical/RF signal decoding, spectral classes & platinum/volatile assay analysis |
+| `LAUNCH` | Modular spacecraft assembly, Tsiolkovsky delta-v budgeting & deployment |
+| `NETWORK` | Ground stations, speed-of-light latency table & shared player relays |
+| `AGENCY` | Budgets, government/commercial contracts, personnel & orbital station construction |
+| `ARCHIVE` | Historical observations, discovery credits & unscripted overnight event feed |
+
+## All 9 Physically Simulated Object Classes
+
+| Object | Operations |
+| --- | --- |
+| Artificial satellites | Track, identify, intercept, service |
+| Asteroids | Discover, survey, mine, redirect |
+| Comets | Predict encounters, collect samples |
+| Space debris | Catalogue, salvage, avoid collisions |
+| Derelict spacecraft | Investigate, recover, repurpose |
+| Space stations | Construct, supply, expand |
+| Unidentified objects | Observe, calculate trajectories, classify |
+| Other players' probes | Track, communicate, cooperate |
+| Natural moons | Map, explore, establish infrastructure |
 
 ## Build & Run
 
 Tested on Windows with Odin `dev-2026-12` (cross-typechecked for `linux_amd64`). Zero external runtime dependencies beyond Odin's bundled `SDL3.dll` (for the workstation) and OS-provided SQLite (`winsqlite3.dll` / `libsqlite3.so.0`).
 
     odin test src -out:tests.exe
-    odin build src -out:telemetry.exe
+    odin build src -out:0rb1t.exe
     .\build_desk.bat
-    .\telemetry-desk.exe
+    .\0rb1t-desk.exe
 
 ## CLI & Persistent Host
 
-    .\telemetry.exe preview camera 87
-    .\telemetry.exe geometry 0 102
-    .\telemetry.exe maneuver 20
-    .\telemetry.exe serve station.db 8080
+    .\0rb1t.exe sim 1 2026
+    .\0rb1t.exe preview camera 87
+    .\0rb1t.exe geometry 0 102
+    .\0rb1t.exe maneuver 20
+    .\0rb1t.exe serve 0rb1t.db 8080
 
 ## Development
 
-[Roadmap](ROADMAP.md) | [Developer Architecture](GEMINI.md)
+[Roadmap](ROADMAP.md) | [Developer Architecture](GEMINI.md) | **https://0rb1t.dev**
 
 Flight hardware by **Precision Orbital Systems**. No user-serviceable parts in orbit.
