@@ -11,10 +11,15 @@ telemetry.exe
 echo.
 echo   [1] Rehearse camera     [2] Rehearse radio    [3] Try burst
 echo   [4] Launch camera       [5] Launch radio      [6] Flight report
-echo   [Q] Quit
-choice /c 123456Q /n
+echo   [7] Flight Desk (SDL3)  [Q] Quit
+choice /c 1234567Q /n
 set "pick=%errorlevel%"
-if %pick% GEQ 7 exit /b 0
+if %pick% GEQ 8 exit /b 0
+if %pick% EQU 7 (
+  if not exist telemetry-desk.exe call build_desk.bat
+  if exist telemetry-desk.exe start "" telemetry-desk.exe
+  goto menu
+)
 if %pick% EQU 6 telemetry.exe status
 if %pick% EQU 5 telemetry.exe launch radio
 if %pick% EQU 4 telemetry.exe launch camera

@@ -32,10 +32,10 @@ T02 needs a versioned save contract before the first write. T03 needs stable obs
 
 ## v0.2 · The Missing Frame
 
-- [ ] Draw a native Odin + SDL3 flight desk. Use a solid last-confirmed marker, dashed prediction, timestamp and text equivalent. Keep it usable without sound or color.
-- [ ] Align contact, acquisition, energy and download on one timeline. Let the player preview, transmit and recover from a missed window.
-- [ ] Reveal image strips as they arrive. Give the player a way to align the photograph with a pulse trace and mark North Notch on the atlas.
-- [ ] Add a morning report with one finding and one useful next action. Keep fast-forward isolated to rehearsals.
+- [x] Draw a native Odin + SDL3 flight desk. Use a solid last-confirmed marker, dashed prediction, timestamp and text equivalent. Keep it usable without sound or color.
+- [x] Align contact, acquisition, energy and download on one timeline. Let the player preview, transmit and recover from a missed window.
+- [x] Reveal image strips as they arrive. Give the player a way to align the photograph with a pulse trace and mark North Notch on the atlas.
+- [x] Add a morning report with one finding and one useful next action. Keep fast-forward isolated to rehearsals.
 
 **Exit demo** — Four of five new players send a viable order within five minutes without coaching. During blackout they can tell what remains uncertain. On the next pass they can identify the complementary instrument.
 

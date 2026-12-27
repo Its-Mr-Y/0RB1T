@@ -40,6 +40,13 @@ Close the console. Run `status` or `journal` from the same folder after six minu
 
 This version stores the launch epoch and first instrument locally. Each report reconstructs the flight from the system clock. No background process runs. The circular orbit uses a radius of 1,840 km and a gravitational parameter of 4,900 km^3/s^2. Contact times, image, pulse and restored energy budget are scripted per pass. The archive summarizes the first pair of observations. Changing the system clock changes the report.
 
+## Flight Desk (SDL3)
+
+Build and launch the native Odin + SDL3 graphical flight desk (uses the same orbital rules, forecasts and save file as the CLI, keeps fast-forward isolated to rehearsals, and works without sound or color):
+
+    .\build_desk.bat
+    .\telemetry-desk.exe
+
 ## Development
 
 [Roadmap](ROADMAP.md) | [Gemini handoff and first task](GEMINI.md)
