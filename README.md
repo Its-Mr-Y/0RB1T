@@ -47,6 +47,18 @@ Build and launch the native Odin + SDL3 graphical flight desk (uses the same orb
     .\build_desk.bat
     .\telemetry-desk.exe
 
+## Persistent Station Host (SQLite + HTTP)
+
+Run a single-writer SQLite + HTTP/1.1 host (loads `winsqlite3.dll` on Windows or `libsqlite3.so.0` on Linux via `core:dynlib`), poll knowledge-filtered snapshots and event cursors, or run an online backup and isolated restore:
+
+    .\telemetry.exe serve station.db 8080
+    .\telemetry.exe remote 127.0.0.1:8080 create lumen-1 camera
+    .\telemetry.exe remote 127.0.0.1:8080 plan lumen-1 req-001 2 radio 60
+    .\telemetry.exe remote 127.0.0.1:8080 snapshot lumen-1
+    .\telemetry.exe remote 127.0.0.1:8080 events lumen-1 0
+    .\telemetry.exe backup station.db station.bak.db
+    .\telemetry.exe restore station.bak.db station_restored.db
+
 ## Development
 
 [Roadmap](ROADMAP.md) | [Gemini handoff and first task](GEMINI.md)

@@ -41,10 +41,10 @@ T02 needs a versioned save contract before the first write. T03 needs stable obs
 
 ## v0.3 · A persistent station
 
-- [ ] Move the same rules behind a headless Linux host. Use one authoritative writer, SQLite transactions, ordered events and a visible event cursor per station.
-- [ ] Start with HTTP snapshots, plan submissions and polling. Give commands stable request keys. Preserve the local tutorial.
-- [ ] Recover after a crash during acquisition or downlink. Catch up overdue work in chronological order. Restore a backup in isolation.
-- [ ] Verify that response fields, counts and notifications never reveal an undelivered observation.
+- [x] Move the same rules behind a headless Linux host. Use one authoritative writer, SQLite transactions, ordered events and a visible event cursor per station.
+- [x] Start with HTTP snapshots, plan submissions and polling. Give commands stable request keys. Preserve the local tutorial.
+- [x] Recover after a crash during acquisition or downlink. Catch up overdue work in chronological order. Restore a backup in isolation.
+- [x] Verify that response fields, counts and notifications never reveal an undelivered observation.
 
 **Exit demo** — Close every client, restart the host mid-pass and reconnect from a second console. Compare the journal with an uninterrupted run. One receipt and one reward per observation.
 

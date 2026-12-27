@@ -123,6 +123,10 @@ main :: proc() {
         fmt.println("  telemetry plan [camera|radio]    (view or override next orbit)")
         fmt.println("  telemetry status                 (return after 6 minutes)")
         fmt.println("  telemetry journal                (durable log of delivered passes)")
+        fmt.println("  telemetry serve [DB] [PORT]      (persistent SQLite + HTTP station host)")
+        fmt.println("  telemetry backup DB DEST         (online SQLite backup)")
+        fmt.println("  telemetry restore BAK TARGET_DB  (isolated restore + integrity check)")
+        fmt.println("  telemetry remote HOST CMD ...    (snapshot|events|plan|create)")
         fmt.println("  Optional: --at UNIX or TELEMETRY_CLOCK=UNIX for controlled-clock replay.")
         return
     }
@@ -271,6 +275,75 @@ main :: proc() {
         fmt.printf("Next pass in %d s.   Orbit %d: %v (%s).\n",
             s.next_pass_in, s.next_orbit.orbit, s.next_orbit.sensor,
             s.next_orbit.overridden ? "override" : "auto")
+    case "serve":
+        db_path := len(a) >= 3 ? a[2] : "telemetry.db"
+        port := len(a) >= 4 ? number(a[3]) : 8080
+        store, serr := sim.store_open(db_path)
+        if serr != .None { fail(fmt.tprintf("Cannot open station database %s (%v).", db_path, serr)) }
+        defer sim.store_close(store)
+        if !sim.server_run_blocking(store, port, clk) {
+            fail(fmt.tprintf("Unable to listen on 127.0.0.1:%d.", port))
+        }
+    case "backup":
+        if len(a) != 4 { fail("Usage: telemetry backup SOURCE_DB BACKUP_FILE") }
+        store, serr := sim.store_open(a[2])
+        if serr != .None { fail(fmt.tprintf("Cannot open %s (%v).", a[2], serr)) }
+        defer sim.store_close(store)
+        if berr := sim.store_backup(store, a[3]); berr != .None {
+            fail(fmt.tprintf("Backup failed (%v).", berr))
+        }
+        fmt.printf("BACKUP COMPLETE   %s -> %s\n", a[2], a[3])
+    case "restore":
+        if len(a) != 4 { fail("Usage: telemetry restore BACKUP_FILE NEW_TARGET_DB") }
+        rerr := sim.store_restore_isolated(a[2], a[3])
+        if rerr == .Already_Exists { fail("Refusing to overwrite existing database. Choose a fresh target path.") }
+        if rerr != .None { fail(fmt.tprintf("Isolated restore failed (%v).", rerr)) }
+        fmt.printf("RESTORE VERIFIED   %s -> %s (PRAGMA integrity_check: ok)\n", a[2], a[3])
+    case "remote":
+        if len(a) < 4 { fail("Usage: telemetry remote HOST:PORT health|create|snapshot|events|plan ...") }
+        host := a[2]
+        sub := a[3]
+        switch sub {
+        case "health":
+            resp, ok := sim.http_request(host, "GET", "/health", "", context.temp_allocator)
+            if !ok { fail("Failed to reach host.") }
+            fmt.println(resp.body)
+            if resp.status >= 400 { os.exit(1) }
+        case "create":
+            if len(a) != 6 { fail("Usage: telemetry remote HOST:PORT create STATION_ID camera|radio") }
+            sensor := instrument(a[5])
+            if sensor == .Burst { fail("Burst exceeds the flight energy budget.") }
+            body := fmt.tprintf(`{{"station_id":"%s","first":"%s"}}`, sim.json_escape(a[4]), a[5])
+            resp, ok := sim.http_request(host, "POST", "/v1/stations", body, context.temp_allocator)
+            if !ok { fail("Failed to reach host.") }
+            fmt.println(resp.body)
+            if resp.status >= 400 { os.exit(1) }
+        case "snapshot":
+            if len(a) != 5 { fail("Usage: telemetry remote HOST:PORT snapshot STATION_ID") }
+            resp, ok := sim.http_request(host, "GET", fmt.tprintf("/v1/stations/%s/snapshot", a[4]), "", context.temp_allocator)
+            if !ok { fail("Failed to reach host.") }
+            fmt.println(resp.body)
+            if resp.status >= 400 { os.exit(1) }
+        case "events":
+            if len(a) != 5 && len(a) != 6 { fail("Usage: telemetry remote HOST:PORT events STATION_ID [AFTER_CURSOR]") }
+            after := len(a) == 6 ? number(a[5]) : 0
+            resp, ok := sim.http_request(host, "GET", fmt.tprintf("/v1/stations/%s/events?after=%d", a[4], after), "", context.temp_allocator)
+            if !ok { fail("Failed to reach host.") }
+            fmt.println(resp.body)
+            if resp.status >= 400 { os.exit(1) }
+        case "plan":
+            if len(a) != 8 && len(a) != 9 { fail("Usage: telemetry remote HOST:PORT plan STATION_ID REQ_KEY ORBIT camera|radio|burst [SEND]") }
+            orb := number(a[6])
+            _ = instrument(a[7])
+            sent := len(a) == 9 ? number(a[8]) : 0
+            body := fmt.tprintf(`{{"request_key":"%s","orbit":%d,"instrument":"%s","send":%d}}`, sim.json_escape(a[5]), orb, a[7], sent)
+            resp, ok := sim.http_request(host, "POST", fmt.tprintf("/v1/stations/%s/plans", a[4]), body, context.temp_allocator)
+            if !ok { fail("Failed to reach host.") }
+            fmt.println(resp.body)
+            if resp.status >= 400 { os.exit(1) }
+        case:
+            fail("Unknown remote subcommand. Use health, create, snapshot, events, or plan.")
+        }
     case: fail("Run telemetry without arguments for help.")
     }
 }
