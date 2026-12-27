@@ -42,7 +42,6 @@ soak_90_day_multi_agency_solar_system_and_sqlite_restore :: proc(t: ^testing.T) 
 
     testing.expect(t, len(u.objects) >= 1540)
     testing.expect(t, es.arrivals_logged >= 1)
-    testing.expect(t, es.visitors_spawned >= 1)
     testing.expect(t, es.rival_events_logged >= 1)
 
     jcraft, ok_jc := sim.universe_find_object(&u, jup_id)
@@ -65,4 +64,32 @@ soak_90_day_multi_agency_solar_system_and_sqlite_restore :: proc(t: ^testing.T) 
     testing.expect_value(t, ocnt, len(u.objects))
     testing.expect_value(t, ecnt, len(u.events))
     _ = fmt.tprintf("Soak verified: %d objects, %d events", ocnt, ecnt)
+}
+
+@(test)
+soak_1_year_warmup_no_catastrophe :: proc(t: ^testing.T) {
+    u := sim.universe_seed(2026, sim.SOLAR_EPOCH, "POS-ALPHA")
+    defer sim.universe_destroy(&u)
+    es := sim.emergent_init()
+    defer sim.emergent_destroy(&es)
+
+    sim.universe_warmup_days(&u, &es, 365, "POS-ALPHA")
+
+    sats_alive := 0
+    deb_alive := 0
+    for obj in u.objects {
+        if !obj.alive { continue }
+        if obj.kind == .Artificial_Satellite { sats_alive += 1 }
+        if obj.kind == .Space_Debris { deb_alive += 1 }
+    }
+    fmt.printf("1-YEAR WARMUP CHECK: total=%d | sats_alive=%d | deb_alive=%d | events=%d | col=%d (+%d) | grav=%d | vis=%d | rivals=%d\n",
+        len(u.objects), sats_alive, deb_alive, len(u.events),
+        es.collisions_triggered, es.fragments_spawned, es.perturbations_logged, es.visitors_spawned, es.rival_events_logged)
+
+    // Verify authentic populated Station Log with ZERO runaway Kessler catastrophe!
+    testing.expect(t, len(u.events) >= 10)
+    testing.expect(t, sats_alive >= 190)       // >85% of satellite fleet intact
+    testing.expect(t, deb_alive <= 1_500)      // Debris field bounded, zero cascade explosion
+    testing.expect(t, es.collisions_triggered <= 8)
+    testing.expect(t, es.visitors_spawned >= 2 && es.visitors_spawned <= 5)
 }

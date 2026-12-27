@@ -277,9 +277,9 @@
   }
   function rngRange(rng, lo, hi) { return lo + (hi - lo) * rng(); }
 
-  function seedState(seed = 2026) {
+  function seedState(seed = 2026, warmupDays = 365) {
     const nowUnix = Math.floor(Date.now() / 1000);
-    const epoch = nowUnix;
+    const epoch = nowUnix - Math.max(0, warmupDays) * DAY_S;
     const rng = makeRng(seed);
     const objects = [];
     const knowledge = {};
@@ -335,7 +335,7 @@
       const id = alloc();
       let aAu, e, incDeg, spec, pt, h2o, fe;
       if (i < 95) {
-        aAu = rngRange(rng, 0.82, 1.52); e = rngRange(rng, 0.04, 0.44); incDeg = rngRange(rng, 0.4, 22);
+        aAu = rngRange(rng, 0.82, 1.52); e = rngRange(rng, 0.04, 0.44); incDeg = rngRange(rng, 0.3, 12);
         const r = rng(); spec = r<0.14?"M-Type (Metallic / Pt-Group)":(r<0.52?"S-Type (Silicaceous)":"C-Type (Carbonaceous)");
         const u = rng(); pt = spec[0]==="M" ? (35 + u*u*u*175) : rngRange(rng,1,18);
         h2o = spec[0]==="C"?rngRange(rng,8,26):1.5; fe = spec[0]==="M"?rngRange(rng,60,82):18;
@@ -509,6 +509,19 @@
       warnings: [],
       agency,
     };
+    // Progress the newly seeded Solar System forward across Year 0 (365 days) in realistic 7-day physics windows
+    // so Shift B opens with an authentic lived-in Station Log and full $18.0M starting agency treasury!
+    if (warmupDays > 0) {
+      const stepS = 7 * DAY_S;
+      while (st.nowS < nowUnix) {
+        const nxt = Math.min(nowUnix, st.nowS + stepS);
+        advanceUniverse(st, nxt, true);
+      }
+      st.agency.funds = 18000000;
+      st.agency.totalBurnPaid = 0;
+      st.agency.passiveRevenue = 0;
+      st.lastWallMs = Date.now();
+    }
     refreshContracts(st);
     return st;
   }
@@ -704,7 +717,7 @@
     }
   }
 
-  function advanceUniverse(st, targetS) {
+  function advanceUniverse(st, targetS, isWarmup = false) {
     if (targetS <= st.nowS) return;
     const startS = st.nowS;
     const span = targetS - startS;
@@ -899,8 +912,8 @@
         }
       }
 
-      // Rare time-limited Hyperbolic Interstellar Visitor (e > 1.0) every ~45 days!
-      if (Math.floor(targetS / (45 * DAY_S)) > Math.floor(startS / (45 * DAY_S)) && st.objects.length < 2550) {
+      // Rare time-limited Hyperbolic Interstellar Visitor (e > 1.0) roughly every ~120 days (~3/year)!
+      if (Math.floor(targetS / (120 * DAY_S)) > Math.floor(startS / (120 * DAY_S)) && st.objects.length < 2550) {
         const rng = makeRng((st.seed ^ Math.floor(targetS) ^ 0xCAFEBABE) >>> 0);
         const nid = st.nextId++;
         st.visitors = (st.visitors || 0) + 1;
@@ -920,25 +933,27 @@
         pushEvent(st, targetS, "INTERSTELLAR", nid, `Hyperbolic interstellar visitor detected: ${vname} (e=${exc.toFixed(2)})`, `Inbound perihelion ${periAu.toFixed(2)} AU in ~35 days. Narrow intercept window before escape.`);
       }
 
-      // Automatic offline economy tick: daily burn + fleet/station upkeep vs passive refinery & public relay revenue
-      let probes = 0, stations = 0, refineries = 0, relays = 0;
-      for (const o of st.objects) {
-        if (!o.alive || o.owner !== st.agency.id) continue;
-        if (o.kind === "PRB") probes++;
-        if (o.kind === "STN") { stations++; if (!o.modules || o.modules.supply > 10) refineries += (o.modules?.refinery || 0); }
-        if (o.isRelay) relays++;
-      }
-      const dailyCost = (st.agency.dailyBurn || 45000) + probes * 15000 + stations * 45000;
-      const dailyInc = refineries * 65000 + relays * 18000;
-      const burn = Math.round(dailyCost * daysSpan);
-      const passive = Math.round(dailyInc * daysSpan);
-      st.agency.funds += (passive - burn);
-      st.agency.totalBurnPaid = (st.agency.totalBurnPaid || 0) + burn;
-      st.agency.passiveRevenue = (st.agency.passiveRevenue || 0) + passive;
-      if (daysSpan >= 1.0) {
-        pushEvent(st, targetS, "FINANCE", 0,
-          `Offline ledger (${daysSpan.toFixed(1)}d): net ${passive - burn >= 0 ? "+" : "-"}$${Math.round(Math.abs(passive - burn) / 1000)}k`,
-          `Upkeep -$${Math.round(burn / 1000)}k (${probes} probes, ${stations} stns) | Passive +$${Math.round(passive / 1000)}k (${refineries} refineries, ${relays} relays).`);
+      // Automatic offline economy tick (skipped during Year-0 pre-handover warmup so Shift B starts solvent at $18M!)
+      if (!isWarmup) {
+        let probes = 0, stations = 0, refineries = 0, relays = 0;
+        for (const o of st.objects) {
+          if (!o.alive || o.owner !== st.agency.id) continue;
+          if (o.kind === "PRB") probes++;
+          if (o.kind === "STN") { stations++; if (!o.modules || o.modules.supply > 10) refineries += (o.modules?.refinery || 0); }
+          if (o.isRelay) relays++;
+        }
+        const dailyCost = (st.agency.dailyBurn || 45000) + probes * 15000 + stations * 45000;
+        const dailyInc = refineries * 65000 + relays * 18000;
+        const burn = Math.round(dailyCost * daysSpan);
+        const passive = Math.round(dailyInc * daysSpan);
+        st.agency.funds += (passive - burn);
+        st.agency.totalBurnPaid = (st.agency.totalBurnPaid || 0) + burn;
+        st.agency.passiveRevenue = (st.agency.passiveRevenue || 0) + passive;
+        if (daysSpan >= 1.0) {
+          pushEvent(st, targetS, "FINANCE", 0,
+            `Offline ledger (${daysSpan.toFixed(1)}d): net ${passive - burn >= 0 ? "+" : "-"}$${Math.round(Math.abs(passive - burn) / 1000)}k`,
+            `Upkeep -$${Math.round(burn / 1000)}k (${probes} probes, ${stations} stns) | Passive +$${Math.round(passive / 1000)}k (${refineries} refineries, ${relays} relays).`);
+        }
       }
     }
 

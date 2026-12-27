@@ -676,8 +676,8 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
             }
         }
 
-        // Rare time-limited Hyperbolic Interstellar Visitor (e > 1.0) every ~45 days!
-        if (target_s / (45 * 86400)) > (start_s / (45 * 86400)) && len(u.objects) < 2_650 {
+        // Rare time-limited Hyperbolic Interstellar Visitor (e > 1.0) roughly every ~120 days (~3/year)!
+        if (target_s / (120 * 86400)) > (start_s / (120 * 86400)) && len(u.objects) < 2_650 {
             rng := Rng{state = u.seed ~ u64(target_s) ~ 0xCAFEBABE}
             nid := u.next_obj_id
             u.next_obj_id += 1
@@ -817,4 +817,16 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
     }
 
     u.now_s = target_s
+}
+
+// Progresses a freshly seeded Solar System forward across `days` in realistic 7-day physics windows
+// so Shift B opens into a lived-in, non-catastrophic universe with an authentic historical Station Log.
+universe_warmup_days :: proc(u: ^Universe, es: ^Emergent_Sim_State, days: int, agency_notify := "POS-ALPHA") {
+    if days <= 0 { return }
+    target_end := u.now_s + i64(days) * 86_400
+    step_s := i64(7 * 86_400)
+    for u.now_s < target_end {
+        nxt := min(target_end, u.now_s + step_s)
+        universe_advance(u, es, nxt, agency_notify)
+    }
 }

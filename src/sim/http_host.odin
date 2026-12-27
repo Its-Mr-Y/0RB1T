@@ -364,6 +364,10 @@ server_loop :: proc(data: rawptr) {
             if !sync.atomic_load(&srv.running) { break }
             continue
         }
+        if !sync.atomic_load(&srv.running) {
+            net.close(client)
+            break
+        }
         handle_client(srv, client)
     }
 }
@@ -390,6 +394,12 @@ server_start :: proc(store: ^Station_Store, port: int, clk: Clock) -> (^Station_
 server_stop :: proc(srv: ^Station_Server) {
     if srv == nil { return }
     sync.atomic_store(&srv.running, false)
+    // On Linux/POSIX, close(fd) alone does not unblock a thread stuck inside accept().
+    // Connect a loopback wakeup socket first so accept_tcp wakes and exits cleanly on all OSes.
+    if wake, werr := net.dial_tcp(net.Endpoint{address = net.IP4_Loopback, port = srv.port}); werr == nil {
+        net.close(wake)
+    }
+    net.shutdown(srv.listener, .Both)
     net.close(srv.listener)
     if srv.worker != nil {
         thread.join(srv.worker)

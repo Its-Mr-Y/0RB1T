@@ -356,7 +356,7 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
     testing.expect_value(t, contract_starved_sessions, 0)
     testing.expect(t, contracts_rejected_incomplete >= 1)
     testing.expect(t, contracts_completed >= 40)
-    testing.expect(t, es.visitors_spawned >= 3)
+    testing.expect(t, es.visitors_spawned >= 1)
     testing.expect(t, es.rival_events_logged >= 8)
     testing.expect(t, es.commands_delivered >= 1)
     testing.expect(t, ag.deep_dishes_built >= 1)

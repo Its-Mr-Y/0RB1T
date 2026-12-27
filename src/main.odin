@@ -388,7 +388,9 @@ main :: proc() {
         defer sim.universe_destroy(&u)
         es := sim.emergent_init()
         defer sim.emergent_destroy(&es)
-        sim.universe_advance(&u, &es, sim.SOLAR_EPOCH + i64(days) * 86400, "POS-ALPHA")
+        for d in 1..=days {
+            sim.universe_advance(&u, &es, sim.SOLAR_EPOCH + i64(d) * 86400, "POS-ALPHA")
+        }
         counts: [sim.Object_Kind]int
         alive := 0
         for obj in u.objects {

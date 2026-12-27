@@ -9,7 +9,7 @@
     playTapeTick: () => {}, updateAmbient: () => {},
   };
   const D = window.ORBIT_DOSSIERS || {};
-  const SAVE_KEY = "0rb1t_workstation_save_v1";
+  const SAVE_KEY = "0rb1t_workstation_save_v2";
   const ONBOARD_KEY = "0rb1t_onboarded_v1";
   const CHECKLIST_KEY = "0rb1t_checklist_v1";
   const MP_KEY = "0rb1t_multiplayer_cfg_v1";
@@ -59,7 +59,7 @@
         }
       }
     } catch (_) {}
-    return E.seedState(2026);
+    return E.seedState(2026, 365);
   }
 
   let saveTimer = null;
@@ -1744,11 +1744,11 @@
   };
   document.getElementById("btn-reset").onclick = () => {
     localStorage.removeItem(SAVE_KEY);
-    ui.st = E.seedState(2026);
+    ui.st = E.seedState(2026, 365);
     const w0 = ui.st.objects.find(o => o.designation === "WREN-01") || ui.st.objects[0];
     ui.selectedObjId = w0.id; ui.selectedProbeId = w0.id;
     V3.setPreset(ui.cam, "Earth_LEO");
-    saveState(); setMsg("Fresh Solar System universe seeded (1,540 tracks)."); renderAll();
+    saveStateNow(); setMsg(`Fresh Solar System seeded & warmed +365d (${ui.st.objects.filter(o => o.alive).length} active tracks, ${ui.st.events.length} historical log entries).`); renderAll();
   };
 
   // Interactive scrubbing on the bottom tape timeline
@@ -1936,6 +1936,7 @@
     }
   }, 10000);
 
+  saveStateNow();
   renderAll();
   requestAnimationFrame(animFrame);
 })();

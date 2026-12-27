@@ -415,10 +415,10 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         ice_pct: f64
         fe_pct: f64
         if i < 95 {
-            // Near-Earth & Mars-crossing Asteroids (NEAs)
+            // Near-Earth & Mars-crossing Asteroids (NEAs — realistic low-to-moderate ecliptic inclinations)
             a_au = rng_range(&rng, 0.82, 1.52)
             e = rng_range(&rng, 0.04, 0.44)
-            inc_deg = rng_range(&rng, 0.4, 22.0)
+            inc_deg = rng_range(&rng, 0.3, 12.0)
             r := rng_f64(&rng)
             spec = r < 0.14 ? .M_Metallic : (r < 0.52 ? .S_Silicaceous : .C_Carbonaceous)
             if spec == .M_Metallic {

@@ -459,7 +459,7 @@
     // Populate Section 03 with REAL events from this browser's live 0RB1T workstation save (if any exist!)
     (function loadRealStationFeed() {
       try {
-        const raw = localStorage.getItem("0rb1t_workstation_save_v1");
+        const raw = localStorage.getItem("0rb1t_workstation_save_v2") || localStorage.getItem("0rb1t_workstation_save_v1");
         if (!raw) return;
         const st = JSON.parse(raw);
         if (!st || !Array.isArray(st.events) || st.events.length === 0) return;
