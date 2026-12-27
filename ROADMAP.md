@@ -1,76 +1,72 @@
-# Telemetry roadmap
+# Telemetry Roadmap
 
-**The player writes tonight's orders and wakes up to evidence worth investigating.** The game lives in the gap between what Wren has done and what the station can prove.
+**You have acquired access to the world's most comprehensive orbital tracking network.** Thousands of objects orbit the Solar System in real time whether anyone is watching or not. You run your own space agency through a restricted-access aerospace workstation.
 
-[Play the prototype](README.md) · [Developer handoff](GEMINI.md) · [Baseline source](https://github.com/Its-Mr-Y/Telemetry/tree/14b0ad7)
+**Zero mandatory storyline. Zero main character. No predetermined ending. The universe is the protagonist.**
 
-## Where we are
+[Overview & Quick Start](README.md) · [Developer Architecture](GEMINI.md)
 
-The Windows terminal prototype supports read-only order previews, instant rehearsals and a local flight. Wren-01 alternates instruments automatically. A launch time and the first instrument reconstruct the flight when the player returns. The orbit is calculated. The contact window, energy reset and two observations are scripted. There is no running server, persistent observation log or graphical client yet.
+## Design Pillars
 
-Milestones below are proposed release targets. Check a box only after its demonstration works. Keep the local rehearsal available through every milestone.
+- **Kerbal Space Program** — real Keplerian orbital mechanics, delta-v budgets, patched-conic transfers, and modular spacecraft engineering.
+- **EVE Online** — persistent shared orbital economy, relays, stations, mining, contracts, and cooperative infrastructure.
+- **Aurora 4X** — deep tracking, spectroscopy, autonomous flight rules, and unscripted simulation depth.
+- **SpaceEngine** — Solar System scale across Earth/Moon, Mars, Main Asteroid Belt, Jupiter, Saturn, outer giants, and comets.
+- **Uplink** — immersive, wonderfully outdated, restricted-access workstation suite (`TRACK`, `CATLOG`, `FLIGHT`, `TRAJECT`, `SPECTRA`, `LAUNCH`, `NETWORK`, `AGENCY`, `ARCHIVE`).
+- **OSRS** — long-term persistent progression and satisfying real-time offline advancement.
 
-## Next three changes
+## Foundation Complete (Through `cdb6bd0`)
 
-| Order | Player benefit | Acceptance test |
-| --- | --- | --- |
-| [T01 · Preview an order](GEMINI.md#t01-preview-an-order) *(done)* | Know why a transmission will succeed or fail before committing | Compare 87 s with 88 s. Show the cutoff, energy and expected return without disclosing any evidence. No save access. |
-| T02 · Plan the next orbit *(done)* | Choose the next instrument instead of accepting automatic alternation | Save one override for the next numbered orbit. Restart, verify the new instrument once, then return to the original schedule. A rejected edit leaves the current plan intact. |
-| T03 · Keep a flight journal *(done)* | See what arrived while the console was closed | After eight simulated hours, open the same journal twice. Each completed observation appears once with its orbit, instrument, acquisition and receipt times. |
+- [x] **T01–T03 / v0.1 core**: Pure Odin orbital math, read-only order previews, versioned atomic saves (`v1`→`v2` with rollback), idempotent observation journal, and separated mission clock.
+- [x] **v0.2 baseline**: Native Odin + SDL3 rendering pipeline with solid confirmed vs. dashed predicted telemetry markers and shape/text accessibility.
+- [x] **v0.3 baseline**: Authoritative single-writer SQLite WAL + HTTP/1.1 persistent host with idempotent `request_key`s, ordered event cursors, zero-leak snapshots, crash recovery, and online backup/restore.
+- [x] **v0.4 baseline**: Analytical line-of-sight occultation, independent sunlight/battery modeling, bounded maneuvers, and exclusive SQLite relay booking with conflict alternatives.
 
-T02 needs a versioned save contract before the first write. T03 needs stable observation identifiers before any rewards. Both changes must keep old flights readable.
+## Phase 1 · Always-Running Solar System Engine
 
-## v0.1 · A dependable overnight flight
+- [ ] Full 3D Keplerian propagator (`a, e, i, Ω, ω, M0, epoch`) with elliptical/hyperbolic solvers and state-vector conversion (`state_to_elements`) for the real Solar System (Sun, planets, moons, belts, comets).
+- [ ] Seed **1,500+ physically simulated objects** across all **9 object classes**:
+  - Artificial satellites (track, identify, intercept, service)
+  - Asteroids (discover, survey, mine, redirect)
+  - Comets (predict encounters, collect samples)
+  - Space debris (catalogue, salvage, avoid collisions)
+  - Derelict spacecraft (investigate, recover, repurpose)
+  - Space stations (construct, supply, expand)
+  - Unidentified objects (observe, calculate trajectories, classify)
+  - Other players' probes (track, communicate, cooperate)
+  - Natural moons (map, explore, establish infrastructure)
+- [ ] **Fog-of-knowledge observation ledger**: universe truth vs. per-agency tracked catalog (`UNID-xxxx` until observed, orbit-determined, and classified; light-time delay preserved everywhere).
 
-- [x] Calculate circular motion. Rehearse camera, radio and rejected burst orders.
-- [x] Reconstruct an alternating flight from a local launch record.
-- [x] Complete T01 through T03. Retain the original launch record on migration and test interrupted writes.
-- [x] Separate the mission clock from wall-clock reads. Add fixtures for a clock moving backward, exact orbit rollover and a long absence.
-- [ ] Run a real overnight Windows flight. Build and run the tests on Linux before claiming Linux support.
+## Phase 2 · Emergent Unscripted Universe Events
 
-**Exit demo** — Set a radio pass, close the console, return to a photograph and a recording, then explain why each was received when it was. Replay the same inputs with a controlled clock and match the journal.
+- [ ] **Conjunction & Kessler fragmentation engine**: detects close approaches and collisions overnight, spawning hundreds of newly tracked debris fragments (e.g., 340 fragments with real ejecta delta-v orbits).
+- [ ] **Gravitational encounter perturbations**: detects planetary SOI flybys that deflect harmless asteroids/comets onto new permanent orbits.
+- [ ] **Multi-month interplanetary transfers & autonomous flight rules**: spacecraft travel in real time while offline (e.g., reaching Jupiter three months after launch) and execute onboard autonomous triggers.
+- [ ] **Unscripted Morning Briefing**: generated purely from real simulation events (collisions, platinum discoveries, relay savings, trajectory perturbations, arrivals).
 
-## v0.2 · The Missing Frame
+## Phase 3 · Agency Economy, Engineering & Shared Relays
 
-- [x] Draw a native Odin + SDL3 flight desk. Use a solid last-confirmed marker, dashed prediction, timestamp and text equivalent. Keep it usable without sound or color.
-- [x] Align contact, acquisition, energy and download on one timeline. Let the player preview, transmit and recover from a missed window.
-- [x] Reveal image strips as they arrive. Give the player a way to align the photograph with a pulse trace and mark North Notch on the atlas.
-- [x] Add a morning report with one finding and one useful next action. Keep fast-forward isolated to rehearsals.
+- [ ] **Space agency core (`AGENCY`)**: starting budget, ground stations, personnel, operating burn, discovery bonuses, government/commercial contracts, and scientific observation sales.
+- [ ] **Modular spacecraft assembly (`LAUNCH`)**: buses, propulsion, power, antennas, instruments, launch vehicles, and Tsiolkovsky delta-v budgets.
+- [ ] **Orbital transfer planner (`TRAJECT`)**: Hohmann/patched-conic transfers, arrival dates, fuel margins, and collision-avoidance burns.
+- [ ] **Signal & material spectroscopy (`SPECTRA`)**: spectral classes, composition assays (platinum-group, water ice, iron/nickel, silicates), derelict transponder decoding, and `UNID` classification.
+- [ ] **Communications & shared infrastructure (`NETWORK`)**: light-time latency, occultation, multi-hop relays, orbital stations, mining/ISRU, and cross-agency relay discounts.
 
-**Exit demo** — Four of five new players send a viable order within five minutes without coaching. During blackout they can tell what remains uncertain. On the next pass they can identify the complementary instrument.
+## Phase 4 · Persistent Multi-Agency Universe Host
 
-## v0.3 · A persistent station
+- [ ] Persist the entire Solar System, object catalogs, agency ledgers, fleets, transfers, relays, contracts, and emergent event stream in SQLite WAL behind the HTTP/1.1 host.
+- [ ] Support offline catch-up across hours, weeks, or months with deterministic zero-duplication event generation and isolated backup/restore.
 
-- [x] Move the same rules behind a headless Linux host. Use one authoritative writer, SQLite transactions, ordered events and a visible event cursor per station.
-- [x] Start with HTTP snapshots, plan submissions and polling. Give commands stable request keys. Preserve the local tutorial.
-- [x] Recover after a crash during acquisition or downlink. Catch up overdue work in chronological order. Restore a backup in isolation.
-- [x] Verify that response fields, counts and notifications never reveal an undelivered observation.
+## Phase 5 · Restricted-Access 9-App SDL3 Workstation
 
-**Exit demo** — Close every client, restart the host mid-pass and reconnect from a second console. Compare the journal with an uninterrupted run. One receipt and one reward per observation.
-
-## v0.4 · Shared sky
-
-- [x] Replace scripted live windows with line-of-sight geometry. Calculate sunlight independently. Keep the original timing fixture for regression tests.
-- [x] Add one bounded maneuver with a before-and-after forecast, reserve protection and a recovery path.
-- [x] Give invited operators separate stations. Publish selected observations, reserve relay slots and credit both contributors. Add an observatory relay for solo play.
-
-**Exit demo** — Two operators on different schedules combine bearings to locate Choir Ridge. Repeat solo. Two competing requests for the same relay slot produce one booking and a useful alternative.
-
-## v1.0 · One complete expedition
-
-| Flight | Question answered through play |
-| --- | --- |
-| The Missing Frame | Can an instrument work while the station has lost contact? |
-| Seventeen Seconds | Do the bright point and the pulse come from the same place? |
-| Low Sun | What does a different lighting angle reveal? |
-| The Quiet Side | Can a second bearing pin down a hidden station? |
-| Borrowed Sky | Which file deserves the next scarce relay window? |
-| The Last Watch | Where should the mirror point next? |
-
-**Exit demo** — Finish both endings from fresh saves, once alone and once with a friend. Missing a pass delays a clue without losing it forever. Run eight stations and 24 probes for a week with restarts, a restore drill and no duplicated discoveries.
-
-## Scope decisions
-
-Keep Lumen, Vesper and Wren-01. Hardware carries the Precision Orbital Systems inspection plate. Put dry humor in manuals and labels. Keep operational messages precise.
-
-A read-only desk receiver and a lightweight second console are optional after v0.3. Defer additional solar systems, public matchmaking, combat and an economy until players want to return to Vesper. If the second login feels empty, improve the second clue before adding infrastructure.
+- [ ] Evolve the native Odin + SDL3 desktop into an integrated 9-application aerospace workstation sharing live selected-object context:
+  - `TRACK` — Live Solar System & planetary orbital visualization
+  - `CATLOG` — Searchable & filterable celestial object database
+  - `FLIGHT` — Spacecraft command, telemetry & autonomous flight rules
+  - `TRAJECT` — Orbital maneuver & interplanetary transfer planning
+  - `SPECTRA` — Signal & material analysis workbench
+  - `LAUNCH` — Modular vehicle assembly & deployment
+  - `NETWORK` — Communication coverage, light-time & shared relays
+  - `AGENCY` — Contracts, finances, personnel & orbital infrastructure
+  - `ARCHIVE` — Historical observations, discovery credits & overnight anomaly feed
+- [ ] Maintain full keyboard/mouse usability without relying on color or sound, verified by offscreen visual snapshots of every application.

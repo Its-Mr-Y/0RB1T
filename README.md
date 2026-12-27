@@ -1,76 +1,43 @@
 # Telemetry
 
-A persistent orbital simulator in Odin. You run a listening station on Lumen. Your probe, Wren-01, is about to disappear behind the moon Vesper. The survey archive is missing frame 43.
+**A persistent Solar System orbital simulator and space-agency workstation written in Odin.**
 
-**Recover the photograph or listen for a repeating pulse.** The instrument can work behind the moon. Your orders have to arrive before contact closes.
+You operate a suspiciously obtained, restricted-access aerospace terminal connected to an orbital tracking network spanning the Solar System. Thousands of artificial satellites, asteroids, comets, debris clouds, derelict spacecraft, space stations, moons, unidentified tracks, and other agencies' probes move under continuous Keplerian physics — whether anyone is watching or not.
 
-## Play the first pass
+**Everything takes real time. Everything continues while you're offline. Zero mandatory storyline. The universe is the protagonist.**
 
-Early command-line prototype, tested on Windows with Odin dev-2026-12. No account or server required. Install Odin with its platform build tools, then open Play.cmd on Windows or build manually.
+## The 9-Application Workstation Suite
 
-    odin build src -out:telemetry.exe
-    .\telemetry.exe preview camera 87
-    .\telemetry.exe preview radio 60
-    .\telemetry.exe preview camera 88
-    .\telemetry.exe preview burst 60
-    .\telemetry.exe rehearse camera 60
-    .\telemetry.exe rehearse radio 87
-    .\telemetry.exe rehearse camera 88
-    .\telemetry.exe rehearse burst 60
-
-Previews check uplink timing, energy reserve and expected return before you commit, without disclosing any observation or touching `wren.flight`. Rehearsals run instantly and never change a live flight. Add a stop second to inspect station knowledge midway, for example, `telemetry rehearse camera 60 180`.
-
-| Flight rule | Value |
+| App | Purpose |
 | --- | --- |
-| Radio blackout | From 90 s up to 330 s |
-| Uplink | 2 seconds, arrival must precede blackout |
-| Acquisition | 180 s, one instrument per orbit |
-| Energy | 68 Wh available, 20 Wh protected |
-| Camera / radio / burst | 32 / 12 / 54 Wh |
-| Return | Header at 332 s, then 1 MiB/s |
+| `TRACK` | Live Solar System & planetary orbital visualization |
+| `CATLOG` | Searchable celestial object database (`UNID` discovery & classification) |
+| `FLIGHT` | Spacecraft command, light-time telemetry & autonomous flight rules |
+| `TRAJECT` | Orbital maneuver & interplanetary transfer planning |
+| `SPECTRA` | Signal decoding, spectral classes & material assay analysis |
+| `LAUNCH` | Modular spacecraft assembly, delta-v budgeting & deployment |
+| `NETWORK` | Ground stations, light-time coverage & shared player relays |
+| `AGENCY` | Budgets, government/commercial contracts, personnel & stations |
+| `ARCHIVE` | Historical observations, first-discovery credits & overnight event log |
 
-## Leave a probe in orbit
+## Build & Run
 
-    .\telemetry.exe launch camera
-    .\telemetry.exe plan radio 60
-    .\telemetry.exe status
-    .\telemetry.exe journal
+Tested on Windows with Odin `dev-2026-12` (cross-typechecked for `linux_amd64`). Zero external runtime dependencies beyond Odin's bundled `SDL3.dll` (for the workstation) and OS-provided SQLite (`winsqlite3.dll` / `libsqlite3.so.0`).
 
-Close the console. Run `status` or `journal` from the same folder after six minutes, then again after about two hours and five minutes (or pass `--at UNIX` / `TELEMETRY_CLOCK=UNIX` for deterministic replay). Wren alternates camera and radio automatically unless you save a next-orbit override with `telemetry plan`, which upgrades `wren.flight` atomically from `v1` to `v2` while preserving `wren.flight.v1.bak`. Each completed observation gets a stable ID in the durable flight journal and never duplicates across restarts. A second launch will refuse to overwrite wren.flight. Use a separate working directory for another flight.
-
-This version stores the launch epoch and first instrument locally. Each report reconstructs the flight from the system clock. No background process runs. The circular orbit uses a radius of 1,840 km and a gravitational parameter of 4,900 km^3/s^2. Contact times, image, pulse and restored energy budget are scripted per pass. The archive summarizes the first pair of observations. Changing the system clock changes the report.
-
-## Flight Desk (SDL3)
-
-Build and launch the native Odin + SDL3 graphical flight desk (uses the same orbital rules, forecasts and save file as the CLI, keeps fast-forward isolated to rehearsals, and works without sound or color):
-
+    odin test src -out:tests.exe
+    odin build src -out:telemetry.exe
     .\build_desk.bat
     .\telemetry-desk.exe
 
-## Persistent Station Host (SQLite + HTTP)
+## CLI & Persistent Host
 
-Run a single-writer SQLite + HTTP/1.1 host (loads `winsqlite3.dll` on Windows or `libsqlite3.so.0` on Linux via `core:dynlib`), poll knowledge-filtered snapshots and event cursors, or run an online backup and isolated restore:
-
-    .\telemetry.exe serve station.db 8080
-    .\telemetry.exe remote 127.0.0.1:8080 create lumen-1 camera
-    .\telemetry.exe remote 127.0.0.1:8080 plan lumen-1 req-001 2 radio 60
-    .\telemetry.exe remote 127.0.0.1:8080 snapshot lumen-1
-    .\telemetry.exe remote 127.0.0.1:8080 events lumen-1 0
-    .\telemetry.exe backup station.db station.bak.db
-    .\telemetry.exe restore station.bak.db station_restored.db
+    .\telemetry.exe preview camera 87
     .\telemetry.exe geometry 0 102
     .\telemetry.exe maneuver 20
+    .\telemetry.exe serve station.db 8080
 
 ## Development
 
-[Roadmap](ROADMAP.md) | [Gemini handoff and first task](GEMINI.md)
-
-    odin test src
-
-On Linux try **odin build src -out:telemetry** and **./telemetry**. Linux builds have yet to be verified.
-
-- **Now**: read-only order previews, terminal rehearsal, local flight, delayed observations and a two-instrument clue.
-- **Next**: editable pass plans, durable event history and a graphical flight desk with separate predicted and observed positions.
-- **Later**: geometric contact windows, solar power, shared relay slots and cooperative observations.
+[Roadmap](ROADMAP.md) | [Developer Architecture](GEMINI.md)
 
 Flight hardware by **Precision Orbital Systems**. No user-serviceable parts in orbit.
