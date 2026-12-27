@@ -314,15 +314,47 @@ agency_launch_spacecraft :: proc(
 }
 
 // Dynamically generates government & commercial contracts based on real universe objects!
+// Keeps up to 6 OPEN contracts active indefinitely across multi-thousand-hour campaigns.
 agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
-    if len(ag.contracts) >= 6 { return }
-    has_cat: [Contract_Category]bool
+    // Prune oldest completed contracts beyond 24 history entries so memory stays bounded over 5,000+ hours.
+    completed_cnt := 0
     for c in ag.contracts {
-        if !c.completed { has_cat[c.category] = true }
+        if c.completed { completed_cnt += 1 }
     }
-    add_c :: proc(ag: ^Agency, has_cat: ^[Contract_Category]bool, cat: Contract_Category, client, title, brief: string, target_id: u64, reward: i64) {
-        if has_cat[cat] || len(ag.contracts) >= 6 { return }
+    if completed_cnt > 24 {
+        to_drop := completed_cnt - 24
+        kept := make([dynamic]Contract, 0, len(ag.contracts))
+        for c in ag.contracts {
+            if c.completed && to_drop > 0 {
+                delete(c.client)
+                delete(c.title)
+                delete(c.brief)
+                to_drop -= 1
+                continue
+            }
+            append(&kept, c)
+        }
+        delete(ag.contracts)
+        ag.contracts = kept
+    }
+
+    open_cnt := 0
+    has_cat: [Contract_Category]bool
+    used_targets := make(map[u64]bool, context.temp_allocator)
+    for c in ag.contracts {
+        used_targets[c.target_id] = true
+        if !c.completed {
+            open_cnt += 1
+            has_cat[c.category] = true
+        }
+    }
+    if open_cnt >= 6 { return }
+
+    add_c :: proc(ag: ^Agency, open_cnt: ^int, has_cat: ^[Contract_Category]bool, used_targets: ^map[u64]bool, cat: Contract_Category, client, title, brief: string, target_id: u64, reward: i64) {
+        if has_cat[cat] || open_cnt^ >= 6 { return }
         has_cat[cat] = true
+        open_cnt^ += 1
+        used_targets[target_id] = true
         cid := ag.next_contract_id
         ag.next_contract_id += 1
         append(&ag.contracts, Contract{
@@ -333,32 +365,32 @@ agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
     }
 
     for obj in u.objects {
-        if !obj.alive { continue }
-        if len(ag.contracts) >= 6 { break }
+        if !obj.alive || used_targets[obj.id] { continue }
+        if open_cnt >= 6 { break }
         if obj.kind == .Space_Debris && !has_cat[.Debris_Clearance] {
-            add_c(ag, &has_cat, .Debris_Clearance, "Orbital Traffic Authority",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Debris_Clearance, "Orbital Traffic Authority",
                 fmt.tprintf("CLEAR HAZARD %s", obj.designation),
                 "Catalogue and salvage LEO debris hazard before next conjunction.", obj.id, 420_000)
         } else if obj.kind == .Asteroid && obj.assay.platinum_ppm > 100.0 && !has_cat[.Asteroid_Survey] {
-            add_c(ag, &has_cat, .Asteroid_Survey, "Helios Metals Consortium",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Asteroid_Survey, "Helios Metals Consortium",
                 fmt.tprintf("ASSAY METALLIC %s", obj.designation),
                 "Deliver full mass-spectrometer assay for platinum-group reserve valuation.", obj.id, 1_150_000)
         } else if obj.kind == .Artificial_Satellite && obj.health_pct < 75.0 && !has_cat[.Satellite_Servicing] {
-            add_c(ag, &has_cat, .Satellite_Servicing, "Aether SatCom Corp",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Satellite_Servicing, "Aether SatCom Corp",
                 fmt.tprintf("SERVICE %s", obj.designation),
                 "Rendezvous and restore degraded station-keeping thrusters to 100%.", obj.id, 780_000)
         } else if obj.kind == .Unidentified_Object && !has_cat[.UNID_Classification] {
-            add_c(ag, &has_cat, .UNID_Classification, "Deep Space Surveillance Desk",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .UNID_Classification, "Deep Space Surveillance Desk",
                 fmt.tprintf("CLASSIFY %s", obj.unid_code),
                 "Obtain multi-epoch trajectory fit and spectral classification.", obj.id, 650_000)
-        } else if obj.kind == .Comet && !has_cat[.Comet_Sample] {
-            add_c(ag, &has_cat, .Comet_Sample, "Planetary Science Directorate",
+        } else if obj.kind == .Comet && !obj.sample_collected && !has_cat[.Comet_Sample] {
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Comet_Sample, "Planetary Science Directorate",
                 fmt.tprintf("COMA SAMPLE %s", obj.designation),
                 "Predict perihelion window and collect volatile coma sample.", obj.id, 1_650_000)
-        } else if obj.kind == .Natural_Moon && obj.moon_body == .Europa && !has_cat[.Moon_Mapping] {
-            add_c(ag, &has_cat, .Moon_Mapping, "Jovian Exploration Office",
-                "MAP EUROPA ICE SHELF",
-                "Increase orbital radar surface mapping coverage of Europa.", obj.id, 1_900_000)
+        } else if obj.kind == .Natural_Moon && obj.surface_mapped_pct < 100.0 && !has_cat[.Moon_Mapping] {
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Moon_Mapping, "Jovian Exploration Office",
+                fmt.tprintf("MAP %s SURFACE", obj.designation),
+                "Increase orbital radar surface mapping coverage of target moon.", obj.id, 1_900_000)
         }
     }
 }

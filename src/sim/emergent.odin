@@ -250,7 +250,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
     span := target_s - start_s
 
     // 1. Conjunction & orbital collision scan in congested Earth LEO shells.
-    // Sample every 600 s over up to 24 hours of window (or key orbital crossings) for fast O(N) pair pruning.
+    // Precompute satellite positions per timestamp in O(N*T) instead of O(N^2*T) Kepler solves (~8x faster!).
     clear(&es.warnings)
     sat_indices := make([dynamic]int, context.temp_allocator)
     for obj, idx in u.objects {
@@ -259,78 +259,159 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
         }
     }
 
-    // Check crossing pairs whose co-altitude radial shells overlap over one LEO orbital period (~6,000 s).
-    collision_sample_end := min(target_s, start_s + i64(6_000))
-    for i := 0; i < len(sat_indices); i += 1 {
-        ia := sat_indices[i]
-        if !u.objects[ia].alive { continue }
-        oa := u.objects[ia].orbit
-        ra_min := kepler_periapsis_km(oa)
-        ra_max := kepler_apoapsis_km(oa)
-        for j := i + 1; j < len(sat_indices); j += 1 {
-            ib := sat_indices[j]
-            if !u.objects[ib].alive { continue }
-            ob := u.objects[ib].orbit
-            if math.abs(oa.a_km - ob.a_km) > 45.0 { continue }
-            if kepler_apoapsis_km(ob) < ra_min - 30.0 || kepler_periapsis_km(ob) > ra_max + 30.0 {
-                continue
+    nsat := len(sat_indices)
+    if nsat >= 2 {
+        // Pre-filter co-altitude candidate pairs once (O(N^2) cheap float compares, zero Kepler calls)
+        Sat_Pair :: struct { a, b: int }
+        pairs := make([dynamic]Sat_Pair, context.temp_allocator)
+        ra_min := make([]f64, nsat, context.temp_allocator)
+        ra_max := make([]f64, nsat, context.temp_allocator)
+        for i in 0..<nsat {
+            ob := u.objects[sat_indices[i]].orbit
+            ra_min[i] = kepler_periapsis_km(ob)
+            ra_max[i] = kepler_apoapsis_km(ob)
+        }
+        for i := 0; i < nsat; i += 1 {
+            oa_a := u.objects[sat_indices[i]].orbit.a_km
+            for j := i + 1; j < nsat; j += 1 {
+                if math.abs(oa_a - u.objects[sat_indices[j]].orbit.a_km) > 45.0 { continue }
+                if ra_max[j] < ra_min[i] - 30.0 || ra_min[j] > ra_max[i] + 30.0 { continue }
+                append(&pairs, Sat_Pair{i, j})
             }
-            // Check crossing node times across one orbital period at 60 s steps, refining to 1 s on close pass
-            hit := false
+        }
+
+        if len(pairs) > 0 {
+            sat_pos := make([]Vec3, nsat, context.temp_allocator)
+            sat_vel := make([]Vec3, nsat, context.temp_allocator)
+            collision_sample_end := min(target_s, start_s + i64(6_000))
             for ts := start_s; ts <= collision_sample_end; ts += 60 {
-                pa, va := kepler_to_state(oa, ts)
-                pb, vb := kepler_to_state(ob, ts)
-                d := v3_dist(pa, pb)
-                hit_ts := ts
-                if d <= 450.0 && d > 8.0 {
-                    for tf := max(start_s, ts - 59); tf <= min(collision_sample_end, ts + 59); tf += 1 {
-                        pfa, vfa := kepler_to_state(oa, tf)
-                        pfb, vfb := kepler_to_state(ob, tf)
-                        df := v3_dist(pfa, pfb)
-                        if df < d { d = df; va = vfa; vb = vfb; hit_ts = tf }
-                        if d <= 8.0 { break }
+                for i in 0..<nsat {
+                    idx := sat_indices[i]
+                    if !u.objects[idx].alive { continue }
+                    sat_pos[i], sat_vel[i] = kepler_to_state(u.objects[idx].orbit, ts)
+                }
+                for pr in pairs {
+                    ia := sat_indices[pr.a]
+                    ib := sat_indices[pr.b]
+                    if !u.objects[ia].alive || !u.objects[ib].alive { continue }
+                    d := v3_dist(sat_pos[pr.a], sat_pos[pr.b])
+                    if d > 450.0 { continue }
+                    hit_ts := ts
+                    va := sat_vel[pr.a]
+                    vb := sat_vel[pr.b]
+                    if d > 1.5 {
+                        oa := u.objects[ia].orbit
+                        ob := u.objects[ib].orbit
+                        for tf := max(start_s, ts - 59); tf <= min(collision_sample_end, ts + 59); tf += 1 {
+                            pfa, vfa := kepler_to_state(oa, tf)
+                            pfb, vfb := kepler_to_state(ob, tf)
+                            df := v3_dist(pfa, pfb)
+                            if df < d { d = df; va = vfa; vb = vfb; hit_ts = tf }
+                            if d <= 1.5 { break }
+                        }
+                    }
+                    if d <= 1.5 {
+                        _ = spawn_collision_debris(u, es, ia, ib, hit_ts, 340, agency_notify)
+                    } else if d <= 30.0 {
+                        append(&es.warnings, Conjunction_Warning{
+                            obj_a = u.objects[ia].id, obj_b = u.objects[ib].id,
+                            tca_s = hit_ts, miss_km = d, rel_v_kms = v3_len(v3_sub(va, vb)),
+                        })
                     }
                 }
-                if d <= 8.0 {
-                    _ = spawn_collision_debris(u, es, ia, ib, hit_ts, 340, agency_notify)
-                    hit = true
-                    break
-                } else if d <= 40.0 {
-                    append(&es.warnings, Conjunction_Warning{
-                        obj_a = u.objects[ia].id, obj_b = u.objects[ib].id,
-                        tca_s = hit_ts, miss_km = d, rel_v_kms = v3_len(v3_sub(va, vb)),
-                    })
-                }
             }
-            if hit { break }
         }
     }
 
     // 2. Planetary gravitational encounter scan for heliocentric NEAs & Comets.
-    grav_planets := []Body_ID{.Earth, .Mars, .Jupiter}
+    // Precompute planet ephemerides ONCE per timestamp across all 695+ small bodies (~100x fewer planet solves!).
+    grav_planets := [3]Body_ID{.Earth, .Mars, .Jupiter}
     step_grav := max(i64(3600), span / 24)
     if step_grav > i64(6 * 3600) { step_grav = i64(6 * 3600) }
-    for &obj in u.objects {
-        if !obj.alive || obj.orbit.parent != .Sun { continue }
-        if obj.kind != .Asteroid && obj.kind != .Comet { continue }
-        // Quick perihelion/apohelion pruning against Earth/Mars/Jupiter bands
-        rp := kepler_periapsis_km(obj.orbit)
-        ra := kepler_apoapsis_km(obj.orbit)
-        for pl in grav_planets {
-            pl_orb := SOLAR_BODIES[pl].orbit
-            pl_rp := kepler_periapsis_km(pl_orb)
-            pl_ra := kepler_apoapsis_km(pl_orb)
-            soi := SOLAR_BODIES[pl].soi_km
-            if ra < pl_rp - soi || rp > pl_ra + soi { continue }
-            for ts := start_s + step_grav; ts <= target_s; ts += step_grav {
-                p_pos, _ := body_heliocentric_state(pl, ts)
-                o_pos, _ := kepler_heliocentric_state(obj.orbit, ts)
-                if v3_dist(p_pos, o_pos) < soi {
-                    if apply_gravity_perturbation(u, es, &obj, pl, ts, agency_notify) {
-                        break
+    grav_times := make([dynamic]i64, context.temp_allocator)
+    for ts := start_s + step_grav; ts <= target_s; ts += step_grav {
+        append(&grav_times, ts)
+    }
+    nt := len(grav_times)
+    if nt > 0 {
+        pl_pos := make([][3]Vec3, nt, context.temp_allocator)
+        pl_rp, pl_ra, pl_soi: [3]f64
+        for pi in 0..<3 {
+            pb := SOLAR_BODIES[grav_planets[pi]]
+            pl_rp[pi] = kepler_periapsis_km(pb.orbit)
+            pl_ra[pi] = kepler_apoapsis_km(pb.orbit)
+            pl_soi[pi] = pb.soi_km
+        }
+        for ti in 0..<nt {
+            for pi in 0..<3 {
+                pl_pos[ti][pi], _ = body_heliocentric_state(grav_planets[pi], grav_times[ti])
+            }
+        }
+
+        for &obj in u.objects {
+            if !obj.alive || obj.orbit.parent != .Sun { continue }
+            if obj.kind != .Asteroid && obj.kind != .Comet { continue }
+            rp := kepler_periapsis_km(obj.orbit)
+            ra := kepler_apoapsis_km(obj.orbit)
+            for pi in 0..<3 {
+                if ra < pl_rp[pi] - pl_soi[pi] || rp > pl_ra[pi] + pl_soi[pi] { continue }
+                for ti in 0..<nt {
+                    o_pos, _ := kepler_to_state(obj.orbit, grav_times[ti])
+                    if v3_dist(pl_pos[ti][pi], o_pos) < pl_soi[pi] {
+                        if apply_gravity_perturbation(u, es, &obj, grav_planets[pi], grav_times[ti], agency_notify) {
+                            break
+                        }
                     }
                 }
             }
+        }
+    }
+
+    // 2b. Long-horizon living Solar System maintenance (multi-day/month play):
+    // - Subtle realistic wear on commercial satellites (~0.04%/day) so servicing work never dries up
+    // - Natural atmospheric drag re-entry for very low LEO collision debris after 45+ days
+    // - Periodic new incoming deep-space UNID tracks when active UNID count dips below 25
+    days_span := f64(span) / DAY_S
+    if days_span > 0.0 {
+        unid_alive := 0
+        for &obj in u.objects {
+            if !obj.alive { continue }
+            if obj.kind == .Unidentified_Object {
+                unid_alive += 1
+            } else if obj.kind == .Artificial_Satellite && len(obj.owner_agency) > 0 && obj.owner_agency != agency_notify {
+                wear := days_span * 0.04
+                obj.health_pct = max(35.0, obj.health_pct - wear)
+            } else if obj.kind == .Space_Debris && obj.orbit.parent == .Earth && obj.orbit.epoch_s > u.epoch_s {
+                // Collision debris dipping below 320 km altitude naturally re-enters after ~45 days
+                if kepler_periapsis_km(obj.orbit) < SOLAR_BODIES[.Earth].radius_km + 320.0 && (target_s - obj.orbit.epoch_s) > 45 * 86400 {
+                    obj.alive = false
+                    obj.health_pct = 0.0
+                }
+            }
+        }
+        // Seed a fresh deep-space UNID track if surveillance catalog gets depleted over months of play
+        if unid_alive < 25 && (target_s / (14 * 86400)) > (start_s / (14 * 86400)) {
+            rng := Rng{state = u.seed ~ u64(target_s) ~ 0x9E3779B9}
+            nid := u.next_obj_id
+            u.next_obj_id += 1
+            tk := nid % 2 == 0 ? Object_Kind.Asteroid : Object_Kind.Derelict_Spacecraft
+            par := tk == .Asteroid ? Body_ID.Sun : Body_ID.Earth
+            a_km := par == .Sun ? rng_range(&rng, 0.95, 3.6) * AU_KM : rng_range(&rng, 7_800.0, 44_000.0)
+            append(&u.objects, Space_Object{
+                id          = nid,
+                designation = fmt.aprintf("OBJ-%04d", nid),
+                unid_code   = fmt.aprintf("UNID-%04d", nid),
+                kind        = .Unidentified_Object,
+                true_kind   = tk,
+                orbit       = Kepler_Elements{par, a_km, rng_range(&rng, 0.04, 0.36), rng_range(&rng, 4.0, 42.0) * DEG2RAD, rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), target_s},
+                mass_kg     = rng_range(&rng, 900.0, 5e6),
+                radius_m    = rng_range(&rng, 6.0, 320.0),
+                albedo      = 0.38,
+                spectral    = .X_Anomalous,
+                assay       = Material_Assay{platinum_ppm = rng_range(&rng, 30.0, 160.0), iron_pct = 32.0, water_ice_pct = 6.0, rare_earth_ppm = 110.0, salvage_value_usd = 480_000},
+                health_pct  = 100.0,
+                alive       = true,
+            })
         }
     }
 

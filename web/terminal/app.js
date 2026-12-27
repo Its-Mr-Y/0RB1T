@@ -1011,7 +1011,7 @@
       const b = d.querySelector("button");
       if (b) b.onclick = () => {
         if (!c.accepted) { c.accepted = true; ui.selectedObjId = c.targetId; setMsg(`Accepted contract #${c.id}: ${c.title}.`); }
-        else { c.completed = true; ui.st.agency.funds += c.reward; E.pushEvent(ui.st, ui.st.nowS, "CONTRACT", c.targetId, `Contract paid: ${c.title} (+${fmtMoney(c.reward)})`, c.brief); setMsg(`Completed #${c.id} (+${fmtMoney(c.reward)}).`); }
+        else { c.completed = true; ui.st.agency.funds += c.reward; E.pushEvent(ui.st, ui.st.nowS, "CONTRACT", c.targetId, `Contract paid: ${c.title} (+${fmtMoney(c.reward)})`, c.brief); E.refreshContracts(ui.st); setMsg(`Completed #${c.id} (+${fmtMoney(c.reward)}).`); }
         saveState(); renderAll();
       };
       cl.appendChild(d);

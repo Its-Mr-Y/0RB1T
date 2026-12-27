@@ -489,6 +489,8 @@
   function pushEvent(st, occurredS, kind, objId, headline, detail) {
     st.nextEventSeq += 1;
     st.events.push({ seq: st.nextEventSeq, occurredS, kind, objId, headline, detail });
+    // Keep browser event log bounded to latest 350 entries so localStorage stays compact across 5,000+ hours!
+    if (st.events.length > 350) st.events.splice(0, st.events.length - 350);
   }
 
   function visibleName(st, obj) {
@@ -509,22 +511,39 @@
   }
 
   function refreshContracts(st) {
-    if (st.agency.contracts.length >= 6) return;
-    const have = new Set(st.agency.contracts.filter(c => !c.completed).map(c => c.cat));
+    // Prune oldest completed contracts beyond 24 history items
+    let comp = 0;
+    for (const c of st.agency.contracts) if (c.completed) comp++;
+    if (comp > 24) {
+      let drop = comp - 24;
+      st.agency.contracts = st.agency.contracts.filter(c => {
+        if (c.completed && drop > 0) { drop--; return false; }
+        return true;
+      });
+    }
+    let openCnt = 0;
+    const have = new Set();
+    const used = new Set();
+    for (const c of st.agency.contracts) {
+      used.add(c.targetId);
+      if (!c.completed) { openCnt++; have.add(c.cat); }
+    }
+    if (openCnt >= 6) return;
+
     const add = (cat, client, title, brief, targetId, reward) => {
-      if (have.has(cat) || st.agency.contracts.length >= 6) return;
-      have.add(cat);
+      if (have.has(cat) || openCnt >= 6) return;
+      have.add(cat); openCnt++; used.add(targetId);
       st.agency.contracts.push({ id: st.agency.nextContractId++, cat, client, title, brief, targetId, reward, accepted:false, completed:false });
     };
     for (const o of st.objects) {
-      if (!o.alive) continue;
-      if (st.agency.contracts.length >= 6) break;
+      if (!o.alive || used.has(o.id)) continue;
+      if (openCnt >= 6) break;
       if (o.kind==="DEB" && !have.has("DEB")) add("DEB","Orbital Traffic Authority",`CLEAR HAZARD ${o.designation}`,"Catalogue and salvage LEO debris hazard before conjunction.",o.id,420000);
       else if (o.kind==="AST" && o.assay.pt>=100 && !have.has("AST")) add("AST","Helios Metals Consortium",`ASSAY METALLIC ${o.designation}`,"Deliver full mass-spectrometer assay for platinum-group valuation.",o.id,1150000);
       else if (o.kind==="SAT" && o.health<75 && !have.has("SAT")) add("SAT","Aether SatCom Corp",`SERVICE ${o.designation}`,"Rendezvous and restore degraded station-keeping thrusters to 100%.",o.id,780000);
       else if (o.kind==="UNID" && !have.has("UNID")) add("UNID","Deep Space Surveillance Desk",`CLASSIFY ${o.unid}`,"Obtain multi-epoch trajectory fit and spectral classification.",o.id,650000);
-      else if (o.kind==="COM" && !have.has("COM")) add("COM","Planetary Science Directorate",`COMA SAMPLE ${o.designation}`,"Predict perihelion window and collect volatile coma sample.",o.id,1650000);
-      else if (o.kind==="MOON" && o.moonBody==="Europa" && !have.has("MOON")) add("MOON","Jovian Exploration Office","MAP EUROPA ICE SHELF","Increase orbital radar surface mapping coverage of Europa.",o.id,1900000);
+      else if (o.kind==="COM" && !o.sampleCollected && !have.has("COM")) add("COM","Planetary Science Directorate",`COMA SAMPLE ${o.designation}`,"Predict perihelion window and collect volatile coma sample.",o.id,1650000);
+      else if (o.kind==="MOON" && (o.mapped || 0) < 100 && !have.has("MOON")) add("MOON","Jovian Exploration Office",`MAP ${o.designation.toUpperCase()} SURFACE`,"Increase orbital radar surface mapping coverage of target moon.",o.id,1900000);
     }
   }
 
@@ -533,96 +552,159 @@
     const startS = st.nowS;
     const span = targetS - startS;
 
-    // 1. LEO Collision & 340-fragment Kessler spawning (co-altitude fast scan over 1 LEO period)
+    // 1. LEO Collision & 340-fragment Kessler spawning (O(N*T) precomputed positions + 1.5 km impact radius)
     const leoSats = [];
     for (let i = 0; i < st.objects.length; i++) {
       const o = st.objects[i];
       if (o.alive && o.kind === "SAT" && o.orbit.parent === "Earth" && o.orbit.a < 9000) leoSats.push(i);
     }
-    const sampleEnd = Math.min(targetS, startS + 6000);
-    for (let a = 0; a < leoSats.length; a++) {
-      const oa = st.objects[leoSats[a]];
-      if (!oa.alive) continue;
-      for (let b = a + 1; b < leoSats.length; b++) {
-        const ob = st.objects[leoSats[b]];
-        if (!ob.alive) continue;
-        if (Math.abs(oa.orbit.a - ob.orbit.a) > 45) continue;
+    const nsat = leoSats.length;
+    if (nsat >= 2) {
+      const pairs = [];
+      for (let a = 0; a < nsat; a++) {
+        const oa = st.objects[leoSats[a]].orbit;
+        for (let b = a + 1; b < nsat; b++) {
+          const ob = st.objects[leoSats[b]].orbit;
+          if (Math.abs(oa.a - ob.a) <= 45) pairs.push([a, b]);
+        }
+      }
+      if (pairs.length > 0) {
+        const posArr = new Array(nsat);
+        for (let i = 0; i < nsat; i++) posArr[i] = [0, 0, 0];
+        const sampleEnd = Math.min(targetS, startS + 6000);
         for (let ts = startS; ts <= sampleEnd; ts += 60) {
-          let sa = keplerToState(oa.orbit, ts), sb = keplerToState(ob.orbit, ts);
-          let d = vDist(sa.p, sb.p);
-          let hitTs = ts;
-          if (d <= 450 && d > 8) {
-            for (let tf = Math.max(startS, ts - 59); tf <= Math.min(sampleEnd, ts + 59); tf++) {
-              const sfa = keplerToState(oa.orbit, tf), sfb = keplerToState(ob.orbit, tf);
-              const df = vDist(sfa.p, sfb.p);
-              if (df < d) { d = df; sa = sfa; sb = sfb; hitTs = tf; }
-              if (d <= 8) break;
-            }
+          for (let i = 0; i < nsat; i++) {
+            const obj = st.objects[leoSats[i]];
+            if (obj.alive) keplerPosInto(obj.orbit, ts, posArr[i]);
           }
-          if (d <= 8) {
-            const relV = vLen(vSub(sa.v, sb.v));
-            const cmV = vScale(vAdd(sa.v, sb.v), 0.5);
-            oa.alive = false; oa.health = 0; ob.alive = false; ob.health = 0;
-            st.collisions += 1;
-            const colId = st.collisions;
-            const rng = makeRng((st.seed ^ hitTs ^ (oa.id << 8)) >>> 0);
-            for (let f = 0; f < 340; f++) {
-              const th = rngRange(rng, 0, 2*Math.PI), cph = rngRange(rng, -1, 1), sph = Math.sqrt(Math.max(0, 1 - cph*cph));
-              const ej = rngRange(rng, 0.015, 0.25);
-              let fv = vAdd(cmV, [ej*sph*Math.cos(th), ej*sph*Math.sin(th), ej*cph]);
-              let fo = stateToKepler("Earth", sa.p, fv, hitTs);
-              if (fo.e >= 0.96 || periapsis(fo) < 6490) {
-                fv = vAdd(sa.v, [ej*0.25*sph*Math.cos(th), ej*0.25*sph*Math.sin(th), ej*0.25*cph]);
-                fo = stateToKepler("Earth", sa.p, fv, hitTs);
+          for (let pi = 0; pi < pairs.length; pi++) {
+            const a = pairs[pi][0], b = pairs[pi][1];
+            const oa = st.objects[leoSats[a]], ob = st.objects[leoSats[b]];
+            if (!oa.alive || !ob.alive) continue;
+            let d = vDist(posArr[a], posArr[b]);
+            if (d > 450) continue;
+            let hitTs = ts, sa = null, sb = null;
+            if (d > 1.5) {
+              for (let tf = Math.max(startS, ts - 59); tf <= Math.min(sampleEnd, ts + 59); tf++) {
+                const sfa = keplerToState(oa.orbit, tf), sfb = keplerToState(ob.orbit, tf);
+                const df = vDist(sfa.p, sfb.p);
+                if (df < d) { d = df; sa = sfa; sb = sfb; hitTs = tf; }
+                if (d <= 1.5) break;
               }
-              const fid = st.nextId++;
-              st.objects.push({
-                id:fid, designation:`DEB-K${colId}-${String(f+1).padStart(3,"0")}`, unid:`UNID-${String(fid).padStart(4,"0")}`,
-                kind:"DEB", trueKind:"DEB", orbit:fo, mass:rngRange(rng,1,32), radiusM:0.4,
-                spectral:"A-Type (Al-Ti Spacecraft Alloy)", assay:{pt:0,fe:25,h2o:0,ree:4,salvage:22000},
-                health:5, owner:"", isRelay:false, relayDisc:0, relayRange:0, transponder:"", alive:true
-              });
-              st.knowledge[fid] = { level:3, sigma:2.8, obsCnt:1, cat:true, lastObs:hitTs };
+            } else {
+              sa = keplerToState(oa.orbit, ts); sb = keplerToState(ob.orbit, ts);
             }
-            st.fragments += 340;
-            pushEvent(st, hitTs, "COLLISION", oa.id,
-              `Collision overnight: ${oa.designation} & ${ob.designation} created 340 new debris fragments`,
-              `Impact relative speed ${relV.toFixed(2)} km/s around Earth. Radar network tracking 340 fragments.`);
-            break;
+            if (d <= 1.5 && sa && sb) {
+              const relV = vLen(vSub(sa.v, sb.v));
+              const cmV = vScale(vAdd(sa.v, sb.v), 0.5);
+              oa.alive = false; oa.health = 0; ob.alive = false; ob.health = 0;
+              st.collisions += 1;
+              const colId = st.collisions;
+              const rng = makeRng((st.seed ^ Math.floor(hitTs) ^ (oa.id << 8)) >>> 0);
+              for (let f = 0; f < 340; f++) {
+                const th = rngRange(rng, 0, 2*Math.PI), cph = rngRange(rng, -1, 1), sph = Math.sqrt(Math.max(0, 1 - cph*cph));
+                const ej = rngRange(rng, 0.015, 0.25);
+                let fv = vAdd(cmV, [ej*sph*Math.cos(th), ej*sph*Math.sin(th), ej*cph]);
+                let fo = stateToKepler("Earth", sa.p, fv, hitTs);
+                if (fo.e >= 0.96 || periapsis(fo) < 6490) {
+                  fv = vAdd(sa.v, [ej*0.25*sph*Math.cos(th), ej*0.25*sph*Math.sin(th), ej*0.25*cph]);
+                  fo = stateToKepler("Earth", sa.p, fv, hitTs);
+                }
+                const fid = st.nextId++;
+                st.objects.push({
+                  id:fid, designation:`DEB-K${colId}-${String(f+1).padStart(3,"0")}`, unid:`UNID-${String(fid).padStart(4,"0")}`,
+                  kind:"DEB", trueKind:"DEB", orbit:fo, mass:rngRange(rng,1,32), radiusM:0.4,
+                  spectral:"A-Type (Al-Ti Spacecraft Alloy)", assay:{pt:0,fe:25,h2o:0,ree:4,salvage:22000},
+                  health:5, owner:"", isRelay:false, relayDisc:0, relayRange:0, transponder:"", alive:true
+                });
+                st.knowledge[fid] = { level:3, sigma:2.8, obsCnt:1, cat:true, lastObs:hitTs };
+              }
+              st.fragments += 340;
+              pushEvent(st, hitTs, "COLLISION", oa.id,
+                `Collision overnight: ${oa.designation} & ${ob.designation} created 340 new debris fragments`,
+                `Impact relative speed ${relV.toFixed(2)} km/s around Earth. Radar network tracking 340 fragments.`);
+            }
           }
         }
-        if (!oa.alive) break;
       }
     }
 
-    // 2. Planetary SOI Gravity Perturbations (Earth, Mars, Jupiter)
+    // 2. Planetary SOI Gravity Perturbations (Earth, Mars, Jupiter) with precomputed planet positions
     const stepG = Math.min(6*3600, Math.max(3600, Math.floor(span / 24)));
-    for (const o of st.objects) {
-      if (!o.alive || o.orbit.parent !== "Sun" || (o.kind !== "AST" && o.kind !== "COM")) continue;
-      if (st.perturbed[o.id] && Math.abs(targetS - st.perturbed[o.id]) < 30 * DAY_S) continue;
-      const rp = periapsis(o.orbit), ra = apoapsis(o.orbit);
-      for (const pl of ["Earth","Mars","Jupiter"]) {
-        const pb = BODIES[pl];
-        if (ra < periapsis(pb.orbit) - pb.soi || rp > apoapsis(pb.orbit) + pb.soi) continue;
-        for (let ts = startS + stepG; ts <= targetS; ts += stepG) {
-          const ps = bodyHelio(pl, ts), os = objHelio(o.orbit, ts);
-          const rRel = vSub(os.p, ps.p), dist = vLen(rRel);
-          if (dist < pb.soi && dist > 10) {
-            const vInf = vSub(os.v, ps.v), vMag = vLen(vInf);
-            if (vMag < 0.05) break;
-            const delta = clamp(2 * Math.atan(pb.mu / (Math.max(pb.r*2.5, dist) * vMag * vMag)), 0.03, 0.65);
-            const nHat = vNorm(vCross(rRel, vInf)), perp = vNorm(vCross(nHat, vInf));
-            const vOut = vAdd(vScale(vInf, Math.cos(delta)), vScale(perp, vMag * Math.sin(delta)));
-            const oldA = o.orbit.a / AU_KM, oldE = o.orbit.e;
-            o.orbit = stateToKepler("Sun", os.p, vAdd(ps.v, vOut), ts);
-            st.perturbed[o.id] = ts;
-            st.perturbations += 1;
-            pushEvent(st, ts, "GRAVITY", o.id,
-              `Gravitational encounter altered ${o.designation} trajectory near ${pb.name}`,
-              `Flyby at ${Math.round(dist).toLocaleString()} km deflected orbit: a ${oldA.toFixed(3)}->${(o.orbit.a/AU_KM).toFixed(3)} AU, e ${oldE.toFixed(3)}->${o.orbit.e.toFixed(3)} (turn ${(delta*RAD2DEG).toFixed(1)} deg).`);
-            break;
+    const gTimes = [];
+    for (let ts = startS + stepG; ts <= targetS; ts += stepG) gTimes.push(ts);
+    if (gTimes.length > 0) {
+      const pls = ["Earth", "Mars", "Jupiter"];
+      const plPos = gTimes.map(ts => pls.map(pl => keplerPosInto(BODIES[pl].orbit, ts, [0, 0, 0])));
+      const tmpO = [0, 0, 0];
+      for (const o of st.objects) {
+        if (!o.alive || o.orbit.parent !== "Sun" || (o.kind !== "AST" && o.kind !== "COM")) continue;
+        if (st.perturbed[o.id] && Math.abs(targetS - st.perturbed[o.id]) < 30 * DAY_S) continue;
+        const rp = periapsis(o.orbit), ra = apoapsis(o.orbit);
+        for (let pi = 0; pi < 3; pi++) {
+          const pl = pls[pi], pb = BODIES[pl];
+          if (ra < periapsis(pb.orbit) - pb.soi || rp > apoapsis(pb.orbit) + pb.soi) continue;
+          for (let ti = 0; ti < gTimes.length; ti++) {
+            keplerPosInto(o.orbit, gTimes[ti], tmpO);
+            const dist = vDist(tmpO, plPos[ti][pi]);
+            if (dist < pb.soi && dist > 10) {
+              const ts = gTimes[ti];
+              const ps = bodyHelio(pl, ts), os = objHelio(o.orbit, ts);
+              const rRel = vSub(os.p, ps.p), vInf = vSub(os.v, ps.v), vMag = vLen(vInf);
+              if (vMag < 0.05) break;
+              const delta = clamp(2 * Math.atan(pb.mu / (Math.max(pb.r*2.5, dist) * vMag * vMag)), 0.03, 0.65);
+              const nHat = vNorm(vCross(rRel, vInf)), perp = vNorm(vCross(nHat, vInf));
+              const vOut = vAdd(vScale(vInf, Math.cos(delta)), vScale(perp, vMag * Math.sin(delta)));
+              const oldA = o.orbit.a / AU_KM, oldE = o.orbit.e;
+              o.orbit = stateToKepler("Sun", os.p, vAdd(ps.v, vOut), ts);
+              st.perturbed[o.id] = ts;
+              st.perturbations += 1;
+              pushEvent(st, ts, "GRAVITY", o.id,
+                `Gravitational encounter altered ${o.designation} trajectory near ${pb.name}`,
+                `Flyby at ${Math.round(dist).toLocaleString()} km deflected orbit: a ${oldA.toFixed(3)}->${(o.orbit.a/AU_KM).toFixed(3)} AU, e ${oldE.toFixed(3)}->${o.orbit.e.toFixed(3)} (turn ${(delta*RAD2DEG).toFixed(1)} deg).`);
+              break;
+            }
           }
         }
+      }
+    }
+
+    // 2b. Living Solar System maintenance & localStorage-safe dead-debris compaction across 5,000+ hours
+    const daysSpan = span / DAY_S;
+    if (daysSpan > 0) {
+      let unidAlive = 0, deadDebris = 0;
+      for (const o of st.objects) {
+        if (!o.alive) { if (o.kind === "DEB") deadDebris++; continue; }
+        if (o.kind === "UNID") unidAlive++;
+        else if (o.kind === "SAT" && o.owner && o.owner !== st.agency.id) {
+          o.health = Math.max(35, o.health - daysSpan * 0.04);
+        } else if (o.kind === "DEB" && o.orbit.parent === "Earth" && o.orbit.epoch > st.epoch) {
+          if (periapsis(o.orbit) < BODIES.Earth.r + 320 && (targetS - o.orbit.epoch) > 45 * DAY_S) {
+            o.alive = false; deadDebris++;
+          }
+        }
+      }
+      // Compact salvaged/re-entered debris entries so browser localStorage stays well under 5 MB forever!
+      if (deadDebris > 80) {
+        st.objects = st.objects.filter(o => {
+          if (!o.alive && o.kind === "DEB") { delete st.knowledge[o.id]; return false; }
+          return true;
+        });
+      }
+      if (unidAlive < 25 && Math.floor(targetS / (14 * DAY_S)) > Math.floor(startS / (14 * DAY_S))) {
+        const rng = makeRng((st.seed ^ Math.floor(targetS) ^ 0x9E3779B9) >>> 0);
+        const nid = st.nextId++;
+        const tk = nid % 2 === 0 ? "AST" : "DER";
+        const par = tk === "AST" ? "Sun" : "Earth";
+        const aKm = par === "Sun" ? rngRange(rng, 0.95, 3.6) * AU_KM : rngRange(rng, 7800, 44000);
+        st.objects.push({
+          id:nid, designation:`OBJ-${String(nid).padStart(4,"0")}`, unid:`UNID-${String(nid).padStart(4,"0")}`,
+          kind:"UNID", trueKind:tk,
+          orbit:{ parent:par, a:aKm, e:rngRange(rng,0.04,0.36), i:rngRange(rng,4,42)*DEG2RAD, lan:rngRange(rng,0,2*Math.PI), argp:rngRange(rng,0,2*Math.PI), m0:rngRange(rng,0,2*Math.PI), epoch:targetS },
+          mass:rngRange(rng,900,5e6), radiusM:rngRange(rng,6,320), spectral:"X-Type (High-Albedo Anomalous)",
+          assay:{ pt:rngRange(rng,30,160), fe:32, h2o:6, ree:110, salvage:480000 }, health:100, owner:"",
+          isRelay:false, relayDisc:0, relayRange:0, transponder:"", alive:true
+        });
       }
     }
 
@@ -643,6 +725,7 @@
 
     st.nowS = targetS;
     st.lastWallMs = Date.now();
+    refreshContracts(st);
   }
 
   function evalBlueprint(st, bp, targetBody) {

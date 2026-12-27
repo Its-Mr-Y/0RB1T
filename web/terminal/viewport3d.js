@@ -1093,7 +1093,8 @@
         }
       }
 
-      if (cam.hitCount < MAX_HITS) {
+      // Reserve last 600 hit slots exclusively for non-debris objects so large Kessler clouds never block clicking craft!
+      if (cam.hitCount < MAX_HITS && (o.kind !== "DEB" || cam.hitCount < MAX_HITS - 600)) {
         const hi = cam.hitCount++;
         cam.hitX[hi] = sx;
         cam.hitY[hi] = sy;
