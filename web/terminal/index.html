@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0RB1T // Orbital Tracking Workstation (0RB1T.DEV)</title>
+  <style>
+    :root {
+      --bg: #080c11;
+      --panel: #10161e;
+      --panel-alt: #161f2a;
+      --border: #2c4054;
+      --border-hi: #5c88b0;
+      --text: #dce7f2;
+      --dim: #7f97ae;
+      --amber: #f4bc44;
+      --cyan: #5cd6e8;
+      --green: #66e294;
+      --red: #f06862;
+      --purple: #ba8eec;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
+      font-size: 12px;
+      overflow: hidden;
+    }
+    body { display: flex; flex-direction: column; }
+    .os-header {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 14px; background: #0c1118; border-bottom: 1px solid var(--border);
+      gap: 12px; flex-wrap: wrap;
+    }
+    .os-title { font-size: 15px; font-weight: 800; letter-spacing: 0.16em; }
+    .os-title .z { color: var(--amber); } .os-title .o { color: var(--cyan); }
+    .os-sub { font-size: 10px; color: var(--dim); letter-spacing: 0.08em; }
+    .os-stats {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    }
+    .stat-pill {
+      padding: 4px 10px; background: var(--panel); border: 1px solid var(--green);
+      color: var(--green); font-size: 11px;
+    }
+    .dock {
+      display: grid; grid-template-columns: repeat(9, 1fr); gap: 5px;
+      padding: 6px 12px; background: #0b1016; border-bottom: 1px solid var(--border);
+    }
+    .dock button {
+      background: var(--panel-alt); color: var(--text); border: 1px solid var(--border);
+      padding: 7px 4px; font-family: inherit; font-size: 11px; font-weight: 700;
+      letter-spacing: 0.06em; cursor: pointer;
+    }
+    .dock button:hover { border-color: var(--amber); color: var(--amber); }
+    .dock button.active { background: var(--amber); color: #090d12; border-color: #ffe29a; }
+
+    .workspace {
+      flex: 1; min-height: 0; padding: 10px 12px;
+      display: grid; gap: 10px; overflow: hidden;
+    }
+    .split-wide { grid-template-columns: 1.9fr 1fr; }
+    .split-even { grid-template-columns: 1fr 1fr; }
+    .split-cat  { grid-template-columns: 1.65fr 1fr; }
+    .split-flt  { grid-template-columns: 0.9fr 1.6fr; }
+
+    .panel {
+      background: var(--panel); border: 1px solid var(--border);
+      display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+    }
+    .panel.c-cyan { border-color: var(--cyan); }
+    .panel.c-amber { border-color: var(--amber); }
+    .panel.c-green { border-color: var(--green); }
+    .panel.c-purple { border-color: var(--purple); }
+    .panel-head {
+      padding: 6px 10px; background: var(--panel-alt); border-bottom: 1px solid var(--border);
+      font-weight: 700; font-size: 11px; letter-spacing: 0.08em; display: flex;
+      justify-content: space-between; align-items: center; gap: 8px;
+    }
+    .panel-body { padding: 10px; flex: 1; min-height: 0; overflow-y: auto; }
+    .stack { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+
+    .toolbar { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; align-items: center; }
+    button.btn {
+      background: var(--panel-alt); color: var(--text); border: 1px solid var(--border-hi);
+      padding: 5px 10px; font-family: inherit; font-size: 11px; cursor: pointer;
+    }
+    button.btn:hover { background: #1d2a38; }
+    button.btn.on { background: var(--cyan); color: #061015; font-weight: 700; border-color: #b0f2ff; }
+    button.btn.green { border-color: var(--green); color: var(--green); }
+    button.btn.green.on, button.btn.green.solid { background: var(--green); color: #05110a; font-weight: 700; }
+    button.btn.amber { border-color: var(--amber); color: var(--amber); }
+    button.btn.amber.on, button.btn.amber.solid { background: var(--amber); color: #120c02; font-weight: 700; }
+    button.btn.red { border-color: var(--red); color: var(--red); }
+    button.btn.purple { border-color: var(--purple); color: var(--purple); }
+    button.btn.purple.on { background: var(--purple); color: #0f0716; font-weight: 700; }
+
+    input.search {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border-hi);
+      padding: 5px 8px; font-family: inherit; font-size: 11px; min-width: 180px;
+    }
+    canvas.radar {
+      width: 100%; height: 100%; min-height: 360px; display: block; background: var(--bg);
+      border: 1px solid var(--border); cursor: crosshair;
+    }
+    .kv { display: grid; grid-template-columns: 118px 1fr; gap: 3px 8px; font-size: 12px; margin-bottom: 8px; }
+    .kv .k { color: var(--dim); }
+    .bar-wrap {
+      position: relative; height: 22px; background: var(--bg); border: 1px solid var(--border);
+      margin-bottom: 6px; overflow: hidden;
+    }
+    .bar-fill { position: absolute; left: 0; top: 0; bottom: 0; opacity: 0.85; }
+    .bar-txt {
+      position: relative; z-index: 2; padding: 3px 8px; font-size: 11px;
+      color: var(--text); text-shadow: 0 1px 2px #000;
+    }
+    table.tbl { width: 100%; border-collapse: collapse; font-size: 11px; }
+    table.tbl th { text-align: left; padding: 5px 6px; background: var(--panel-alt); color: var(--amber); border-bottom: 1px solid var(--border); position: sticky; top: 0; }
+    table.tbl td { padding: 4px 6px; border-bottom: 1px solid #18232f; cursor: pointer; }
+    table.tbl tr:hover td { background: #162230; }
+    table.tbl tr.sel td { background: #203344; color: var(--amber); font-weight: 700; }
+
+    .dossier-box {
+      background: var(--bg); border: 1px solid var(--border-hi); padding: 10px;
+      margin: 8px 0; line-height: 1.5;
+    }
+    .ev-row {
+      background: var(--bg); border: 1px solid var(--border); padding: 7px 9px; margin-bottom: 6px;
+    }
+    .ev-row .h { font-weight: 700; margin-bottom: 2px; }
+    .ev-row .d { color: var(--dim); font-size: 11px; }
+    .c-red { color: var(--red); } .c-grn { color: var(--green); }
+    .c-amb { color: var(--amber); } .c-cyn { color: var(--cyan); } .c-dim { color: var(--dim); }
+
+    .os-footer {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 6px 14px; background: #0c1118; border-top: 1px solid var(--border);
+      font-size: 11px;
+    }
+    .os-footer .prompt { color: var(--green); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 78%; }
+    .os-footer a { color: var(--cyan); text-decoration: none; }
+    @media (max-width: 800px) {
+      body { overflow: auto; }
+      .workspace, .split-wide, .split-even, .split-cat, .split-flt { grid-template-columns: 1fr; overflow: visible; }
+      .dock { grid-template-columns: repeat(3, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <header class="os-header">
+    <div>
+      <div class="os-title"><span class="z">0</span> R B <span class="o">1</span> T &nbsp;//&nbsp; GLOBAL ORBITAL TRACKING NETWORK</div>
+      <div class="os-sub">0RB1T.DEV &nbsp;|&nbsp; PRECISION ORBITAL SYSTEMS &nbsp;|&nbsp; RESTRICTED-ACCESS WORKSTATION OS v2.0</div>
+    </div>
+    <div class="os-stats">
+      <div class="stat-pill" id="top-stats">INITIALIZING...</div>
+      <button class="btn amber" id="btn-step-1h" title="Advance simulation +1 hour">+1H</button>
+      <button class="btn amber" id="btn-step-12h" title="Simulate overnight +12 hours">+12H OVERNIGHT</button>
+      <button class="btn red" id="btn-step-90d" title="Advance +90 days (3 months)">+90D</button>
+      <button class="btn" id="btn-reset" title="Fresh universe save">RESET</button>
+    </div>
+  </header>
+
+  <nav class="dock" id="app-dock"></nav>
+
+  <main class="workspace" id="workspace"></main>
+
+  <footer class="os-footer">
+    <div class="prompt" id="sys-prompt">0RB1T&gt; Terminal link established.</div>
+    <div><a href="../">← 0RB1T.DEV HOME</a> &nbsp;|&nbsp; [1–9] SWITCH APPS &nbsp;|&nbsp; AUTO-SAVES LOCALLY</div>
+  </footer>
+
+  <script src="./dossiers.js"></script>
+  <script src="./engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

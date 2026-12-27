@@ -1,0 +1,581 @@
+// 0RB1T (0RB1T.DEV) -- Browser Solar System Physics, 1,540+ Objects, Emergent Engine & Agency Economy
+// Mirrors src/sim/{solar_system,universe,emergent,agency}.odin 1:1 with localStorage offline catch-up.
+(function (global) {
+  "use strict";
+
+  const AU_KM = 149597870.7;
+  const C_KM_S = 299792.458;
+  const G0 = 9.80665;
+  const DAY_S = 86400;
+  const DEG2RAD = Math.PI / 180;
+  const RAD2DEG = 180 / Math.PI;
+  const SOLAR_EPOCH = 1700000000;
+
+  const BODIES = {
+    Sun:       { id:"Sun", name:"Sun", parent:"Sun", mu:1.3271244e11, r:696340, soi:1e13, isMoon:false },
+    Mercury:   { id:"Mercury", name:"Mercury", parent:"Sun", mu:22032, r:2439.7, soi:112000, orbit:{parent:"Sun",a:0.3871*AU_KM,e:0.2056,i:7*DEG2RAD,lan:48.33*DEG2RAD,argp:29.12*DEG2RAD,m0:3.05,epoch:SOLAR_EPOCH} },
+    Venus:     { id:"Venus", name:"Venus", parent:"Sun", mu:324859, r:6051.8, soi:616000, orbit:{parent:"Sun",a:0.7233*AU_KM,e:0.0068,i:3.39*DEG2RAD,lan:76.68*DEG2RAD,argp:54.88*DEG2RAD,m0:0.87,epoch:SOLAR_EPOCH} },
+    Earth:     { id:"Earth", name:"Earth", parent:"Sun", mu:398600.4418, r:6371, soi:924600, orbit:{parent:"Sun",a:1.0*AU_KM,e:0.0167,i:0,lan:0,argp:102.94*DEG2RAD,m0:1.75,epoch:SOLAR_EPOCH} },
+    Moon:      { id:"Moon", name:"Luna", parent:"Earth", isMoon:true, mu:4902.8, r:1737.4, soi:66180, orbit:{parent:"Earth",a:384400,e:0.0549,i:5.145*DEG2RAD,lan:125.08*DEG2RAD,argp:318.15*DEG2RAD,m0:0.42,epoch:SOLAR_EPOCH} },
+    Mars:      { id:"Mars", name:"Mars", parent:"Sun", mu:42828.37, r:3389.5, soi:577200, orbit:{parent:"Sun",a:1.5237*AU_KM,e:0.0934,i:1.85*DEG2RAD,lan:49.56*DEG2RAD,argp:286.5*DEG2RAD,m0:0.34,epoch:SOLAR_EPOCH} },
+    Phobos:    { id:"Phobos", name:"Phobos", parent:"Mars", isMoon:true, mu:0.00071, r:11.27, soi:20, orbit:{parent:"Mars",a:9376,e:0.0151,i:1.09*DEG2RAD,lan:0,argp:0,m0:1.1,epoch:SOLAR_EPOCH} },
+    Deimos:    { id:"Deimos", name:"Deimos", parent:"Mars", isMoon:true, mu:0.000096, r:6.2, soi:25, orbit:{parent:"Mars",a:23463,e:0.0003,i:0.93*DEG2RAD,lan:0,argp:0,m0:2.4,epoch:SOLAR_EPOCH} },
+    Ceres:     { id:"Ceres", name:"1 Ceres", parent:"Sun", mu:62.63, r:469.7, soi:28000, orbit:{parent:"Sun",a:2.7675*AU_KM,e:0.0758,i:10.59*DEG2RAD,lan:80.33*DEG2RAD,argp:73.6*DEG2RAD,m0:1.35,epoch:SOLAR_EPOCH} },
+    Jupiter:   { id:"Jupiter", name:"Jupiter", parent:"Sun", mu:126686534, r:69911, soi:48200000, orbit:{parent:"Sun",a:5.2044*AU_KM,e:0.0489,i:1.3*DEG2RAD,lan:100.46*DEG2RAD,argp:273.87*DEG2RAD,m0:0.35,epoch:SOLAR_EPOCH} },
+    Io:        { id:"Io", name:"Io", parent:"Jupiter", isMoon:true, mu:5959.9, r:1821.6, soi:7800, orbit:{parent:"Jupiter",a:421700,e:0.0041,i:0.05*DEG2RAD,lan:0,argp:0,m0:0.5,epoch:SOLAR_EPOCH} },
+    Europa:    { id:"Europa", name:"Europa", parent:"Jupiter", isMoon:true, mu:3202.7, r:1560.8, soi:10200, orbit:{parent:"Jupiter",a:671034,e:0.009,i:0.47*DEG2RAD,lan:0,argp:0,m0:1.9,epoch:SOLAR_EPOCH} },
+    Ganymede:  { id:"Ganymede", name:"Ganymede", parent:"Jupiter", isMoon:true, mu:9887.8, r:2634.1, soi:24600, orbit:{parent:"Jupiter",a:1070412,e:0.0013,i:0.2*DEG2RAD,lan:0,argp:0,m0:3.8,epoch:SOLAR_EPOCH} },
+    Callisto:  { id:"Callisto", name:"Callisto", parent:"Jupiter", isMoon:true, mu:7179.3, r:2410.3, soi:38700, orbit:{parent:"Jupiter",a:1882709,e:0.0074,i:0.19*DEG2RAD,lan:0,argp:0,m0:5.1,epoch:SOLAR_EPOCH} },
+    Saturn:    { id:"Saturn", name:"Saturn", parent:"Sun", mu:37931187, r:58232, soi:54600000, orbit:{parent:"Sun",a:9.5826*AU_KM,e:0.0565,i:2.49*DEG2RAD,lan:113.67*DEG2RAD,argp:339.39*DEG2RAD,m0:5.53,epoch:SOLAR_EPOCH} },
+    Titan:     { id:"Titan", name:"Titan", parent:"Saturn", isMoon:true, mu:8978.1, r:2574.7, soi:44300, orbit:{parent:"Saturn",a:1221870,e:0.0288,i:0.35*DEG2RAD,lan:0,argp:0,m0:1.2,epoch:SOLAR_EPOCH} },
+    Enceladus: { id:"Enceladus", name:"Enceladus", parent:"Saturn", isMoon:true, mu:7.2, r:252.1, soi:520, orbit:{parent:"Saturn",a:237948,e:0.0047,i:0.02*DEG2RAD,lan:0,argp:0,m0:2.8,epoch:SOLAR_EPOCH} },
+    Uranus:    { id:"Uranus", name:"Uranus", parent:"Sun", mu:5793939, r:25362, soi:51800000, orbit:{parent:"Sun",a:19.201*AU_KM,e:0.0457,i:0.77*DEG2RAD,lan:74*DEG2RAD,argp:96.99*DEG2RAD,m0:2.48,epoch:SOLAR_EPOCH} },
+    Neptune:   { id:"Neptune", name:"Neptune", parent:"Sun", mu:6836529, r:24622, soi:86600000, orbit:{parent:"Sun",a:30.047*AU_KM,e:0.0113,i:1.77*DEG2RAD,lan:131.78*DEG2RAD,argp:276.34*DEG2RAD,m0:4.47,epoch:SOLAR_EPOCH} },
+  };
+
+  const KINDS = ["SAT", "AST", "COM", "DEB", "DER", "STN", "UNID", "PRB", "MOON"];
+  const KIND_NAMES = {
+    SAT: "Artificial Satellite", AST: "Asteroid", COM: "Comet", DEB: "Space Debris",
+    DER: "Derelict Spacecraft", STN: "Space Station", UNID: "Unidentified Object",
+    PRB: "Player Probe", MOON: "Natural Moon"
+  };
+
+  function vAdd(a, b) { return [a[0]+b[0], a[1]+b[1], a[2]+b[2]]; }
+  function vSub(a, b) { return [a[0]-b[0], a[1]-b[1], a[2]-b[2]]; }
+  function vScale(a, s) { return [a[0]*s, a[1]*s, a[2]*s]; }
+  function vDot(a, b) { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
+  function vCross(a, b) { return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]]; }
+  function vLen(a) { return Math.hypot(a[0], a[1], a[2]); }
+  function vDist(a, b) { return vLen(vSub(a, b)); }
+  function vNorm(a) { const l = vLen(a); return l < 1e-12 ? [1,0,0] : vScale(a, 1/l); }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function wrap2Pi(r) { const m = r % (2*Math.PI); return m < 0 ? m + 2*Math.PI : m; }
+
+  function keplerPeriod(el) {
+    if (el.e >= 1 || el.a <= 0) return 0;
+    const mu = BODIES[el.parent].mu;
+    return 2 * Math.PI * Math.sqrt((el.a * el.a * el.a) / mu);
+  }
+  function periapsis(el) { return el.e < 1 ? el.a * (1 - el.e) : Math.abs(el.a) * (el.e - 1); }
+  function apoapsis(el) { return el.e >= 1 ? Infinity : el.a * (1 + el.e); }
+
+  function keplerToState(el, nowS) {
+    const mu = BODIES[el.parent].mu;
+    const absA = Math.abs(el.a);
+    if (absA < 1e-6 || mu <= 0) return { p:[0,0,0], v:[0,0,0] };
+    const n = Math.sqrt(mu / (absA * absA * absA));
+    const M = el.m0 + n * (nowS - el.epoch);
+    let xpf, ypf, vxpf, vypf;
+    if (el.e < 1) {
+      const mw = wrap2Pi(M);
+      let E = el.e < 0.8 ? mw : Math.PI;
+      for (let k = 0; k < 18; k++) {
+        const dE = (E - el.e * Math.sin(E) - mw) / (1 - el.e * Math.cos(E));
+        E -= dE;
+        if (Math.abs(dE) < 1e-10) break;
+      }
+      const cE = Math.cos(E), sE = Math.sin(E), sq = Math.sqrt(Math.max(0, 1 - el.e*el.e));
+      const r = absA * (1 - el.e * cE);
+      const vf = Math.sqrt(mu * absA) / Math.max(r, 1e-6);
+      xpf = absA * (cE - el.e); ypf = absA * sq * sE;
+      vxpf = -vf * sE; vypf = vf * sq * cE;
+    } else {
+      let H = Math.asinh(M / Math.max(el.e, 1.0001));
+      for (let k = 0; k < 24; k++) {
+        const dH = (el.e * Math.sinh(H) - H - M) / (el.e * Math.cosh(H) - 1);
+        H -= dH;
+        if (Math.abs(dH) < 1e-10) break;
+      }
+      const cH = Math.cosh(H), sH = Math.sinh(H), sq = Math.sqrt(Math.max(1e-9, el.e*el.e - 1));
+      const r = absA * (el.e * cH - 1);
+      const vf = Math.sqrt(mu * absA) / Math.max(r, 1e-6);
+      xpf = absA * (el.e - cH); ypf = absA * sq * sH;
+      vxpf = -vf * sH; vypf = vf * sq * cH;
+    }
+    const cO = Math.cos(el.lan), sO = Math.sin(el.lan), cw = Math.cos(el.argp), sw = Math.sin(el.argp), ci = Math.cos(el.i), si = Math.sin(el.i);
+    const P = [cO*cw - sO*sw*ci, sO*cw + cO*sw*ci, sw*si];
+    const Q = [-cO*sw - sO*cw*ci, -sO*sw + cO*cw*ci, cw*si];
+    return {
+      p: vAdd(vScale(P, xpf), vScale(Q, ypf)),
+      v: vAdd(vScale(P, vxpf), vScale(Q, vypf)),
+    };
+  }
+
+  function stateToKepler(parent, pos, vel, epochS) {
+    const mu = BODIES[parent].mu;
+    const r = vLen(pos), v = vLen(vel);
+    if (r < 1e-6) return { parent, a:7000, e:0, i:0, lan:0, argp:0, m0:0, epoch:epochS };
+    const h = vCross(pos, vel), hMag = vLen(h);
+    const nVec = vCross([0,0,1], h), nMag = vLen(nVec);
+    const eVec = vSub(vScale(vCross(vel, h), 1/mu), vScale(pos, 1/r));
+    const e = vLen(eVec);
+    const energy = 0.5*v*v - mu/r;
+    const a = Math.abs(energy) > 1e-12 ? -mu/(2*energy) : 1e12;
+    const inc = hMag > 1e-12 ? Math.acos(clamp(h[2]/hMag, -1, 1)) : 0;
+    let lan = 0;
+    if (nMag > 1e-9) {
+      lan = Math.acos(clamp(nVec[0]/nMag, -1, 1));
+      if (nVec[1] < 0) lan = 2*Math.PI - lan;
+    }
+    let argp = 0;
+    if (e > 1e-7) {
+      if (nMag > 1e-9) {
+        argp = Math.acos(clamp(vDot(nVec, eVec)/(nMag*e), -1, 1));
+        if (eVec[2] < 0) argp = 2*Math.PI - argp;
+      } else {
+        argp = wrap2Pi(h[2] < 0 ? -Math.atan2(eVec[1], eVec[0]) : Math.atan2(eVec[1], eVec[0]));
+      }
+    }
+    let nu = 0;
+    if (e > 1e-7) {
+      nu = Math.acos(clamp(vDot(eVec, pos)/(e*r), -1, 1));
+      if (vDot(pos, vel) < 0) nu = 2*Math.PI - nu;
+    } else {
+      nu = wrap2Pi(Math.atan2(pos[1], pos[0]));
+    }
+    let m0 = 0;
+    if (e < 1) {
+      const E = Math.atan2(Math.sqrt(Math.max(0, 1 - e*e)) * Math.sin(nu), e + Math.cos(nu));
+      m0 = wrap2Pi(E - e * Math.sin(E));
+    } else {
+      const H = Math.asinh((Math.sqrt(Math.max(1e-9, e*e - 1)) * Math.sin(nu)) / Math.max(1e-9, 1 + e * Math.cos(nu)));
+      m0 = e * Math.sinh(H) - H;
+    }
+    return { parent, a, e, i:inc, lan:wrap2Pi(lan), argp:wrap2Pi(argp), m0, epoch:epochS };
+  }
+
+  function bodyHelio(id, nowS) {
+    if (id === "Sun") return { p:[0,0,0], v:[0,0,0] };
+    const b = BODIES[id];
+    const rel = keplerToState(b.orbit, nowS);
+    if (b.parent === "Sun") return rel;
+    const par = bodyHelio(b.parent, nowS);
+    return { p: vAdd(par.p, rel.p), v: vAdd(par.v, rel.v) };
+  }
+
+  function objHelio(el, nowS) {
+    const rel = keplerToState(el, nowS);
+    if (el.parent === "Sun") return rel;
+    const par = bodyHelio(el.parent, nowS);
+    return { p: vAdd(par.p, rel.p), v: vAdd(par.v, rel.v) };
+  }
+
+  function hohmann(parent, r1, r2) {
+    const mu = BODIES[parent].mu;
+    const aT = 0.5 * (r1 + r2);
+    const eT = Math.abs(r2 - r1) / (r1 + r2);
+    const v1c = Math.sqrt(mu / r1), v2c = Math.sqrt(mu / r2);
+    const v1t = Math.sqrt(mu * (2/r1 - 1/aT)), v2t = Math.sqrt(mu * (2/r2 - 1/aT));
+    const dv1 = Math.abs(v1t - v1c) * 1000, dv2 = Math.abs(v2c - v2t) * 1000;
+    const tof = Math.PI * Math.sqrt((aT*aT*aT) / mu);
+    return { parent, r1, r2, dv1, dv2, total: dv1+dv2, tof, aT, eT };
+  }
+
+  function tsiolkovsky(isp, wet, dry) {
+    if (isp <= 0 || dry <= 0 || wet <= dry) return 0;
+    return isp * G0 * Math.log(wet / dry);
+  }
+
+  // Mulberry32 deterministic PRNG
+  function makeRng(seed) {
+    let a = seed >>> 0;
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function rngRange(rng, lo, hi) { return lo + (hi - lo) * rng(); }
+
+  function seedState(seed = 2026) {
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const epoch = nowUnix;
+    const rng = makeRng(seed);
+    const objects = [];
+    const knowledge = {};
+    let nextId = 1;
+    const alloc = () => nextId++;
+    const AGENCY_ID = "POS-ALPHA";
+
+    const setKnow = (id, level, sigma, obsCnt, cat) => {
+      knowledge[id] = { level, sigma, obsCnt, cat, lastObs: epoch };
+    };
+
+    // 1. 9 Natural Moons
+    for (const mId of ["Moon","Phobos","Deimos","Io","Europa","Ganymede","Callisto","Titan","Enceladus"]) {
+      const b = BODIES[mId];
+      const id = alloc();
+      const icy = ["Europa","Enceladus","Titan","Ganymede","Callisto"].includes(mId);
+      objects.push({
+        id, designation: b.name, unid: `MOON-${String(id).padStart(4,"0")}`, kind:"MOON", trueKind:"MOON",
+        orbit: { ...b.orbit, epoch }, mass:1e20, radiusM:b.r*1000, spectral: icy ? "I-Type (Volatile Ice)" : "S-Type (Silicaceous)",
+        assay: { pt:4, fe:12, h2o: icy ? 62 : 4.5, ree:18, salvage:0 }, health:100, owner:"", isRelay:false, relayDisc:0, relayRange:0,
+        moonBody:mId, mapped: mId === "Moon" ? 35 : 5, outposts:0, alive:true, transponder:""
+      });
+      setKnow(id, 3, 0.5, 1, true);
+    }
+
+    // 2. 220 Artificial Satellites (SAT-0001 & SAT-0002 cross naturally in LEO!)
+    for (let i = 0; i < 220; i++) {
+      const id = alloc();
+      let parent = "Earth", a, e, inc, lan, argp, m0, owner = "COM-ORBITEL", isRelay = false, disc = 0;
+      if (i === 0) { a=7120; e=0.001; inc=51.6*DEG2RAD; lan=0; argp=0; m0=0; owner="COM-AETHER"; }
+      else if (i === 1) { a=7120; e=0.001; inc=128.4*DEG2RAD; lan=0; argp=0; m0=0; owner="GOV-METSAT"; }
+      else if (i < 150) { a=rngRange(rng,6790,7950); e=rngRange(rng,0.0002,0.015); inc=rngRange(rng,28,98.5)*DEG2RAD; lan=rngRange(rng,0,2*Math.PI); argp=rngRange(rng,0,2*Math.PI); m0=rngRange(rng,0,2*Math.PI); owner = i%3===0?"GOV-NAVNET":"COM-ORBITEL"; }
+      else if (i < 195) { a=i<170?rngRange(rng,20100,26600):42164; e=rngRange(rng,0.0001,0.004); inc=rngRange(rng,0.1,55)*DEG2RAD; lan=rngRange(rng,0,2*Math.PI); argp=rngRange(rng,0,2*Math.PI); m0=rngRange(rng,0,2*Math.PI); isRelay = i>=175; disc = isRelay?12:0; owner = isRelay?"COOP-GEORELAY":"COM-BROADCAST"; }
+      else { parent = i<208?"Moon":"Mars"; a = parent==="Moon"?rngRange(rng,1900,4500):rngRange(rng,3800,12000); e=rngRange(rng,0.001,0.04); inc=rngRange(rng,10,88)*DEG2RAD; lan=rngRange(rng,0,2*Math.PI); argp=rngRange(rng,0,2*Math.PI); m0=rngRange(rng,0,2*Math.PI); isRelay=true; disc=15; owner=parent==="Moon"?"LUNA-COMMS":"ARES-NET"; }
+      const health = i % 11 === 0 ? rngRange(rng,38,68) : rngRange(rng,84,100);
+      objects.push({
+        id, designation:`SAT-${String(i+1).padStart(4,"0")}`, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"SAT", trueKind:"SAT",
+        orbit:{parent,a,e,i:inc,lan,argp,m0,epoch}, mass:rngRange(rng,320,4800), radiusM:4, spectral:"A-Type (Al-Ti Spacecraft Alloy)",
+        assay:{pt:2,fe:18,h2o:0,ree:12,salvage:240000}, health, owner, isRelay, relayDisc:disc, relayRange:isRelay?600000:12000,
+        transponder:`POS-XPDR-${String(i+1).padStart(4,"0")}`, alive:true
+      });
+      if (parent==="Earth" && i < 160) setKnow(id, i<120?3:1, i<120?1.2:18, i<120?3:1, i<120);
+    }
+
+    // 3. 650 Asteroids (NEAs, Main Belt, Jupiter Trojans + 2026-KA4 & 16-Psyche-B!)
+    for (let i = 0; i < 650; i++) {
+      const id = alloc();
+      let aAu, e, incDeg, spec, pt, h2o, fe;
+      if (i === 0) { aAu=1.002; e=0.04; incDeg=0.6; spec="S-Type (Silicaceous)"; pt=14; h2o=2; fe=24; }
+      else if (i === 1) { aAu=2.38; e=0.09; incDeg=4.2; spec="M-Type (Metallic / Pt-Group)"; pt=185; h2o=0.5; fe=74; }
+      else if (i < 90) { aAu=rngRange(rng,0.85,1.45); e=rngRange(rng,0.05,0.42); incDeg=rngRange(rng,0.5,22); const r=rng(); spec=r<0.14?"M-Type (Metallic / Pt-Group)":(r<0.52?"S-Type (Silicaceous)":"C-Type (Carbonaceous)"); pt=spec[0]==="M"?rngRange(rng,50,155):rngRange(rng,1,16); h2o=spec[0]==="C"?rngRange(rng,8,26):1.5; fe=spec[0]==="M"?rngRange(rng,60,82):18; }
+      else if (i < 560) { aAu=rngRange(rng,2.1,3.32); e=rngRange(rng,0.02,0.24); incDeg=rngRange(rng,0.4,18); const r=rng(); spec=r<0.12?"M-Type (Metallic / Pt-Group)":(r<0.45?"S-Type (Silicaceous)":"C-Type (Carbonaceous)"); pt=spec[0]==="M"?rngRange(rng,55,168):rngRange(rng,1,14); h2o=spec[0]==="C"?rngRange(rng,10,28):2; fe=spec[0]==="M"?rngRange(rng,60,85):16; }
+      else { aAu=rngRange(rng,5.05,5.35); e=rngRange(rng,0.02,0.15); incDeg=rngRange(rng,2,28); spec="C-Type (Carbonaceous)"; pt=rngRange(rng,2,20); h2o=rngRange(rng,15,35); fe=12; }
+      const des = i===0 ? "2026-KA4" : (i===1 ? "16-Psyche-B" : `AST-${String(i+1).padStart(4,"0")}`);
+      const m0 = i===0 ? 1.76 : rngRange(rng,0,2*Math.PI);
+      const lan = i===0 ? 0 : rngRange(rng,0,2*Math.PI);
+      const argp = i===0 ? 102.9*DEG2RAD : rngRange(rng,0,2*Math.PI);
+      const rad = rngRange(rng,50,14000);
+      objects.push({
+        id, designation:des, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"AST", trueKind:"AST",
+        orbit:{parent:"Sun",a:aAu*AU_KM,e,i:incDeg*DEG2RAD,lan,argp,m0,epoch}, mass:rad*rad*rad*8, radiusM:rad, spectral:spec,
+        assay:{pt,fe,h2o,ree:rngRange(rng,5,115),salvage:Math.round(pt*8500+h2o*4000)}, health:100, owner:"", isRelay:false, relayDisc:0, relayRange:0,
+        minedKg:0, transponder:"", alive:true
+      });
+      if (i < 40) setKnow(id, 2, 420, 2, true);
+    }
+
+    // 4. 45 Comets
+    for (let i = 0; i < 45; i++) {
+      const id = alloc();
+      objects.push({
+        id, designation:`C/2026-P${String(i+1).padStart(2,"0")}`, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"COM", trueKind:"COM",
+        orbit:{parent:"Sun",a:rngRange(rng,2.8,16)*AU_KM,e:rngRange(rng,0.52,0.91),i:rngRange(rng,4,58)*DEG2RAD,lan:rngRange(rng,0,2*Math.PI),argp:rngRange(rng,0,2*Math.PI),m0:rngRange(rng,0,2*Math.PI),epoch},
+        mass:4e12, radiusM:rngRange(rng,400,6000), spectral:"I-Type (Volatile Ice)",
+        assay:{pt:2,fe:5,h2o:72,ree:30,salvage:450000}, health:100, owner:"", isRelay:false, relayDisc:0, relayRange:0, sampleCollected:false, transponder:"", alive:true
+      });
+      if (i < 8) setKnow(id, 3, 1200, 3, true);
+    }
+
+    // 5. 450 Space Debris
+    for (let i = 0; i < 450; i++) {
+      const id = alloc();
+      const a = i < 380 ? rngRange(rng,6760,8400) : rngRange(rng,41800,42600);
+      objects.push({
+        id, designation:`DEB-${String(i+1).padStart(4,"0")}`, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"DEB", trueKind:"DEB",
+        orbit:{parent:"Earth",a,e:rngRange(rng,0.0005,0.06),i:rngRange(rng,5,102)*DEG2RAD,lan:rngRange(rng,0,2*Math.PI),argp:rngRange(rng,0,2*Math.PI),m0:rngRange(rng,0,2*Math.PI),epoch},
+        mass:rngRange(rng,3,900), radiusM:0.6, spectral:"A-Type (Al-Ti Spacecraft Alloy)",
+        assay:{pt:0,fe:30,h2o:0,ree:5,salvage:Math.round(rngRange(rng,18000,180000))}, health:10, owner:"", isRelay:false, relayDisc:0, relayRange:0, transponder:"", alive:true
+      });
+      if (i < 90) setKnow(id, 3, 3.5, 2, true);
+    }
+
+    // 6. 35 Derelict Spacecraft
+    const derDossiers = (global.ORBIT_DOSSIERS && global.ORBIT_DOSSIERS.derelicts) || [];
+    for (let i = 0; i < 35; i++) {
+      const id = alloc();
+      const parent = i<15 ? "Earth" : (i<24 ? "Moon" : "Sun");
+      const a = parent==="Earth"?rngRange(rng,42450,44200):(parent==="Moon"?rngRange(rng,2200,9000):rngRange(rng,1.05,3.1)*AU_KM);
+      const dd = derDossiers[i % Math.max(1, derDossiers.length)];
+      objects.push({
+        id, designation:`DER-POS-${String(i+1).padStart(3,"0")}`, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"DER", trueKind:"DER",
+        orbit:{parent,a,e:rngRange(rng,0.005,0.14),i:rngRange(rng,1,35)*DEG2RAD,lan:rngRange(rng,0,2*Math.PI),argp:rngRange(rng,0,2*Math.PI),m0:rngRange(rng,0,2*Math.PI),epoch},
+        mass:rngRange(rng,650,6400), radiusM:5, spectral:"A-Type (Al-Ti Spacecraft Alloy)",
+        assay:{pt:35,fe:20,h2o:0,ree:95,salvage:Math.round(rngRange(rng,350000,1450000))}, health:rngRange(rng,18,52),
+        owner:"", isRelay:false, relayDisc:0, relayRange:0, derelictState:"Silent",
+        transponder: dd ? dd.transponder : `DEAD-BCN-${String(i+1).padStart(3,"0")}`, alive:true
+      });
+      if (i < 8) setKnow(id, 1, 24, 1, false);
+    }
+
+    // 7. 12 Space Stations
+    const stns = [
+      ["STN-ORBITAL-1","Earth",6791,AGENCY_ID], ["STN-HIGHPORT-GEO","Earth",42164,"CONSORTIUM-A"],
+      ["STN-LUNA-GATE","Moon",2600,"LUNA-AUTHORITY"], ["STN-PHOBOS-DEPOT","Mars",10200,"ARES-LOGISTICS"],
+      ["STN-CERES-REFIN","Ceres",1200,"BELT-SYNDICATE"], ["STN-EUROPA-RING","Jupiter",690000,"JOVIAN-SCI"],
+      ["STN-TITAN-BASE","Saturn",1250000,"SATURN-CORP"], ["STN-LEO-YARD-2","Earth",6920,"POS-SHIPYARD"],
+      ["STN-LEO-LAB-3","Earth",7040,"SCI-COALITION"], ["STN-GEO-RELAY-HQ","Earth",42164,"RELAY-GUILD"],
+      ["STN-LUNA-REFIN","Moon",3400,"HELIUM-COOP"], ["STN-MARS-ORBITAL","Mars",6200,"RED-FRONTIER"],
+    ];
+    stns.forEach((sp, i) => {
+      const id = alloc();
+      objects.push({
+        id, designation:sp[0], unid:`UNID-${String(id).padStart(4,"0")}`, kind:"STN", trueKind:"STN",
+        orbit:{parent:sp[1],a:sp[2],e:0.0008,i:28.5*DEG2RAD,lan:i*0.5,argp:0,m0:i*0.7,epoch},
+        mass:420000, radiusM:55, spectral:"A-Type (Al-Ti Spacecraft Alloy)",
+        assay:{pt:5,fe:40,h2o:10,ree:15,salvage:0}, health:96, owner:sp[3],
+        isRelay:true, relayDisc:18, relayRange:2500000,
+        modules:{hab:2,fuel:1,solar:2,comms:1,refinery:0,shipyard:0,lab:0,supply:78}, transponder:`STN-${i+1}`, alive:true
+      });
+      setKnow(id, 3, 0.2, 10, true);
+    });
+
+    // 8. 95 Unidentified Objects
+    for (let i = 0; i < 95; i++) {
+      const id = alloc();
+      const tk = i % 3 === 0 ? "AST" : (i % 3 === 1 ? "DER" : "SAT");
+      const parent = tk === "AST" ? "Sun" : "Earth";
+      const a = parent === "Sun" ? rngRange(rng,0.92,3.8)*AU_KM : rngRange(rng,7400,45000);
+      objects.push({
+        id, designation:`OBJ-${String(id).padStart(4,"0")}`, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"UNID", trueKind:tk,
+        orbit:{parent,a,e:rngRange(rng,0.02,0.38),i:rngRange(rng,3,48)*DEG2RAD,lan:rngRange(rng,0,2*Math.PI),argp:rngRange(rng,0,2*Math.PI),m0:rngRange(rng,0,2*Math.PI),epoch},
+        mass:rngRange(rng,800,1e7), radiusM:25, spectral:"X-Type (High-Albedo Anomalous)",
+        assay:{pt:rngRange(rng,25,140),fe:30,h2o:5,ree:135,salvage:520000}, health:100, owner:"", isRelay:false, relayDisc:0, relayRange:0,
+        transponder: tk==="AST" ? "" : `ANOM-RF-${String(id).padStart(4,"0")}`, alive:true
+      });
+      if (i < 22) setKnow(id, 1, 85, 1, false);
+    }
+
+    // 9. 24 Player & Rival Probes
+    for (let i = 0; i < 24; i++) {
+      const id = alloc();
+      const mine = i < 2;
+      const owner = mine ? AGENCY_ID : `PLAYER-${String((i%8)+2).padStart(2,"0")}`;
+      const parent = i===0 ? "Earth" : (i===1 ? "Sun" : (i<10 ? "Earth" : (i<16 ? "Mars" : "Jupiter")));
+      const a = parent==="Earth" ? rngRange(rng,7100,38000) : (parent==="Mars" ? rngRange(rng,4200,15000) : (parent==="Jupiter" ? rngRange(rng,520000,1950000) : (i===1 ? 2.38*AU_KM : rngRange(rng,1.1,4.8)*AU_KM)));
+      const isRel = !mine && (i % 4 === 0);
+      objects.push({
+        id, designation: i===0 ? "WREN-01" : (i===1 ? "PROSPECTOR-1" : `PRB-${String(i+1).padStart(2,"0")}`),
+        unid:`UNID-${String(id).padStart(4,"0")}`, kind:"PRB", trueKind:"PRB",
+        orbit:{parent,a,e:0.02,i:12*DEG2RAD,lan:i*0.4,argp:0,m0:i*0.6,epoch},
+        mass:1250, radiusM:3.5, spectral:"A-Type (Al-Ti Spacecraft Alloy)",
+        assay:{pt:4,fe:22,h2o:0,ree:20,salvage:200000}, health:100, owner,
+        isRelay:isRel, relayDisc:isRel?28:0, relayRange:isRel?900000000:250000,
+        transponder:`AGENCY-PING-${String(i+1).padStart(2,"0")}`, dv: mine ? 4600 : 2200, alive:true
+      });
+      if (mine || i < 12) setKnow(id, 3, mine?0.05:4.5, mine?50:3, true);
+    }
+
+    const agency = {
+      id: AGENCY_ID,
+      name: "Meridian Orbital Dynamics",
+      funds: 18000000,
+      dailyBurn: 45000,
+      scienceSold: 0,
+      oreRevenue: 0,
+      staff: { flight:2, comms:2, spectra:1, prop:1, autonomy:1 },
+      groundStations: [{ name:"P.O.S. Tracking Station Alpha", lon:-116.8, dishM:34, rangeKm:50000 }],
+      contracts: [],
+      nextContractId: 1,
+    };
+
+    const st = {
+      version: 1,
+      seed,
+      epoch,
+      nowS: epoch,
+      lastWallMs: Date.now(),
+      nextId,
+      nextEventSeq: 0,
+      nextTransferId: 1,
+      collisions: 0,
+      fragments: 0,
+      perturbations: 0,
+      arrivals: 0,
+      perturbed: {},
+      objects,
+      knowledge,
+      events: [],
+      transfers: [],
+      agency,
+    };
+    refreshContracts(st);
+    return st;
+  }
+
+  function pushEvent(st, occurredS, kind, objId, headline, detail) {
+    st.nextEventSeq += 1;
+    st.events.push({ seq: st.nextEventSeq, occurredS, kind, objId, headline, detail });
+  }
+
+  function visibleName(st, obj) {
+    if (obj.kind === "MOON" || obj.owner === st.agency.id) return obj.designation;
+    const k = st.knowledge[obj.id];
+    return (k && k.level >= 3) ? obj.designation : obj.unid;
+  }
+
+  function bestRelayDiscount(st, targetBody) {
+    let best = 0, prov = "NONE";
+    for (const o of st.objects) {
+      if (!o.alive || !o.isRelay) continue;
+      if (o.orbit.parent !== targetBody && o.orbit.parent !== "Earth" && o.orbit.parent !== "Sun") continue;
+      const eff = o.owner === st.agency.id ? Math.min(45, o.relayDisc + 8) : o.relayDisc;
+      if (eff > best) { best = eff; prov = o.designation; }
+    }
+    return { pct: best, provider: prov };
+  }
+
+  function refreshContracts(st) {
+    if (st.agency.contracts.length >= 6) return;
+    const have = new Set(st.agency.contracts.filter(c => !c.completed).map(c => c.cat));
+    const add = (cat, client, title, brief, targetId, reward) => {
+      if (have.has(cat) || st.agency.contracts.length >= 6) return;
+      have.add(cat);
+      st.agency.contracts.push({ id: st.agency.nextContractId++, cat, client, title, brief, targetId, reward, accepted:false, completed:false });
+    };
+    for (const o of st.objects) {
+      if (!o.alive) continue;
+      if (st.agency.contracts.length >= 6) break;
+      if (o.kind==="DEB" && !have.has("DEB")) add("DEB","Orbital Traffic Authority",`CLEAR HAZARD ${o.designation}`,"Catalogue and salvage LEO debris hazard before conjunction.",o.id,420000);
+      else if (o.kind==="AST" && o.assay.pt>=100 && !have.has("AST")) add("AST","Helios Metals Consortium",`ASSAY METALLIC ${o.designation}`,"Deliver full mass-spectrometer assay for platinum-group valuation.",o.id,1150000);
+      else if (o.kind==="SAT" && o.health<75 && !have.has("SAT")) add("SAT","Aether SatCom Corp",`SERVICE ${o.designation}`,"Rendezvous and restore degraded station-keeping thrusters to 100%.",o.id,780000);
+      else if (o.kind==="UNID" && !have.has("UNID")) add("UNID","Deep Space Surveillance Desk",`CLASSIFY ${o.unid}`,"Obtain multi-epoch trajectory fit and spectral classification.",o.id,650000);
+      else if (o.kind==="COM" && !have.has("COM")) add("COM","Planetary Science Directorate",`COMA SAMPLE ${o.designation}`,"Predict perihelion window and collect volatile coma sample.",o.id,1650000);
+      else if (o.kind==="MOON" && o.moonBody==="Europa" && !have.has("MOON")) add("MOON","Jovian Exploration Office","MAP EUROPA ICE SHELF","Increase orbital radar surface mapping coverage of Europa.",o.id,1900000);
+    }
+  }
+
+  function advanceUniverse(st, targetS) {
+    if (targetS <= st.nowS) return;
+    const startS = st.nowS;
+    const span = targetS - startS;
+
+    // 1. LEO Collision & 340-fragment Kessler spawning (co-altitude fast scan over 1 LEO period)
+    const leoSats = [];
+    for (let i = 0; i < st.objects.length; i++) {
+      const o = st.objects[i];
+      if (o.alive && o.kind === "SAT" && o.orbit.parent === "Earth" && o.orbit.a < 9000) leoSats.push(i);
+    }
+    const sampleEnd = Math.min(targetS, startS + 6000);
+    for (let a = 0; a < leoSats.length; a++) {
+      const oa = st.objects[leoSats[a]];
+      if (!oa.alive) continue;
+      for (let b = a + 1; b < leoSats.length; b++) {
+        const ob = st.objects[leoSats[b]];
+        if (!ob.alive) continue;
+        if (Math.abs(oa.orbit.a - ob.orbit.a) > 45) continue;
+        for (let ts = startS; ts <= sampleEnd; ts += 60) {
+          let sa = keplerToState(oa.orbit, ts), sb = keplerToState(ob.orbit, ts);
+          let d = vDist(sa.p, sb.p);
+          let hitTs = ts;
+          if (d <= 450 && d > 8) {
+            for (let tf = Math.max(startS, ts - 59); tf <= Math.min(sampleEnd, ts + 59); tf++) {
+              const sfa = keplerToState(oa.orbit, tf), sfb = keplerToState(ob.orbit, tf);
+              const df = vDist(sfa.p, sfb.p);
+              if (df < d) { d = df; sa = sfa; sb = sfb; hitTs = tf; }
+              if (d <= 8) break;
+            }
+          }
+          if (d <= 8) {
+            const relV = vLen(vSub(sa.v, sb.v));
+            const cmV = vScale(vAdd(sa.v, sb.v), 0.5);
+            oa.alive = false; oa.health = 0; ob.alive = false; ob.health = 0;
+            st.collisions += 1;
+            const colId = st.collisions;
+            const rng = makeRng((st.seed ^ hitTs ^ (oa.id << 8)) >>> 0);
+            for (let f = 0; f < 340; f++) {
+              const th = rngRange(rng, 0, 2*Math.PI), cph = rngRange(rng, -1, 1), sph = Math.sqrt(Math.max(0, 1 - cph*cph));
+              const ej = rngRange(rng, 0.015, 0.25);
+              let fv = vAdd(cmV, [ej*sph*Math.cos(th), ej*sph*Math.sin(th), ej*cph]);
+              let fo = stateToKepler("Earth", sa.p, fv, hitTs);
+              if (fo.e >= 0.96 || periapsis(fo) < 6490) {
+                fv = vAdd(sa.v, [ej*0.25*sph*Math.cos(th), ej*0.25*sph*Math.sin(th), ej*0.25*cph]);
+                fo = stateToKepler("Earth", sa.p, fv, hitTs);
+              }
+              const fid = st.nextId++;
+              st.objects.push({
+                id:fid, designation:`DEB-K${colId}-${String(f+1).padStart(3,"0")}`, unid:`UNID-${String(fid).padStart(4,"0")}`,
+                kind:"DEB", trueKind:"DEB", orbit:fo, mass:rngRange(rng,1,32), radiusM:0.4,
+                spectral:"A-Type (Al-Ti Spacecraft Alloy)", assay:{pt:0,fe:25,h2o:0,ree:4,salvage:22000},
+                health:5, owner:"", isRelay:false, relayDisc:0, relayRange:0, transponder:"", alive:true
+              });
+              st.knowledge[fid] = { level:3, sigma:2.8, obsCnt:1, cat:true, lastObs:hitTs };
+            }
+            st.fragments += 340;
+            pushEvent(st, hitTs, "COLLISION", oa.id,
+              `Collision overnight: ${oa.designation} & ${ob.designation} created 340 new debris fragments`,
+              `Impact relative speed ${relV.toFixed(2)} km/s around Earth. Radar network tracking 340 fragments.`);
+            break;
+          }
+        }
+        if (!oa.alive) break;
+      }
+    }
+
+    // 2. Planetary SOI Gravity Perturbations (Earth, Mars, Jupiter)
+    const stepG = Math.min(6*3600, Math.max(3600, Math.floor(span / 24)));
+    for (const o of st.objects) {
+      if (!o.alive || o.orbit.parent !== "Sun" || (o.kind !== "AST" && o.kind !== "COM")) continue;
+      if (st.perturbed[o.id] && Math.abs(targetS - st.perturbed[o.id]) < 30 * DAY_S) continue;
+      const rp = periapsis(o.orbit), ra = apoapsis(o.orbit);
+      for (const pl of ["Earth","Mars","Jupiter"]) {
+        const pb = BODIES[pl];
+        if (ra < periapsis(pb.orbit) - pb.soi || rp > apoapsis(pb.orbit) + pb.soi) continue;
+        for (let ts = startS + stepG; ts <= targetS; ts += stepG) {
+          const ps = bodyHelio(pl, ts), os = objHelio(o.orbit, ts);
+          const rRel = vSub(os.p, ps.p), dist = vLen(rRel);
+          if (dist < pb.soi && dist > 10) {
+            const vInf = vSub(os.v, ps.v), vMag = vLen(vInf);
+            if (vMag < 0.05) break;
+            const delta = clamp(2 * Math.atan(pb.mu / (Math.max(pb.r*2.5, dist) * vMag * vMag)), 0.03, 0.65);
+            const nHat = vNorm(vCross(rRel, vInf)), perp = vNorm(vCross(nHat, vInf));
+            const vOut = vAdd(vScale(vInf, Math.cos(delta)), vScale(perp, vMag * Math.sin(delta)));
+            const oldA = o.orbit.a / AU_KM, oldE = o.orbit.e;
+            o.orbit = stateToKepler("Sun", os.p, vAdd(ps.v, vOut), ts);
+            st.perturbed[o.id] = ts;
+            st.perturbations += 1;
+            pushEvent(st, ts, "GRAVITY", o.id,
+              `Gravitational encounter altered ${o.designation} trajectory near ${pb.name}`,
+              `Flyby at ${Math.round(dist).toLocaleString()} km deflected orbit: a ${oldA.toFixed(3)}->${(o.orbit.a/AU_KM).toFixed(3)} AU, e ${oldE.toFixed(3)}->${o.orbit.e.toFixed(3)} (turn ${(delta*RAD2DEG).toFixed(1)} deg).`);
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Complete overdue real-time transfers & run autonomous rules
+    for (const tr of st.transfers) {
+      if (tr.completed || targetS < tr.arriveS) continue;
+      tr.completed = true;
+      const prb = st.objects.find(o => o.id === tr.probeId && o.alive);
+      if (!prb) continue;
+      if (tr.autoCapture && prb.dv >= tr.dv2) prb.dv -= tr.dv2;
+      prb.orbit = { parent: tr.destBody, a: BODIES[tr.destBody].r * 3.4, e: 0.04, i: 8*DEG2RAD, lan: 0.2, argp: 0, m0: 0, epoch: tr.arriveS };
+      st.arrivals += 1;
+      const days = ((tr.arriveS - tr.departS) / DAY_S).toFixed(0);
+      pushEvent(st, tr.arriveS, "ARRIVAL", prb.id,
+        `${prb.designation} reached ${BODIES[tr.destBody].name} after ${days} days in transit`,
+        `Autonomous capture burn executed (remaining delta-v ${Math.round(prb.dv)} m/s).`);
+    }
+
+    st.nowS = targetS;
+    st.lastWallMs = Date.now();
+  }
+
+  function evalBlueprint(st, bp, targetBody) {
+    const buses = { MicroSat:[180,450000], Explorer:[620,1150000], DeepSpace:[1400,2400000], MiningRig:[2600,3600000], StationCore:[6500,5800000] };
+    const props = { Hydrazine:[230,45,180000], Biprop:[320,160,520000], HallIon:[2800,210,1100000], NTR:[850,780,2600000] };
+    const insts = { Optical:[65,220000], Radar:[110,340000], MassSpec:[55,280000], Drill:[420,650000], ServiceArm:[180,480000], SampleCap:[130,390000], RelayDish:[190,540000] };
+    const lnchs = { Small:[1200,1400000], Medium:[5500,3200000], Heavy:[18000,6800000] };
+    const b = buses[bp.bus], p = props[bp.prop], l = lnchs[bp.launcher];
+    let iMass = 0, iCost = 0;
+    for (const k of bp.instruments) { iMass += insts[k][0]; iCost += insts[k][1]; }
+    const dry = b[0] + p[1] + iMass;
+    const wet = dry + Math.max(0, bp.propKg);
+    const dv = tsiolkovsky(p[0], wet, dry);
+    const baseCost = b[1] + p[2] + iCost + l[1];
+    const rel = bestRelayDiscount(st, targetBody);
+    const finalCost = Math.round(baseCost * (1 - rel.pct / 100));
+    return { dry, wet, isp:p[0], dv, baseCost, relayPct:rel.pct, relayProv:rel.provider, finalCost, maxCap:l[0], fits: wet <= l[0] };
+  }
+
+  global.OrbitEngine = {
+    AU_KM, C_KM_S, DAY_S, DEG2RAD, RAD2DEG, BODIES, KINDS, KIND_NAMES,
+    vDist, vLen, keplerPeriod, keplerToState, stateToKepler, bodyHelio, objHelio,
+    hohmann, tsiolkovsky, seedState, advanceUniverse, pushEvent, visibleName,
+    bestRelayDiscount, refreshContracts, evalBlueprint,
+  };
+})(window);

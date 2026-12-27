@@ -275,20 +275,30 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
             if kepler_apoapsis_km(ob) < ra_min - 30.0 || kepler_periapsis_km(ob) > ra_max + 30.0 {
                 continue
             }
-            // Check crossing node times across one orbital period at 60 s steps
+            // Check crossing node times across one orbital period at 60 s steps, refining to 1 s on close pass
             hit := false
             for ts := start_s; ts <= collision_sample_end; ts += 60 {
                 pa, va := kepler_to_state(oa, ts)
                 pb, vb := kepler_to_state(ob, ts)
                 d := v3_dist(pa, pb)
+                hit_ts := ts
+                if d <= 450.0 && d > 8.0 {
+                    for tf := max(start_s, ts - 59); tf <= min(collision_sample_end, ts + 59); tf += 1 {
+                        pfa, vfa := kepler_to_state(oa, tf)
+                        pfb, vfb := kepler_to_state(ob, tf)
+                        df := v3_dist(pfa, pfb)
+                        if df < d { d = df; va = vfa; vb = vfb; hit_ts = tf }
+                        if d <= 8.0 { break }
+                    }
+                }
                 if d <= 8.0 {
-                    _ = spawn_collision_debris(u, es, ia, ib, ts, 340, agency_notify)
+                    _ = spawn_collision_debris(u, es, ia, ib, hit_ts, 340, agency_notify)
                     hit = true
                     break
                 } else if d <= 40.0 {
                     append(&es.warnings, Conjunction_Warning{
                         obj_a = u.objects[ia].id, obj_b = u.objects[ib].id,
-                        tca_s = ts, miss_km = d, rel_v_kms = v3_len(v3_sub(va, vb)),
+                        tca_s = hit_ts, miss_km = d, rel_v_kms = v3_len(v3_sub(va, vb)),
                     })
                 }
             }

@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>0RB1T // Global Orbital Tracking Network</title>
+  <meta name="description" content="0RB1T (0RB1T.DEV) — Persistent Solar System orbital simulator and restricted-access aerospace workstation. Thousands of simulated objects moving in real time.">
+  <style>
+    :root {
+      --bg: #080c11;
+      --panel: #0f151d;
+      --panel-alt: #141c26;
+      --border: #2a3c4f;
+      --border-hi: #5a82a6;
+      --text: #dce7f2;
+      --dim: #7f97ae;
+      --amber: #f4bc44;
+      --cyan: #5cd6e8;
+      --green: #66e294;
+      --red: #f06862;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
+      line-height: 1.55;
+      overflow-x: hidden;
+    }
+    body::after {
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      background: repeating-linear-gradient(0deg, rgba(255,255,255,0.014) 0px, rgba(255,255,255,0.014) 1px, transparent 1px, transparent 3px);
+      z-index: 99;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 24px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .topbar .brand { color: var(--amber); font-weight: 700; }
+    .topbar .meta { color: var(--dim); }
+    .topbar .live-pill {
+      color: var(--green);
+      border: 1px solid var(--green);
+      padding: 3px 10px;
+      font-size: 11px;
+      background: rgba(102, 226, 148, 0.08);
+    }
+    .hero {
+      position: relative;
+      min-height: 560px;
+      display: flex;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+      overflow: hidden;
+    }
+    #hero-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0.55;
+    }
+    .hero-inner {
+      position: relative;
+      z-index: 2;
+      max-width: 1160px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 72px 24px;
+    }
+    .clearance {
+      display: inline-block;
+      color: var(--cyan);
+      font-size: 12px;
+      letter-spacing: 0.14em;
+      border: 1px solid var(--border-hi);
+      background: rgba(15, 21, 29, 0.85);
+      padding: 4px 12px;
+      margin-bottom: 20px;
+    }
+    h1 {
+      font-size: clamp(54px, 9vw, 96px);
+      letter-spacing: 0.22em;
+      color: var(--text);
+      line-height: 1.02;
+      text-shadow: 0 0 28px rgba(92, 214, 232, 0.22);
+      margin-bottom: 14px;
+    }
+    h1 .zero { color: var(--amber); }
+    h1 .one { color: var(--cyan); }
+    .tagline {
+      max-width: 720px;
+      font-size: 17px;
+      color: var(--text);
+      margin-bottom: 14px;
+      background: rgba(8, 12, 17, 0.72);
+      padding: 10px 14px;
+      border-left: 3px solid var(--amber);
+    }
+    .subtag {
+      max-width: 680px;
+      font-size: 13px;
+      color: var(--dim);
+      margin-bottom: 30px;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 15px 30px;
+      background: var(--green);
+      color: #06100a;
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 15px;
+      letter-spacing: 0.12em;
+      border: 1px solid #b5f5cc;
+      box-shadow: 0 0 24px rgba(102, 226, 148, 0.28);
+      transition: transform 0.12s ease, background 0.12s ease;
+    }
+    .btn-primary:hover { background: #89f0ae; transform: translateY(-1px); }
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      padding: 15px 22px;
+      background: rgba(15, 21, 29, 0.9);
+      color: var(--cyan);
+      text-decoration: none;
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      border: 1px solid var(--border-hi);
+    }
+    .btn-secondary:hover { background: var(--panel-alt); color: var(--text); }
+    .route-note {
+      margin-top: 14px;
+      font-size: 11px;
+      color: var(--dim);
+    }
+    .route-note code { color: var(--amber); }
+
+    .container {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 52px 24px;
+    }
+    .sec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+      margin-bottom: 22px;
+    }
+    .sec-head h2 {
+      font-size: 15px;
+      letter-spacing: 0.14em;
+      color: var(--amber);
+      text-transform: uppercase;
+    }
+    .sec-head span { font-size: 12px; color: var(--dim); }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 14px;
+      margin-bottom: 48px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 16px 18px;
+    }
+    .card .k {
+      font-size: 12px;
+      letter-spacing: 0.1em;
+      color: var(--cyan);
+      margin-bottom: 6px;
+      font-weight: 700;
+    }
+    .card p { font-size: 13px; color: var(--text); }
+    .card .sub { font-size: 12px; color: var(--dim); margin-top: 6px; }
+
+    .apps-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-bottom: 48px;
+    }
+    .app-chip {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 12px 14px;
+      text-decoration: none;
+      color: var(--text);
+      display: block;
+    }
+    .app-chip:hover { border-color: var(--amber); background: var(--panel-alt); }
+    .app-chip .app-name { color: var(--amber); font-weight: 700; font-size: 13px; letter-spacing: 0.08em; }
+    .app-chip .app-desc { color: var(--dim); font-size: 12px; margin-top: 4px; }
+
+    .feed-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 20px;
+      margin-bottom: 48px;
+    }
+    .feed-item {
+      padding: 9px 0;
+      border-bottom: 1px dashed #213040;
+      font-size: 13px;
+    }
+    .feed-item:last-child { border-bottom: none; }
+    .tag { display: inline-block; width: 92px; font-weight: 700; font-size: 11px; }
+    .tag.red { color: var(--red); }
+    .tag.grn { color: var(--green); }
+    .tag.cyn { color: var(--cyan); }
+    .tag.amb { color: var(--amber); }
+
+    .manifesto {
+      border: 1px solid var(--border-hi);
+      background: linear-gradient(135deg, #0f1620, #0a1017);
+      padding: 28px;
+      text-align: center;
+      margin-bottom: 40px;
+    }
+    .manifesto p { font-size: 16px; color: var(--text); margin-bottom: 8px; }
+    .manifesto .accent { color: var(--amber); font-weight: 700; letter-spacing: 0.08em; }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 22px 24px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--dim);
+      background: var(--panel);
+    }
+    footer a { color: var(--cyan); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div><span class="brand">0RB1T.DEV</span> <span class="meta">// PRECISION ORBITAL SYSTEMS TRACKING NETWORK</span></div>
+    <div class="live-pill">SOLAR SYSTEM LIVE · 1,540+ TRACKED OBJECTS</div>
+  </header>
+
+  <section class="hero">
+    <canvas id="hero-canvas"></canvas>
+    <div class="hero-inner">
+      <div class="clearance">RESTRICTED-ACCESS AEROSPACE WORKSTATION // CLEARANCE: AGENCY-OPS</div>
+      <h1><span class="zero">0</span>RB<span class="one">1</span>T</h1>
+      <p class="tagline">
+        You've acquired access to the world's most comprehensive orbital tracking network.
+        Thousands of satellites, asteroids, comets, debris fields, derelicts, and unidentified tracks are physically simulated — whether anyone is watching or not.
+      </p>
+      <p class="subtag">
+        Design spacecraft. Run a space agency. Establish deep-space relays. Everything takes real time. Everything continues while you're offline.
+      </p>
+      <div class="cta-row">
+        <a class="btn-primary" href="./terminal/">PLAY NOW &nbsp;→</a>
+        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T" target="_blank" rel="noopener">NATIVE ODIN + SDL3 SOURCE (GITHUB)</a>
+      </div>
+      <div class="route-note">
+        Workstation terminal mounts at <code>0rb1t.dev/terminal</code> · Browser session persists locally across real time.
+      </div>
+    </div>
+  </section>
+
+  <main class="container">
+    <div class="sec-head">
+      <h2>01 // The 9-Application Workstation Suite</h2>
+      <span>CLICK ANY APP TO LAUNCH DIRECTLY INTO /terminal</span>
+    </div>
+    <div class="apps-grid">
+      <a class="app-chip" href="./terminal/#track"><div class="app-name">1 · TRACK</div><div class="app-desc">Live Solar System & planetary orbital radar across 1,540+ objects.</div></a>
+      <a class="app-chip" href="./terminal/#catlog"><div class="app-name">2 · CATLOG</div><div class="app-desc">Searchable database with UNID fog-of-knowledge & field dossiers.</div></a>
+      <a class="app-chip" href="./terminal/#flight"><div class="app-name">3 · FLIGHT</div><div class="app-desc">Fleet command, speed-of-light telemetry & autonomous flight rules.</div></a>
+      <a class="app-chip" href="./terminal/#traject"><div class="app-name">4 · TRAJECT</div><div class="app-desc">Hohmann & patched-conic maneuver and interplanetary transfer planner.</div></a>
+      <a class="app-chip" href="./terminal/#spectra"><div class="app-name">5 · SPECTRA</div><div class="app-desc">Optical reflectance, RF transponder decoding & platinum/ice assays.</div></a>
+      <a class="app-chip" href="./terminal/#launch"><div class="app-name">6 · LAUNCH</div><div class="app-desc">Modular vehicle assembly, Tsiolkovsky delta-v budgets & deployment.</div></a>
+      <a class="app-chip" href="./terminal/#network"><div class="app-name">7 · NETWORK</div><div class="app-desc">Ground stations, light-time latency & cost-cutting player relays.</div></a>
+      <a class="app-chip" href="./terminal/#agency"><div class="app-name">8 · AGENCY</div><div class="app-desc">Budgets, government & commercial contracts, staff & orbital stations.</div></a>
+      <a class="app-chip" href="./terminal/#archive"><div class="app-name">9 · ARCHIVE</div><div class="app-desc">Historical observations, discovery credits & overnight event logs.</div></a>
+    </div>
+
+    <div class="sec-head">
+      <h2>02 // The Universe Never Stops</h2>
+      <span>ALL 9 PHYSICALLY SIMULATED OBJECT CLASSES</span>
+    </div>
+    <div class="grid-3">
+      <div class="card"><div class="k">ARTIFICIAL SATELLITES</div><p>Track, identify, intercept, and service degraded spacecraft across LEO, MEO, GEO, Luna, and Mars.</p></div>
+      <div class="card"><div class="k">ASTEROIDS</div><p>Discover NEAs, Main Belt bodies, and Trojans. Survey spectra, mine platinum-rich ore, or redirect orbits.</p></div>
+      <div class="card"><div class="k">COMETS</div><p>Predict high-eccentricity perihelion encounters and collect volatile coma samples.</p></div>
+      <div class="card"><div class="k">SPACE DEBRIS</div><p>Catalogue tracked shards, salvage alloy hazards, and execute conjunction avoidance burns.</p></div>
+      <div class="card"><div class="k">DERELICT SPACECRAFT</div><p>Investigate silent graveyard hulls, decode transponders, recover hardware, or repurpose into relays.</p></div>
+      <div class="card"><div class="k">SPACE STATIONS</div><p>Construct orbital hubs, supply consumables, and expand refineries, shipyards, and fuel depots.</p></div>
+      <div class="card"><div class="k">UNIDENTIFIED OBJECTS</div><p>Observe anomalous UNID tracks across multiple epochs, fit trajectories, and classify what's out there.</p></div>
+      <div class="card"><div class="k">OTHER PLAYERS' PROBES</div><p>Track active agency vehicles, link across light-time, share relays, and cooperate in deep space.</p></div>
+      <div class="card"><div class="k">NATURAL MOONS</div><p>Map Luna, Phobos, Europa, Titan, and Enceladus, explore ice shelves, and establish infrastructure.</p></div>
+    </div>
+
+    <div class="sec-head">
+      <h2>03 // Stories Emerge Naturally</h2>
+      <span>UNSCRIPTED OVERNIGHT EVENTS PRODUCED BY PHYSICS</span>
+    </div>
+    <div class="feed-box">
+      <div class="feed-item"><span class="tag red">[COLLISION]</span> Two LEO satellites collided overnight, creating 340 newly tracked debris fragments with live ejecta orbits.</div>
+      <div class="feed-item"><span class="tag grn">[PLATINUM]</span> Your autonomous mining probe surveyed an unusually platinum-rich M-type asteroid (185 ppm Pt).</div>
+      <div class="feed-item"><span class="tag cyn">[RELAY]</span> Another agency established a deep-space relay, cutting your next interplanetary mission cost substantially.</div>
+      <div class="feed-item"><span class="tag amb">[GRAVITY]</span> A previously harmless asteroid passed through a planetary sphere of influence and swung onto a new trajectory.</div>
+      <div class="feed-item"><span class="tag grn">[ARRIVAL]</span> A spacecraft you launched three months ago has finally reached Jupiter and executed its capture burn.</div>
+    </div>
+
+    <div class="manifesto">
+      <p>Zero mandatory storyline. Zero main character. No predetermined ending.</p>
+      <p class="accent">THE UNIVERSE IS THE PROTAGONIST.</p>
+    </div>
+  </main>
+
+  <footer>
+    <strong>0RB1T</strong> · <a href="./terminal/">Open Workstation (/terminal)</a> · <a href="https://github.com/Its-Mr-Y/0RB1T">GitHub (Its-Mr-Y/0RB1T)</a> · Hardware by Precision Orbital Systems. No user-serviceable parts in orbit.
+  </footer>
+
+  <script>
+    // Live decorative Keplerian background radar on hero canvas
+    (function () {
+      const c = document.getElementById("hero-canvas");
+      const ctx = c.getContext("2d");
+      let w = 0, h = 0;
+      const dots = [];
+      for (let i = 0; i < 240; i++) {
+        dots.push({
+          r: 45 + Math.pow(Math.random(), 1.2) * 380,
+          a: Math.random() * Math.PI * 2,
+          spd: (0.04 + Math.random() * 0.25) * (Math.random() < 0.08 ? -1 : 1),
+          e: Math.random() * 0.14,
+          col: i % 19 === 0 ? "#f06862" : (i % 7 === 0 ? "#66e294" : (i % 3 === 0 ? "#5cd6e8" : "#f4bc44")),
+          sz: i % 15 === 0 ? 2.6 : 1.5
+        });
+      }
+      function resize() {
+        w = c.width = c.clientWidth;
+        h = c.height = c.clientHeight;
+      }
+      window.addEventListener("resize", resize);
+      resize();
+      let t = 0;
+      function frame() {
+        t += 0.016;
+        ctx.fillStyle = "#080c11";
+        ctx.fillRect(0, 0, w, h);
+        const cx = w * 0.72, cy = h * 0.52;
+        ctx.strokeStyle = "rgba(52, 74, 96, 0.35)";
+        ctx.lineWidth = 1;
+        for (let rr = 60; rr <= 420; rr += 72) {
+          ctx.beginPath();
+          ctx.arc(cx, cy, rr, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#f4bc44";
+        ctx.beginPath();
+        ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+        ctx.fill();
+        for (const d of dots) {
+          const ang = d.a + t * d.spd * (90 / Math.max(50, d.r));
+          const x = cx + d.r * Math.cos(ang);
+          const y = cy + d.r * (1 - d.e) * Math.sin(ang);
+          ctx.fillStyle = d.col;
+          ctx.fillRect(x - d.sz * 0.5, y - d.sz * 0.5, d.sz, d.sz);
+        }
+        requestAnimationFrame(frame);
+      }
+      frame();
+    })();
+  </script>
+</body>
+</html>
