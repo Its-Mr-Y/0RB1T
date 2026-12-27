@@ -59,45 +59,134 @@
   function periapsis(el) { return el.e < 1 ? el.a * (1 - el.e) : Math.abs(el.a) * (el.e - 1); }
   function apoapsis(el) { return el.e >= 1 ? Infinity : el.a * (1 + el.e); }
 
-  function keplerToState(el, nowS) {
+  // WeakMap ephemeris cache: caches per-orbit trig matrix (P, Q) and mean motion n
+  // without polluting JSON serialization or causing memory leaks.
+  const ORBIT_CACHE = new WeakMap();
+
+  function getOrbitCache(el) {
+    let c = ORBIT_CACHE.get(el);
+    if (c && c.a === el.a && c.e === el.e && c.i === el.i && c.lan === el.lan && c.argp === el.argp && c.parent === el.parent) {
+      return c;
+    }
     const mu = BODIES[el.parent].mu;
     const absA = Math.abs(el.a);
-    if (absA < 1e-6 || mu <= 0) return { p:[0,0,0], v:[0,0,0] };
-    const n = Math.sqrt(mu / (absA * absA * absA));
-    const M = el.m0 + n * (nowS - el.epoch);
+    const n = absA > 1e-6 && mu > 0 ? Math.sqrt(mu / (absA * absA * absA)) : 0;
+    const sq = el.e < 1 ? Math.sqrt(Math.max(0, 1 - el.e * el.e)) : Math.sqrt(Math.max(1e-9, el.e * el.e - 1));
+    const cO = Math.cos(el.lan), sO = Math.sin(el.lan);
+    const cw = Math.cos(el.argp), sw = Math.sin(el.argp);
+    const ci = Math.cos(el.i), si = Math.sin(el.i);
+    c = {
+      a: el.a, e: el.e, i: el.i, lan: el.lan, argp: el.argp, parent: el.parent,
+      mu, absA, n, sq,
+      px: cO * cw - sO * sw * ci,
+      py: sO * cw + cO * sw * ci,
+      pz: sw * si,
+      qx: -cO * sw - sO * cw * ci,
+      qy: -sO * sw + cO * cw * ci,
+      qz: cw * si,
+    };
+    ORBIT_CACHE.set(el, c);
+    return c;
+  }
+
+  // Zero-allocation fast 3D Kepler position writer (hot path for 60 FPS rendering of 1,880+ objects!)
+  function keplerPosInto(el, nowS, out) {
+    const c = getOrbitCache(el);
+    if (c.n === 0) { out[0] = 0; out[1] = 0; out[2] = 0; return out; }
+    const M = el.m0 + c.n * (nowS - el.epoch);
+    let xpf, ypf;
+    const e = el.e;
+    if (e < 1) {
+      const twoPi = 6.283185307179586;
+      let mw = M % twoPi;
+      if (mw < 0) mw += twoPi;
+      let E = e < 0.8 ? mw + e * Math.sin(mw) : Math.PI;
+      for (let k = 0; k < 8; k++) {
+        const sE = Math.sin(E), cE = Math.cos(E);
+        const dE = (E - e * sE - mw) / (1 - e * cE);
+        E -= dE;
+        if (dE > -1e-8 && dE < 1e-8) break;
+      }
+      xpf = c.absA * (Math.cos(E) - e);
+      ypf = c.absA * c.sq * Math.sin(E);
+    } else {
+      let H = Math.asinh(M / Math.max(e, 1.0001));
+      for (let k = 0; k < 12; k++) {
+        const dH = (e * Math.sinh(H) - H - M) / (e * Math.cosh(H) - 1);
+        H -= dH;
+        if (dH > -1e-8 && dH < 1e-8) break;
+      }
+      xpf = c.absA * (e - Math.cosh(H));
+      ypf = c.absA * c.sq * Math.sinh(H);
+    }
+    out[0] = c.px * xpf + c.qx * ypf;
+    out[1] = c.py * xpf + c.qy * ypf;
+    out[2] = c.pz * xpf + c.qz * ypf;
+    return out;
+  }
+
+  // Compute all 19 Solar System body heliocentric positions ONCE per frame into a reusable map!
+  function computeAllBodyHelio(nowS, cache) {
+    if (!cache) cache = {};
+    if (!cache.Sun) cache.Sun = [0, 0, 0];
+    else { cache.Sun[0] = 0; cache.Sun[1] = 0; cache.Sun[2] = 0; }
+    // First pass: heliocentric planets & Ceres
+    for (const id in BODIES) {
+      const b = BODIES[id];
+      if (id === "Sun" || b.parent !== "Sun") continue;
+      if (!cache[id]) cache[id] = [0, 0, 0];
+      keplerPosInto(b.orbit, nowS, cache[id]);
+    }
+    // Second pass: natural moons relative to their parent planet
+    const tmp = [0, 0, 0];
+    for (const id in BODIES) {
+      const b = BODIES[id];
+      if (id === "Sun" || b.parent === "Sun") continue;
+      if (!cache[id]) cache[id] = [0, 0, 0];
+      keplerPosInto(b.orbit, nowS, tmp);
+      const par = cache[b.parent];
+      cache[id][0] = par[0] + tmp[0];
+      cache[id][1] = par[1] + tmp[1];
+      cache[id][2] = par[2] + tmp[2];
+    }
+    return cache;
+  }
+
+  function keplerToState(el, nowS) {
+    const c = getOrbitCache(el);
+    if (c.n === 0) return { p:[0,0,0], v:[0,0,0] };
+    const M = el.m0 + c.n * (nowS - el.epoch);
+    const e = el.e;
     let xpf, ypf, vxpf, vypf;
-    if (el.e < 1) {
+    if (e < 1) {
       const mw = wrap2Pi(M);
-      let E = el.e < 0.8 ? mw : Math.PI;
+      let E = e < 0.8 ? mw : Math.PI;
       for (let k = 0; k < 18; k++) {
-        const dE = (E - el.e * Math.sin(E) - mw) / (1 - el.e * Math.cos(E));
+        const dE = (E - e * Math.sin(E) - mw) / (1 - e * Math.cos(E));
         E -= dE;
         if (Math.abs(dE) < 1e-10) break;
       }
-      const cE = Math.cos(E), sE = Math.sin(E), sq = Math.sqrt(Math.max(0, 1 - el.e*el.e));
-      const r = absA * (1 - el.e * cE);
-      const vf = Math.sqrt(mu * absA) / Math.max(r, 1e-6);
-      xpf = absA * (cE - el.e); ypf = absA * sq * sE;
-      vxpf = -vf * sE; vypf = vf * sq * cE;
+      const cE = Math.cos(E), sE = Math.sin(E);
+      const r = c.absA * (1 - e * cE);
+      const vf = Math.sqrt(c.mu * c.absA) / Math.max(r, 1e-6);
+      xpf = c.absA * (cE - e); ypf = c.absA * c.sq * sE;
+      vxpf = -vf * sE; vypf = vf * c.sq * cE;
     } else {
-      let H = Math.asinh(M / Math.max(el.e, 1.0001));
+      let H = Math.asinh(M / Math.max(e, 1.0001));
       for (let k = 0; k < 24; k++) {
-        const dH = (el.e * Math.sinh(H) - H - M) / (el.e * Math.cosh(H) - 1);
+        const dH = (e * Math.sinh(H) - H - M) / (e * Math.cosh(H) - 1);
         H -= dH;
         if (Math.abs(dH) < 1e-10) break;
       }
-      const cH = Math.cosh(H), sH = Math.sinh(H), sq = Math.sqrt(Math.max(1e-9, el.e*el.e - 1));
-      const r = absA * (el.e * cH - 1);
-      const vf = Math.sqrt(mu * absA) / Math.max(r, 1e-6);
-      xpf = absA * (el.e - cH); ypf = absA * sq * sH;
-      vxpf = -vf * sH; vypf = vf * sq * cH;
+      const cH = Math.cosh(H), sH = Math.sinh(H);
+      const r = c.absA * (e * cH - 1);
+      const vf = Math.sqrt(c.mu * c.absA) / Math.max(r, 1e-6);
+      xpf = c.absA * (e - cH); ypf = c.absA * c.sq * sH;
+      vxpf = -vf * sH; vypf = vf * c.sq * cH;
     }
-    const cO = Math.cos(el.lan), sO = Math.sin(el.lan), cw = Math.cos(el.argp), sw = Math.sin(el.argp), ci = Math.cos(el.i), si = Math.sin(el.i);
-    const P = [cO*cw - sO*sw*ci, sO*cw + cO*sw*ci, sw*si];
-    const Q = [-cO*sw - sO*cw*ci, -sO*sw + cO*cw*ci, cw*si];
     return {
-      p: vAdd(vScale(P, xpf), vScale(Q, ypf)),
-      v: vAdd(vScale(P, vxpf), vScale(Q, vypf)),
+      p: [c.px * xpf + c.qx * ypf, c.py * xpf + c.qy * ypf, c.pz * xpf + c.qz * ypf],
+      v: [c.px * vxpf + c.qx * vypf, c.py * vxpf + c.qy * vypf, c.pz * vxpf + c.qz * vypf],
     };
   }
 
@@ -575,8 +664,8 @@
 
   global.OrbitEngine = {
     AU_KM, C_KM_S, DAY_S, DEG2RAD, RAD2DEG, BODIES, KINDS, KIND_NAMES,
-    vDist, vLen, keplerPeriod, keplerToState, stateToKepler, bodyHelio, objHelio,
-    hohmann, tsiolkovsky, seedState, advanceUniverse, pushEvent, visibleName,
-    bestRelayDiscount, refreshContracts, evalBlueprint,
+    vDist, vLen, keplerPeriod, keplerPosInto, computeAllBodyHelio, keplerToState,
+    stateToKepler, bodyHelio, objHelio, hohmann, tsiolkovsky, seedState,
+    advanceUniverse, pushEvent, visibleName, bestRelayDiscount, refreshContracts, evalBlueprint,
   };
 })(window);

@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101214">
   <title>0RB1T // Deep Space Orbital Tracking Network</title>
   <meta name="description" content="0RB1T (0RB1T.DEV) — Persistent Solar System orbital simulator and restricted-access aerospace workstation. Thousands of simulated objects moving in real time.">
   <style>
@@ -250,6 +251,19 @@
     }
     footer a { color: var(--ink); text-decoration: none; }
     footer a:hover { color: var(--ivory); text-decoration: underline; }
+    @media (max-width: 700px) {
+      .meta-strip { padding: 5px 12px; font-size: 9px; letter-spacing: 0.08em; }
+      .meta-strip span:last-child { display: none; }
+      .topbar { padding: 10px 12px; }
+      .topbar .ctx { display: none; }
+      .hero { min-height: 440px; }
+      .hero-inner { padding: 40px 16px; }
+      .cta-row { flex-direction: column; align-items: stretch; }
+      .btn-primary, .btn-secondary { justify-content: center; }
+      .container { padding: 32px 14px; }
+      .sec-head { flex-direction: column; gap: 4px; }
+      .grid-3, .apps-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -345,13 +359,14 @@
   </footer>
 
   <script>
-    // Archival monochrome 3D tilted orbital backdrop with surgical signal-orange predicted trajectory
+    // Archival monochrome 3D tilted orbital backdrop (DPR-capped, pauses offscreen/hidden/reduced-motion)
     (function () {
       const c = document.getElementById("hero-canvas");
-      const ctx = c.getContext("2d");
-      let w = 0, h = 0;
+      const ctx = c.getContext("2d", { alpha: false });
+      const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      let w = 0, h = 0, visible = true;
       const dots = [];
-      for (let i = 0; i < 180; i++) {
+      for (let i = 0; i < 150; i++) {
         dots.push({
           r: 55 + Math.pow(Math.random(), 1.25) * 380,
           a: Math.random() * Math.PI * 2,
@@ -361,36 +376,41 @@
           sz: i % 14 === 0 ? 2.5 : 1.5
         });
       }
-      function resize() { w = c.width = c.clientWidth; h = c.height = c.clientHeight; }
+      function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth < 640 ? 1.5 : 2);
+        w = c.clientWidth || 800; h = c.clientHeight || 520;
+        c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
       window.addEventListener("resize", resize);
+      if ("IntersectionObserver" in window) {
+        new IntersectionObserver(es => { visible = es[0].isIntersecting; }).observe(c);
+      }
       resize();
       let t = 0;
-      function frame() {
-        t += 0.014;
+      function drawOnce() {
         ctx.fillStyle = "#0a0c0d";
         ctx.fillRect(0, 0, w, h);
 
-        // Reference-style `+` crosshair grid
         ctx.strokeStyle = "rgba(130,138,144,0.16)";
         ctx.lineWidth = 1;
+        ctx.beginPath();
         for (let gx = 28; gx < w; gx += 52) {
           for (let gy = 28; gy < h; gy += 52) {
-            ctx.beginPath();
             ctx.moveTo(gx - 3, gy); ctx.lineTo(gx + 3, gy);
             ctx.moveTo(gx, gy - 3); ctx.lineTo(gx, gy + 3);
-            ctx.stroke();
           }
         }
+        ctx.stroke();
 
-        const cx = w * 0.74, cy = h * 0.54;
-        // 3D inclined concentric rings
+        const cx = w < 640 ? w * 0.62 : w * 0.74, cy = h * 0.54;
         ctx.strokeStyle = "rgba(150,156,160,0.22)";
         for (let rr = 65; rr <= 390; rr += 65) {
           ctx.beginPath();
           ctx.ellipse(cx, cy, rr, rr * 0.42, -0.18, 0, Math.PI * 2);
           ctx.stroke();
         }
-        // Highlighted solid white -> dashed signal-orange pass curve
+
         ctx.strokeStyle = "rgba(232,230,224,0.85)";
         ctx.lineWidth = 1.4;
         ctx.beginPath();
@@ -405,7 +425,6 @@
         ctx.stroke();
         ctx.restore();
 
-        // Central shaded monochrome body
         const grad = ctx.createRadialGradient(cx - 10, cy - 10, 3, cx, cy, 34);
         grad.addColorStop(0, "#e8e6e0");
         grad.addColorStop(0.65, "#6b7074");
@@ -413,19 +432,25 @@
         ctx.fillStyle = grad;
         ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.fill();
 
-        for (const d of dots) {
+        for (let i = 0; i < dots.length; i++) {
+          const d = dots[i];
           const ang = d.a + t * d.spd * (85 / Math.max(55, d.r));
-          const x3 = d.r * Math.cos(ang);
-          const y3 = d.r * Math.sin(ang);
-          const z3 = y3 * Math.sin(d.inc);
+          const x3 = d.r * Math.cos(ang), y3 = d.r * Math.sin(ang), z3 = y3 * Math.sin(d.inc);
           const sx = cx + x3 * Math.cos(-0.18) - y3 * 0.42 * Math.sin(-0.18);
           const sy = cy + x3 * Math.sin(-0.18) + y3 * 0.42 * Math.cos(-0.18) - z3 * 0.5;
           ctx.fillStyle = d.sig ? "#e27d4c" : "rgba(229,227,221,0.72)";
           ctx.fillRect(sx - d.sz * 0.5, sy - d.sz * 0.5, d.sz, d.sz);
         }
-        requestAnimationFrame(frame);
       }
-      frame();
+      function frame() {
+        if (!document.hidden && visible) {
+          t += 0.014;
+          drawOnce();
+        }
+        if (!reduceMotion) requestAnimationFrame(frame);
+      }
+      drawOnce();
+      if (!reduceMotion) requestAnimationFrame(frame);
     })();
   </script>
 </body>

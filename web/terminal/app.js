@@ -54,11 +54,17 @@
     return E.seedState(2026);
   }
 
-  function saveState() {
+  let saveTimer = null;
+  function saveStateNow() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     try {
       ui.st.lastWallMs = Date.now();
       localStorage.setItem(SAVE_KEY, JSON.stringify(ui.st));
     } catch (_) {}
+  }
+  function saveState() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveStateNow, 350);
   }
 
   const stInit = loadOrSeed();
@@ -94,34 +100,49 @@
     if (el) el.textContent = m;
   }
 
-  function updateChrome() {
-    const alive = ui.st.objects.filter(o => o.alive).length;
-    const meta = document.getElementById("meta-stats");
-    if (meta) {
-      meta.textContent = `${alive.toLocaleString()} TRACKS · FUNDS ${fmtMoney(ui.st.agency.funds)} · ALERTS ${ui.st.events.length}`;
-    }
-    const ctxEl = document.getElementById("station-ctx");
-    if (ctxEl) {
-      const focusObj = ui.cam.focusObjId != null ? findObj(ui.cam.focusObjId) : null;
-      const modeTxt = focusObj
-        ? `FOLLOW ${E.visibleName(ui.st, focusObj)}`
-        : (V3.PRESETS[ui.cam.preset]?.label || "SOLAR NETWORK");
-      ctxEl.innerHTML = `${modeTxt} <span class="slash">/</span> STN 01 <span class="slash">/</span> SHIFT B`;
-    }
-    const tt = document.getElementById("tape-time");
-    if (tt) tt.textContent = fmtClock(ui.st.nowS - ui.st.epoch);
+  const domCache = { meta: "", ctx: "", time: "", ph: "", rate: -1 };
 
-    // Update orbital pass tape playhead position cleanly across current 6-hour tape cycle
+  function updateChrome(force) {
+    const alive = ui.st.objects.filter(o => o.alive).length;
+    const metaTxt = `${alive.toLocaleString()} TRACKS · FUNDS ${fmtMoney(ui.st.agency.funds)} · ALERTS ${ui.st.events.length}`;
+    if (force || metaTxt !== domCache.meta) {
+      domCache.meta = metaTxt;
+      const meta = document.getElementById("meta-stats");
+      if (meta) meta.textContent = metaTxt;
+    }
+
+    const focusObj = ui.cam.focusObjId != null ? findObj(ui.cam.focusObjId) : null;
+    const modeTxt = focusObj
+      ? `FOLLOW ${E.visibleName(ui.st, focusObj)}`
+      : (V3.PRESETS[ui.cam.preset]?.label || "SOLAR NETWORK");
+    if (force || modeTxt !== domCache.ctx) {
+      domCache.ctx = modeTxt;
+      const ctxEl = document.getElementById("station-ctx");
+      if (ctxEl) ctxEl.innerHTML = `${modeTxt} <span class="slash">/</span> STN 01 <span class="slash">/</span> SHIFT B`;
+    }
+
+    const timeTxt = fmtClock(ui.st.nowS - ui.st.epoch);
+    if (force || timeTxt !== domCache.time) {
+      domCache.time = timeTxt;
+      const tt = document.getElementById("tape-time");
+      if (tt) tt.textContent = timeTxt;
+    }
+
     const cycleS = 6 * 3600;
     const phase = (((ui.st.nowS - ui.st.epoch) % cycleS) + cycleS) % cycleS;
-    const pct = (phase / cycleS) * 100;
-    const ph = document.getElementById("timeline-playhead");
-    if (ph) ph.style.left = `${pct.toFixed(2)}%`;
+    const phStr = `${((phase / cycleS) * 100).toFixed(1)}%`;
+    if (force || phStr !== domCache.ph) {
+      domCache.ph = phStr;
+      const ph = document.getElementById("timeline-playhead");
+      if (ph) ph.style.left = phStr;
+    }
 
-    // Sync speed buttons
-    for (const [id, rate] of [["spd-0", 0], ["spd-1", 1], ["spd-60", 60], ["spd-1k", 1000], ["spd-10k", 10000]]) {
-      const b = document.getElementById(id);
-      if (b) b.classList.toggle("on", ui.timeRate === rate);
+    if (force || ui.timeRate !== domCache.rate) {
+      domCache.rate = ui.timeRate;
+      for (const [id, rate] of [["spd-0", 0], ["spd-1", 1], ["spd-60", 60], ["spd-1k", 1000], ["spd-10k", 10000]]) {
+        const b = document.getElementById(id);
+        if (b) b.classList.toggle("on", ui.timeRate === rate);
+      }
     }
   }
 
@@ -255,7 +276,7 @@
     V3.focusObject(ui.cam, ui.st, obj);
     // Automatically step playback to 10x/60x if paused so user immediately sees it moving through space
     if (ui.timeRate === 0) ui.timeRate = 1;
-    setMsg(`Camera locked to ${E.visibleName(ui.st, obj)} in 3D space. Drag to orbit around craft · Scroll to zoom · ESC to release.`);
+    setMsg(`3D lock: ${E.visibleName(ui.st, obj)} · Drag to orbit · Pinch/scroll zoom · ESC release.`);
     if (ui.app !== "track") {
       ui.app = "track";
       location.hash = "track";
@@ -283,11 +304,15 @@
           </div>
           <div class="vp-views" id="tv-bar"></div>
           <canvas class="space-canvas" id="track-canvas"></canvas>
+          <div class="vp-zoom-pad">
+            <button class="btn" id="btn-zoom-in" title="Zoom in">+</button>
+            <button class="btn" id="btn-zoom-out" title="Zoom out">−</button>
+          </div>
         </div>
         <div class="vp-legend">
           <span class="leg-fix">□ LAST FIX</span>
           <span class="leg-pred">- - PREDICTED</span>
-          <span id="vp-scale-note">DRAG 3D · SCROLL ZOOM · DBL-CLICK DOT TO FOLLOW</span>
+          <span id="vp-scale-note">DRAG 3D · PINCH/SCROLL ZOOM · DBL-TAP DOT TO FOLLOW</span>
         </div>
       </section>
       <aside class="pane">
@@ -322,8 +347,10 @@
       V3.exitFocus(ui.cam);
       setMsg("Released target camera lock.");
       renderTrack(ws);
-      updateChrome();
+      updateChrome(true);
     };
+    document.getElementById("btn-zoom-in").onclick = () => V3.zoomByFactor(ui.cam, 0.68);
+    document.getElementById("btn-zoom-out").onclick = () => V3.zoomByFactor(ui.cam, 1.46);
 
     const canvas = document.getElementById("track-canvas");
     V3.bindViewportControls(canvas, ui.cam, {
@@ -473,7 +500,7 @@
         <div class="pane-head"><span class="title">CATLOG // OBJECT DATABASE</span><span class="meta">${matched.length} TRACKS · PAGE ${ui.catPage + 1}/${maxP + 1}</span></div>
         <div class="pane-body" style="display:flex;flex-direction:column;">
           <div class="toolbar" id="cat-bar"></div>
-          <div style="flex:1;overflow-y:auto;">
+          <div class="table-scroll">
             <table class="tbl">
               <thead><tr><th>ID</th><th>DESIGNATION</th><th>CLS</th><th>PARENT</th><th>SEMI-MAJ (km)</th><th>ECC</th><th>LVL</th><th>HLTH</th></tr></thead>
               <tbody id="cat-rows"></tbody>
@@ -890,10 +917,10 @@
       </section>
       <aside class="pane">
         <div class="pane-head"><span class="title">RELAY DIRECTORY</span><span class="meta">${relays.length} ONLINE</span></div>
-        <div class="pane-body">
+        <div class="pane-body"><div class="table-scroll">
           <table class="tbl"><thead><tr><th>RELAY</th><th>OWNER</th><th>ZONE</th><th>SAVINGS</th></tr></thead>
           <tbody>${relays.slice(0, 32).map(r => `<tr><td>${r.designation}</td><td class="dim">${r.owner}</td><td>${E.BODIES[r.orbit.parent].name}</td><td class="ok">${r.relayDisc}%</td></tr>`).join("")}</tbody></table>
-        </div>
+        </div></div>
       </aside>`;
     document.getElementById("net-deploy").onclick = () => {
       const id = ui.st.nextId++;
@@ -1099,25 +1126,50 @@
   });
   window.addEventListener("resize", () => { if (ui.app === "traject" || ui.app === "spectra") renderAll(); });
 
-  // Smooth 60 FPS continuous 3D animation & real-time orbital propagation loop!
+  // Battery-friendly visibility handling: pause GPU when backgrounded, real-time catch-up on resume!
+  let hiddenAtMs = 0;
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      hiddenAtMs = Date.now();
+      saveStateNow();
+    } else if (hiddenAtMs > 0) {
+      const awayS = Math.floor((Date.now() - hiddenAtMs) / 1000);
+      hiddenAtMs = 0;
+      if (awayS > 5 && ui.timeRate > 0) {
+        E.advanceUniverse(ui.st, ui.st.nowS + Math.min(awayS, 90 * E.DAY_S));
+        updateChrome(true);
+        if (ui.app === "track") updateTrackInspector();
+      }
+      lastMs = performance.now();
+    }
+  });
+  window.addEventListener("pagehide", saveStateNow);
+
+  // Smooth 60 FPS continuous 3D animation with throttled diff-guarded DOM updates!
   let lastMs = performance.now();
+  let lastChromeTick = 0;
   let lastInspTick = 0;
   function animFrame(nowMs) {
-    const dt = Math.min(0.1, (nowMs - lastMs) / 1000);
+    requestAnimationFrame(animFrame);
+    if (document.hidden) return;
+    const dt = Math.min(0.1, Math.max(0, (nowMs - lastMs) / 1000));
     lastMs = nowMs;
 
     if (ui.timeRate > 0) {
       ui.st.nowS += dt * ui.timeRate;
     }
-    V3.stepCamera(ui.cam, dt);
-    updateChrome();
+
+    if (nowMs - lastChromeTick >= 160) {
+      lastChromeTick = nowMs;
+      updateChrome(false);
+    }
 
     if (ui.app === "track") {
+      V3.stepCamera(ui.cam, dt);
       const c = document.getElementById("track-canvas");
       if (c) V3.renderViewport3D(c, ui.st, ui.cam, ui.selectedObjId);
       if (nowMs - lastInspTick > 450) {
         lastInspTick = nowMs;
-        // Live-update numeric telemetry in inspector without recreating DOM/breaking clicks
         const obj = findObj(ui.selectedObjId);
         if (obj) {
           const kv = document.querySelectorAll("#track-inspector .kv-row .v");
@@ -1135,7 +1187,6 @@
         }
       }
     }
-    requestAnimationFrame(animFrame);
   }
 
   renderAll();

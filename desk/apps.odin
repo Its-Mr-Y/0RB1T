@@ -202,6 +202,12 @@ render_track :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button)
         }
     }
 
+    // Precompute all 19 Solar System body positions ONCE per frame (avoids 1,540+ redundant Kepler solves!)
+    body_pos: [sim.Body_ID]sim.Vec3
+    for b_id in sim.Body_ID {
+        body_pos[b_id], _ = sim.body_heliocentric_state(b_id, ws.u.now_s)
+    }
+
     // 3D Camera Basis
     center_body, _, local_only := track_preset_defaults(ws.track_view)
     pivot_helio: sim.Vec3
@@ -213,8 +219,8 @@ render_track :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button)
     if has_focus {
         center_body = focus_obj.orbit.parent
         local_only = center_body != .Sun
-        pivot_helio, _ = sim.kepler_heliocentric_state(focus_obj.orbit, ws.u.now_s)
         focus_rel_p, focus_rel_v = sim.kepler_to_state(focus_obj.orbit, ws.u.now_s)
+        pivot_helio = sim.v3_add(body_pos[center_body], focus_rel_p)
         if focus_obj.orbit.parent != .Sun && focus_obj.kind != .Natural_Moon {
             uz = v3_norm_l(focus_rel_p)
             v_tan := sim.v3_sub(focus_rel_v, sim.v3_scale(uz, v3_dot_l(focus_rel_v, uz)))
@@ -222,7 +228,7 @@ render_track :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button)
             uy = v3_cross_l(uz, ux)
         }
     } else {
-        pivot_helio, _ = sim.body_heliocentric_state(center_body, ws.u.now_s)
+        pivot_helio = body_pos[center_body]
     }
 
     cp := math.cos(ws.cam_pitch)
@@ -258,12 +264,12 @@ render_track :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button)
     for b_id in sim.Body_ID {
         b := sim.SOLAR_BODIES[b_id]
         if local_only && b_id != center_body && b.parent != center_body { continue }
-        bp, _ := sim.body_heliocentric_state(b_id, ws.u.now_s)
+        bp := body_pos[b_id]
         rel := sim.v3_sub(bp, pivot_helio)
         // Draw 3D orbital ellipse around center_body
         if ws.orbits_on && b_id != center_body && b.parent == center_body && (!has_focus || ws.cam_dist_km > 80.0) {
             per := sim.kepler_period_s(b.orbit)
-            par_p, _ := sim.body_heliocentric_state(center_body, ws.u.now_s)
+            par_p := body_pos[center_body]
             set_col(r, Color{48, 52, 56, 255})
             prev_ok := false
             px0, py0: f32
@@ -334,12 +340,13 @@ render_track :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button)
         }
     }
 
-    // Plot all tracked 3D objects
+    // Plot all tracked 3D objects using cached parent positions
     plotted := 0
     for obj in ws.u.objects {
         if !obj.alive { continue }
         if local_only && obj.orbit.parent != center_body && obj.id != ws.selected_obj_id { continue }
-        op, _ := sim.kepler_heliocentric_state(obj.orbit, ws.u.now_s)
+        rp_obj, _ := sim.kepler_to_state(obj.orbit, ws.u.now_s)
+        op := sim.v3_add(body_pos[obj.orbit.parent], rp_obj)
         sx, sy, _, ok := project_3d(sim.v3_sub(op, pivot_helio), cam_off, fwd, right, up, focal, near_clip, vcx, vcy)
         if !ok || sx < mx + 4 || sx > mx + mw - 4 || sy < my + 68 || sy > my + mh - 30 { continue }
         plotted += 1

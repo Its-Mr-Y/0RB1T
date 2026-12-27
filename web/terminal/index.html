@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101214">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>0RB1T // Deep Space Tracking Terminal</title>
   <style>
     :root {
@@ -18,7 +21,6 @@
       --ink-faint: #4c5155;
       --ivory: #e8e6e0;
       --ivory-ink: #111315;
-      /* Surgical signal accent — retained ONLY where functionally necessary */
       --signal: #e27d4c;
       --alert: #d85a4a;
       --ok: #88b594;
@@ -26,10 +28,11 @@
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif;
     }
 
-    * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; -webkit-tap-highlight-color: transparent; }
 
     html, body {
       height: 100%;
+      height: 100dvh;
       background: var(--void);
       color: var(--ink);
       font-family: var(--mono);
@@ -37,6 +40,7 @@
       line-height: 1.45;
       overflow: hidden;
       -webkit-font-smoothing: antialiased;
+      overscroll-behavior: none;
     }
 
     .frame {
@@ -45,6 +49,10 @@
       flex-direction: column;
       border: 1px solid var(--rule);
       background: var(--bg);
+      padding-top: env(safe-area-inset-top, 0px);
+      padding-left: env(safe-area-inset-left, 0px);
+      padding-right: env(safe-area-inset-right, 0px);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
     }
 
     /* 1. Top archival distribution micro-strip */
@@ -60,8 +68,11 @@
       color: var(--ink-faint);
       text-transform: uppercase;
       user-select: none;
+      gap: 8px;
+      white-space: nowrap;
+      overflow: hidden;
     }
-    .meta-strip .sep { margin: 0 8px; opacity: 0.5; }
+    .meta-strip .sep { margin: 0 7px; opacity: 0.5; }
     .meta-strip a { color: var(--ink-dim); text-decoration: none; }
     .meta-strip a:hover { color: var(--ink); }
 
@@ -70,11 +81,11 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
+      gap: 12px;
       padding: 8px 14px;
       background: var(--surface);
       border-bottom: 1px solid var(--rule);
-      flex-wrap: wrap;
+      flex-shrink: 0;
     }
     .brand {
       display: flex;
@@ -82,6 +93,7 @@
       gap: 10px;
       text-decoration: none;
       color: var(--ink);
+      flex-shrink: 0;
     }
     .brand-mark {
       display: inline-flex;
@@ -90,11 +102,7 @@
       gap: 3px;
       width: 22px;
     }
-    .brand-mark span {
-      display: block;
-      height: 3px;
-      background: var(--ivory);
-    }
+    .brand-mark span { display: block; height: 3px; background: var(--ivory); }
     .brand-mark span:nth-child(1) { width: 22px; }
     .brand-mark span:nth-child(2) { width: 14px; }
     .brand-mark span:nth-child(3) { width: 6px; }
@@ -114,13 +122,18 @@
     }
     .station-ctx .slash { color: var(--ink-faint); margin: 0 7px; }
 
-    /* Monochrome segmented app switcher */
+    /* Monochrome segmented app switcher (horizontally swipeable on mobile) */
     .app-nav {
       display: flex;
       align-items: stretch;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       gap: 4px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      max-width: 100%;
     }
+    .app-nav::-webkit-scrollbar { display: none; }
     .app-nav button {
       background: transparent;
       color: var(--ink-mid);
@@ -131,12 +144,11 @@
       font-weight: 500;
       letter-spacing: 0.06em;
       cursor: pointer;
-      transition: background 0.08s ease, color 0.08s ease;
+      white-space: nowrap;
+      flex-shrink: 0;
+      touch-action: manipulation;
     }
-    .app-nav button:hover {
-      border-color: var(--ivory);
-      color: var(--ivory);
-    }
+    .app-nav button:hover { border-color: var(--ivory); color: var(--ivory); }
     .app-nav button.active {
       background: var(--ivory);
       color: var(--ivory-ink);
@@ -144,7 +156,7 @@
       font-weight: 700;
     }
 
-    /* 3. Main architectural workspace — zero outer gaps, clean 1px hairlines */
+    /* 3. Main architectural workspace */
     .workspace {
       flex: 1;
       min-height: 0;
@@ -183,16 +195,16 @@
       flex-shrink: 0;
     }
     .pane-head .title { font-weight: 700; color: var(--ivory); }
-    .pane-head .meta { color: var(--ink-dim); font-weight: 500; }
+    .pane-head .meta { color: var(--ink-dim); font-weight: 500; white-space: nowrap; }
     .pane-body {
       flex: 1;
       min-height: 0;
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
       padding: 12px 14px;
     }
     .pane-body.flush { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
 
-    /* Scrollbar restraint */
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: var(--bg); }
     ::-webkit-scrollbar-thumb { background: var(--rule-soft); }
@@ -217,13 +229,13 @@
 
     .vp-hud-top {
       position: absolute;
-      top: 12px;
-      left: 14px;
-      right: 14px;
+      top: 10px;
+      left: 12px;
+      right: 12px;
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 8px;
+      gap: 6px;
       pointer-events: none;
       z-index: 5;
     }
@@ -232,25 +244,58 @@
       letter-spacing: 0.1em;
       color: var(--ink);
       text-transform: uppercase;
-      background: rgba(10, 12, 13, 0.78);
+      background: rgba(10, 12, 13, 0.82);
       padding: 3px 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 56%;
     }
-    .vp-title .slash { color: var(--ink-dim); margin: 0 6px; }
+    .vp-title .slash { color: var(--ink-dim); margin: 0 5px; }
     .vp-controls {
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       gap: 4px;
       justify-content: flex-end;
       pointer-events: auto;
+      flex-shrink: 0;
     }
     .vp-views {
       position: absolute;
       top: 44px;
-      left: 14px;
+      left: 12px;
+      right: 12px;
       display: flex;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
+      gap: 4px;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      z-index: 5;
+    }
+    .vp-views::-webkit-scrollbar { display: none; }
+    .vp-views button { flex-shrink: 0; white-space: nowrap; }
+
+    /* On-canvas crisp monochrome +/- zoom controls (thumb-friendly on mobile & desktop!) */
+    .vp-zoom-pad {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      display: flex;
       gap: 4px;
       z-index: 5;
+    }
+    .vp-zoom-pad button {
+      width: 30px;
+      height: 26px;
+      padding: 0;
+      font-size: 14px;
+      line-height: 1;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      touch-action: manipulation;
     }
 
     .vp-legend {
@@ -265,12 +310,14 @@
       color: var(--ink-dim);
       text-transform: uppercase;
       flex-shrink: 0;
-      gap: 12px;
+      gap: 10px;
+      white-space: nowrap;
+      overflow: hidden;
     }
     .vp-legend .leg-fix { color: var(--ink); }
     .vp-legend .leg-pred { color: var(--signal); }
 
-    /* Monochrome Buttons & Segmented Strips (matching reference) */
+    /* Monochrome Buttons & Segmented Strips */
     button.btn {
       background: rgba(22, 25, 27, 0.92);
       color: var(--ink);
@@ -280,6 +327,8 @@
       font-size: 11px;
       letter-spacing: 0.04em;
       cursor: pointer;
+      touch-action: manipulation;
+      white-space: nowrap;
     }
     button.btn:hover { border-color: var(--ivory); color: var(--ivory); }
     button.btn.on {
@@ -303,10 +352,8 @@
     button.btn.cta:disabled { opacity: 0.4; cursor: not-allowed; }
     button.btn.signal { border-color: var(--signal); color: var(--signal); }
     button.btn.signal:hover { background: var(--signal); color: var(--ivory-ink); }
-    button.btn.alert { border-color: var(--alert); color: var(--alert); }
     button.btn.sm { padding: 3px 8px; font-size: 10px; letter-spacing: 0.08em; }
 
-    /* 3-part flat segmented strip matching Camera | Radio | Burst */
     .seg-strip {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -322,6 +369,7 @@
       font-family: var(--mono);
       font-size: 11px;
       cursor: pointer;
+      touch-action: manipulation;
     }
     .seg-strip button:last-child { border-right: none; }
     .seg-strip button:hover { color: var(--ivory); background: var(--surface-hi); }
@@ -331,7 +379,6 @@
       font-weight: 700;
     }
 
-    /* Right inspector table matching Last fix / Battery / One-way delay */
     .insp-header {
       display: flex;
       justify-content: space-between;
@@ -340,44 +387,20 @@
       margin-bottom: 10px;
       border-bottom: 1px solid var(--rule);
     }
-    .insp-header .obj-name {
-      font-size: 14px;
-      font-weight: 700;
-      letter-spacing: 0.06em;
-      color: var(--ivory);
-    }
-    .insp-header .obj-status {
-      font-size: 11px;
-      letter-spacing: 0.08em;
-      color: var(--ink);
-    }
+    .insp-header .obj-name { font-size: 14px; font-weight: 700; letter-spacing: 0.06em; color: var(--ivory); }
+    .insp-header .obj-status { font-size: 11px; letter-spacing: 0.08em; color: var(--ink); }
     .insp-header .obj-status.warn { color: var(--signal); }
     .insp-header .obj-status.crit { color: var(--alert); }
 
-    .kv-list {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      margin-bottom: 14px;
-    }
-    .kv-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 10px;
-      font-size: 12px;
-    }
+    .kv-list { display: flex; flex-direction: column; gap: 7px; margin-bottom: 14px; }
+    .kv-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 12px; }
     .kv-row .k { color: var(--ink-dim); }
     .kv-row .v { color: var(--ivory); text-align: right; font-variant-numeric: tabular-nums; }
     .kv-row .v.sig { color: var(--signal); }
     .kv-row .v.ok { color: var(--ok); }
     .kv-row .v.crit { color: var(--alert); }
 
-    .sec-rule {
-      border-top: 1px solid var(--rule-soft);
-      padding-top: 12px;
-      margin-top: 12px;
-    }
+    .sec-rule { border-top: 1px solid var(--rule-soft); padding-top: 12px; margin-top: 12px; }
     .sec-label {
       font-size: 11px;
       letter-spacing: 0.1em;
@@ -388,16 +411,9 @@
       justify-content: space-between;
     }
     .sec-label .dim { color: var(--ink-dim); }
-
-    .readout-lines {
-      font-size: 12px;
-      line-height: 1.6;
-      color: var(--ink-mid);
-      margin-bottom: 14px;
-    }
+    .readout-lines { font-size: 12px; line-height: 1.6; color: var(--ink-mid); margin-bottom: 14px; }
     .readout-lines strong { color: var(--ivory); font-weight: 600; }
 
-    /* Minimal monochrome progress bar */
     .bar-wrap {
       position: relative;
       height: 20px;
@@ -406,79 +422,46 @@
       margin-bottom: 7px;
       overflow: hidden;
     }
-    .bar-fill {
-      position: absolute;
-      left: 0; top: 0; bottom: 0;
-      background: var(--ink-mid);
-      opacity: 0.28;
-    }
+    .bar-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ink-mid); opacity: 0.28; }
     .bar-fill.sig { background: var(--signal); opacity: 0.42; }
     .bar-fill.crit { background: var(--alert); opacity: 0.42; }
     .bar-fill.ok { background: var(--ok); opacity: 0.36; }
     .bar-txt {
-      position: relative;
-      z-index: 2;
-      padding: 2px 8px;
-      font-size: 11px;
-      color: var(--ink);
-      display: flex;
-      justify-content: space-between;
+      position: relative; z-index: 2; padding: 2px 8px; font-size: 11px;
+      color: var(--ink); display: flex; justify-content: space-between; gap: 8px;
     }
 
-    /* Tables & Lists */
     .toolbar { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; align-items: center; }
     input.search {
       background: var(--void);
       color: var(--ivory);
       border: 1px solid var(--rule);
-      padding: 5px 8px;
+      padding: 6px 8px;
       font-family: var(--mono);
-      font-size: 11px;
-      min-width: 190px;
+      font-size: 12px;
+      min-width: 170px;
+      flex: 1;
     }
     input.search:focus { outline: none; border-color: var(--ivory); }
 
-    table.tbl { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; }
+    .table-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
+    table.tbl { width: 100%; border-collapse: collapse; font-size: 11px; font-variant-numeric: tabular-nums; min-width: 520px; }
     table.tbl th {
-      text-align: left;
-      padding: 6px 8px;
-      background: #131618;
-      color: var(--ink-dim);
-      font-weight: 600;
-      letter-spacing: 0.08em;
-      border-bottom: 1px solid var(--rule);
-      position: sticky;
-      top: 0;
-      z-index: 2;
+      text-align: left; padding: 6px 8px; background: #131618; color: var(--ink-dim);
+      font-weight: 600; letter-spacing: 0.08em; border-bottom: 1px solid var(--rule);
+      position: sticky; top: 0; z-index: 2; white-space: nowrap;
     }
-    table.tbl td {
-      padding: 5px 8px;
-      border-bottom: 1px solid var(--rule-soft);
-      color: var(--ink);
-      cursor: pointer;
-    }
+    table.tbl td { padding: 6px 8px; border-bottom: 1px solid var(--rule-soft); color: var(--ink); cursor: pointer; white-space: nowrap; }
     table.tbl tr:hover td { background: var(--surface-hi); }
     table.tbl tr.sel td { background: var(--ivory); color: var(--ivory-ink); font-weight: 700; }
     table.tbl tr.sel td .sig { color: var(--ivory-ink); }
 
-    .ev-row {
-      padding: 8px 10px;
-      border: 1px solid var(--rule-soft);
-      background: var(--void);
-      margin-bottom: 6px;
-    }
+    .ev-row { padding: 8px 10px; border: 1px solid var(--rule-soft); background: var(--void); margin-bottom: 6px; }
     .ev-row .h { font-size: 11px; font-weight: 600; color: var(--ivory); margin-bottom: 2px; }
     .ev-row .h.sig { color: var(--signal); }
     .ev-row .h.crit { color: var(--alert); }
     .ev-row .d { font-size: 11px; color: var(--ink-dim); }
-    .dossier-box {
-      background: var(--void);
-      border: 1px solid var(--rule-soft);
-      padding: 10px 12px;
-      margin: 8px 0 12px;
-      line-height: 1.55;
-      color: var(--ink-mid);
-    }
+    .dossier-box { background: var(--void); border: 1px solid var(--rule-soft); padding: 10px 12px; margin: 8px 0 12px; line-height: 1.55; color: var(--ink-mid); }
     .dossier-box b { color: var(--ivory); }
 
     .sig { color: var(--signal); }
@@ -486,11 +469,11 @@
     .ok { color: var(--ok); }
     .dim { color: var(--ink-dim); }
 
-    /* 4. Bottom Tape Replay / Mission Clock Deck (direct tribute to reference) */
+    /* 4. Bottom Tape Replay Deck */
     .tape-deck {
       background: #141719;
       border-top: 1px solid var(--rule);
-      padding: 10px 14px 10px;
+      padding: 9px 14px 9px;
       flex-shrink: 0;
       user-select: none;
     }
@@ -499,7 +482,7 @@
       justify-content: space-between;
       align-items: center;
       gap: 10px;
-      margin-bottom: 8px;
+      margin-bottom: 7px;
       flex-wrap: nowrap;
     }
     .tape-clock {
@@ -510,133 +493,90 @@
       flex: 1;
       overflow: hidden;
     }
-    .tape-label {
-      font-size: 11px;
-      letter-spacing: 0.1em;
-      color: var(--ink-dim);
-      text-transform: uppercase;
-      flex-shrink: 0;
-    }
-    .tape-time {
-      font-size: 15px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      color: var(--signal);
-      font-variant-numeric: tabular-nums;
-      flex-shrink: 0;
-    }
-    .tape-msg {
-      font-size: 11px;
-      color: var(--ink-dim);
-      min-width: 0;
-      flex: 1;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .tape-controls {
-      display: flex;
-      align-items: center;
-      gap: 4px;
-      flex-shrink: 0;
-    }
+    .tape-label { font-size: 11px; letter-spacing: 0.1em; color: var(--ink-dim); text-transform: uppercase; flex-shrink: 0; }
+    .tape-time { font-size: 15px; font-weight: 700; letter-spacing: 0.08em; color: var(--signal); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+    .tape-msg { font-size: 11px; color: var(--ink-dim); min-width: 0; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tape-controls { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 
-    /* Timeline strip with diagonal-hatch blackout zone & orange playhead */
-    .timeline-track {
-      position: relative;
-      height: 30px;
-      cursor: ew-resize;
-    }
+    .timeline-track { position: relative; height: 28px; cursor: ew-resize; touch-action: none; }
     .timeline-rule {
-      position: absolute;
-      left: 0; right: 0; top: 10px;
-      height: 14px;
-      border-top: 1px solid var(--rule);
-      border-bottom: 1px solid var(--rule);
-      background: repeating-linear-gradient(
-        90deg,
-        transparent 0px,
-        transparent 24px,
-        rgba(120, 128, 134, 0.25) 24px,
-        rgba(120, 128, 134, 0.25) 25px
-      );
+      position: absolute; left: 0; right: 0; top: 9px; height: 14px;
+      border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule);
+      background: repeating-linear-gradient(90deg, transparent 0px, transparent 24px, rgba(120,128,134,0.25) 24px, rgba(120,128,134,0.25) 25px);
     }
     .timeline-hatch {
-      position: absolute;
-      left: 26%;
-      width: 62%;
-      top: 10px;
-      height: 14px;
-      border-left: 1px solid var(--rule);
-      border-right: 1px solid var(--rule);
-      background: repeating-linear-gradient(
-        -55deg,
-        rgba(140, 146, 150, 0.16) 0px,
-        rgba(140, 146, 150, 0.16) 2px,
-        transparent 2px,
-        transparent 6px
-      );
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 9px;
-      letter-spacing: 0.14em;
-      color: var(--ink-dim);
-      pointer-events: none;
+      position: absolute; left: 26%; width: 62%; top: 9px; height: 14px;
+      border-left: 1px solid var(--rule); border-right: 1px solid var(--rule);
+      background: repeating-linear-gradient(-55deg, rgba(140,146,150,0.16) 0px, rgba(140,146,150,0.16) 2px, transparent 2px, transparent 6px);
+      display: flex; align-items: center; justify-content: center;
+      font-size: 9px; letter-spacing: 0.14em; color: var(--ink-dim); pointer-events: none; overflow: hidden;
     }
-    .timeline-playhead {
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      width: 2px;
-      background: var(--signal);
-      left: 18%;
-      pointer-events: none;
-    }
+    .timeline-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--signal); left: 18%; pointer-events: none; }
     .timeline-playhead::before {
-      content: "";
-      position: absolute;
-      top: 0;
-      left: -5px;
-      border-left: 6px solid transparent;
-      border-right: 6px solid transparent;
-      border-top: 8px solid var(--signal);
+      content: ""; position: absolute; top: 0; left: -5px;
+      border-left: 6px solid transparent; border-right: 6px solid transparent; border-top: 8px solid var(--signal);
     }
-    .timeline-ticks {
-      display: flex;
-      justify-content: space-between;
-      font-size: 10px;
-      color: var(--ink-dim);
-      font-variant-numeric: tabular-nums;
-      margin-top: 3px;
-    }
+    .timeline-ticks { display: flex; justify-content: space-between; font-size: 10px; color: var(--ink-dim); font-variant-numeric: tabular-nums; margin-top: 2px; }
 
-    canvas.plot-canvas {
-      width: 100%;
-      height: 100%;
-      min-height: 240px;
-      display: block;
-      background: var(--void);
-      border: 1px solid var(--rule-soft);
-    }
+    canvas.plot-canvas { width: 100%; height: 100%; min-height: 220px; display: block; background: var(--void); border: 1px solid var(--rule-soft); }
 
-    @media (max-width: 900px) {
-      html, body { overflow: auto; }
-      .frame { height: auto; min-height: 100%; }
-      .workspace, .split-ref, .split-wide, .split-even, .split-flt { grid-template-columns: 1fr; overflow: visible; }
+    /* Tablet & Mobile Responsive Layout (iOS Safari, Android Chrome, portrait & landscape) */
+    @media (max-width: 960px) {
+      .station-ctx { display: none; }
+      .console-bar { padding: 7px 10px; gap: 8px; flex-wrap: wrap; }
+      .app-nav { width: 100%; padding-bottom: 2px; }
+      .app-nav button { padding: 7px 11px; min-height: 32px; }
+      .workspace, .split-ref, .split-wide, .split-even, .split-flt {
+        grid-template-columns: 1fr;
+        grid-template-rows: auto;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+      .pane { overflow: visible; }
+      .pane-body { overflow-y: visible; }
+      .pane.viewport-pane { height: 48dvh; min-height: 300px; max-height: 460px; overflow: hidden; flex-shrink: 0; }
       .pane + .pane { border-left: none; border-top: 1px solid var(--rule); }
-      .vp-wrap { min-height: 420px; }
+      .tape-top { flex-wrap: wrap; gap: 6px; }
+      .tape-clock { flex: 1 1 100%; }
+      .tape-controls {
+        width: 100%;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+      }
+      .tape-controls::-webkit-scrollbar { display: none; }
+      .tape-controls button { min-height: 30px; padding: 5px 9px; }
+      .vp-zoom-pad button { width: 34px; height: 32px; font-size: 16px; }
+    }
+
+    @media (max-width: 560px) {
+      .meta-strip { padding: 4px 10px; font-size: 9px; letter-spacing: 0.08em; }
+      .meta-strip .hide-xs { display: none; }
+      .vp-hud-top { left: 8px; right: 8px; justify-content: flex-end; }
+      .vp-title { display: none; }
+      .vp-controls { gap: 3px; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; }
+      .vp-controls button { padding: 4px 6px; font-size: 9px; letter-spacing: 0.04em; }
+      .vp-views { left: 8px; right: 8px; }
+      .vp-legend { padding: 5px 10px; font-size: 9px; }
+      #vp-scale-note { display: none; }
+      .tape-deck { padding: 7px 10px 8px; }
+      .tape-label { font-size: 10px; }
+      .tape-time { font-size: 13px; }
+      .tape-msg { display: none; }
+      .timeline-hatch { font-size: 8px; letter-spacing: 0.06em; }
+      .pane-body { padding: 10px; }
+      .pane.viewport-pane { height: 46dvh; min-height: 280px; }
     }
   </style>
 </head>
 <body>
   <div class="frame">
     <div class="meta-strip">
-      <div>0RB1T DEEP SPACE NETWORK <span class="sep">//</span> OPERATIONS</div>
+      <div>0RB1T DSN <span class="sep">//</span> OPS</div>
       <div>
         <span id="meta-stats">1,540 TRACKS</span>
-        <span class="sep">·</span>
-        INTERNAL DISTRIBUTION <span class="sep">·</span> COPY 03
+        <span class="hide-xs"><span class="sep">·</span> INTERNAL DISTRIBUTION <span class="sep">·</span> COPY 03</span>
         <span class="sep">·</span>
         <a href="../">0RB1T.DEV</a>
       </div>
@@ -647,8 +587,8 @@
         <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
         <span class="brand-name">0RB1T</span>
       </a>
-      <div class="station-ctx" id="station-ctx">SOLAR NETWORK <span class="slash">/</span> STN 01 <span class="slash">/</span> SHIFT B</div>
-      <nav class="app-nav" id="app-dock"></nav>
+      <div class="station-ctx" id="station-ctx">EARTH LEO <span class="slash">/</span> STN 01 <span class="slash">/</span> SHIFT B</div>
+      <nav class="app-nav" id="app-dock" aria-label="Workstation applications"></nav>
     </header>
 
     <main class="workspace split-ref" id="workspace"></main>
@@ -658,21 +598,21 @@
         <div class="tape-clock">
           <span class="tape-label">TAPE REPLAY</span>
           <span class="tape-time" id="tape-time">T+ 00d 00:00:00</span>
-          <span class="tape-msg" id="sys-prompt">Link nominal. Drag 3D viewport to orbit · Scroll to zoom · Double-click any dot to focus.</span>
+          <span class="tape-msg" id="sys-prompt">Drag 3D to orbit · Pinch/scroll zoom · Double-tap dot to follow.</span>
         </div>
         <div class="tape-controls">
-          <button class="btn sm" id="spd-0" title="Pause real-time propagation">PAUSE</button>
+          <button class="btn sm" id="spd-0" title="Pause playback">PAUSE</button>
           <button class="btn sm on" id="spd-1" title="Real-time 1x">1x</button>
-          <button class="btn sm" id="spd-60" title="60x orbit playback">60x</button>
-          <button class="btn sm" id="spd-1k" title="1,000x orbit playback">1kx</button>
-          <button class="btn sm" id="spd-10k" title="10,000x interplanetary playback">10kx</button>
+          <button class="btn sm" id="spd-60" title="60x playback">60x</button>
+          <button class="btn sm" id="spd-1k" title="1,000x playback">1kx</button>
+          <button class="btn sm" id="spd-10k" title="10,000x playback">10kx</button>
           <button class="btn" id="btn-reset" title="Reset universe save">Reset</button>
           <button class="btn" id="btn-step-1h" title="Step forward +1 hour">+1h</button>
           <button class="btn" id="btn-step-12h" title="Simulate +12h overnight">Step forward ▸</button>
           <button class="btn" id="btn-step-90d" title="Advance +90 days">+90d ▸▸</button>
         </div>
       </div>
-      <div class="timeline-track" id="timeline-track" title="Click or drag along orbital pass tape to step time">
+      <div class="timeline-track" id="timeline-track" title="Drag along orbital tape to scrub time">
         <div class="timeline-rule"></div>
         <div class="timeline-hatch" id="timeline-hatch">OCCULTATION / DEEP-SPACE WINDOW</div>
         <div class="timeline-playhead" id="timeline-playhead"></div>
