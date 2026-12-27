@@ -15,6 +15,11 @@ workstation_init :: proc() -> Workstation {
         u             = sim.universe_seed(2026, sim.SOLAR_EPOCH, "POS-ALPHA"),
         es            = sim.emergent_init(),
         ag            = sim.agency_init("POS-ALPHA", "Meridian Orbital Dynamics", 18_000_000),
+        cam_yaw       = 0.72,
+        cam_pitch     = 0.44,
+        cam_dist_km   = 24_000.0,
+        grid_on       = true,
+        orbits_on     = true,
         catlog_filter = -1,
         traject_dest  = .Jupiter,
         launch_target = .Jupiter,
@@ -48,29 +53,35 @@ workstation_destroy :: proc(ws: ^Workstation) {
 render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
     clear(btns)
     fill_rect(r, 0, 0, WIN_W, WIN_H, COL_BG)
+    stroke_rect(r, 0, 0, WIN_W, WIN_H, COL_BORDER)
 
-    // Top Restricted-Access OS Header Bar (y: 0..42)
-    fill_rect(r, 0, 0, WIN_W, 42, COL_HEADER)
+    // 1. Top archival micro-strip (y: 0..22)
+    fill_rect(r, 1, 1, WIN_W - 2, 21, COL_HEADER)
+    set_col(r, COL_GRID)
+    sdl.RenderLine(r, 0, 22, WIN_W, 22)
+    draw_text(r, 14, 7, "0RB1T DEEP SPACE NETWORK  //  OPERATIONS", COL_DIM)
+    draw_text(r, 804, 7, fmt.tprintf("TRACKS %d  .  FUNDS %s  .  INTERNAL DISTRIBUTION  .  COPY 03",
+        len(ws.u.objects), fmt_money(ws.ag.funds_usd)), COL_DIM)
+
+    // 2. Console header bar with stepped 3-bar glyph + monochrome app switcher (y: 22..68)
+    fill_rect(r, 1, 23, WIN_W - 2, 45, COL_PANEL)
     set_col(r, COL_BORDER)
-    sdl.RenderLine(r, 0, 42, WIN_W, 42)
-    draw_text(r, 16, 8, "0 R B 1 T   //   GLOBAL ORBITAL TRACKING NETWORK", COL_TEXT, 1.35)
-    draw_text(r, 16, 26, "0RB1T.DEV  |  PRECISION ORBITAL SYSTEMS  |  RESTRICTED-ACCESS WORKSTATION OS v2.0", COL_DIM)
+    sdl.RenderLine(r, 0, 68, WIN_W, 68)
+    // Stepped 3-bar telemetry mark (reference icon)
+    fill_rect(r, 16, 35, 22, 3, COL_TEXT)
+    fill_rect(r, 20, 42, 14, 3, COL_TEXT)
+    fill_rect(r, 24, 49, 6, 3, COL_TEXT)
+    draw_text(r, 48, 38, "0RB1T", COL_TEXT, 1.5)
+    draw_text(r, 152, 41, "SOLAR NETWORK  /  STN 01  /  SHIFT B", COL_DIM)
 
-    days_elapsed := f64(ws.u.now_s - ws.u.epoch_s) / sim.DAY_S
-    status_str := fmt.tprintf("T+%.2fd | FUNDS %s | TRACKS %d | ALERTS %d",
-        days_elapsed, fmt_money(ws.ag.funds_usd), len(ws.u.objects), len(ws.u.events))
-    fill_rect(r, 856, 8, 488, 26, COL_PANEL)
-    stroke_rect(r, 856, 8, 488, 26, COL_GREEN)
-    draw_text(r, 868, 17, status_str, COL_GREEN)
-
-    // 9-Application Suite Dock (y: 48..78)
-    ax := f32(16)
+    // 9-App monochrome segmented dock in header right
+    ax := f32(512)
     for app_id in App_ID {
-        add_btn(btns, ax, 48, 142, 28, APP_NAMES[app_id], fmt.tprintf("app_%d", int(app_id)), ws.active_app == app_id, COL_AMBER)
-        ax += 148
+        add_btn(btns, ax, 32, 88, 26, APP_NAMES[app_id][2:], fmt.tprintf("app_%d", int(app_id)), ws.active_app == app_id)
+        ax += 92
     }
 
-    // Active Application Viewport
+    // 3. Active Application Viewport
     switch ws.active_app {
     case .TRACK:   render_track(r, ws, btns)
     case .CATLOG:  render_catlog(r, ws, btns)
@@ -83,12 +94,50 @@ render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]B
     case .ARCHIVE: render_archive(r, ws, btns)
     }
 
-    // Bottom Restricted-Access Status Footer (y: 804..840)
-    fill_rect(r, 0, 804, WIN_W, 36, COL_HEADER)
+    // 4. Bottom Tape Replay / Mission Clock Deck (y: 740..840, direct tribute to reference)
+    fill_rect(r, 1, 740, WIN_W - 2, 99, COL_HEADER)
     set_col(r, COL_BORDER)
-    sdl.RenderLine(r, 0, 804, WIN_W, 804)
-    draw_text(r, 16, 816, fmt.tprintf("0RB1T> %s", ws.last_message[:min(len(ws.last_message), 126)]), COL_GREEN)
-    draw_text(r, 1138, 816, "[1-9] APPS  [ESC] QUIT", COL_DIM)
+    sdl.RenderLine(r, 0, 740, WIN_W, 740)
+    elapsed_s := ws.u.now_s - ws.u.epoch_s
+    days := elapsed_s / 86400
+    hrs := (elapsed_s % 86400) / 3600
+    mins := (elapsed_s % 3600) / 60
+    secs := elapsed_s % 60
+    draw_text(r, 16, 754, "TAPE REPLAY", COL_DIM)
+    draw_text(r, 118, 752, fmt.tprintf("T+ %02dd %02d:%02d:%02d", days, hrs, mins, secs), COL_AMBER, 1.25)
+    draw_text(r, 322, 754, ws.last_message[:min(len(ws.last_message), 72)], COL_DIM)
+
+    add_btn(btns, 962,  748, 76, 26, "+1h",          "step_1h",  false)
+    add_btn(btns, 1044, 748, 152, 26, "Step forward >", "step_12h", false)
+    add_btn(btns, 1202, 748, 74, 26, "+90d >>",      "step_90d", false)
+    add_btn(btns, 1282, 748, 62, 26, "Reset",        "reset_3d", false)
+
+    // Timeline rule + diagonal hatched occultation zone + orange playhead
+    tx0 :: f32(16)
+    txw :: f32(1328)
+    ty0 :: f32(790)
+    set_col(r, COL_BORDER)
+    sdl.RenderLine(r, tx0, ty0, tx0 + txw, ty0)
+    sdl.RenderLine(r, tx0, ty0 + 16, tx0 + txw, ty0 + 16)
+    // Hatched window
+    hx0 := tx0 + txw * 0.26
+    hxw := txw * 0.60
+    set_col(r, COL_GRID)
+    for hx := hx0; hx < hx0 + hxw; hx += 8 {
+        sdl.RenderLine(r, hx, ty0 + 16, min(hx0 + hxw, hx + 8), ty0)
+    }
+    draw_text(r, hx0 + hxw * 0.42, ty0 + 4, "NO CONTACT / DEEP-SPACE WINDOW", COL_DIM)
+    // Orange playhead needle
+    cycle := f32((elapsed_s % 21600 + 21600) % 21600) / 21600.0
+    phx := tx0 + cycle * txw
+    set_col(r, COL_AMBER)
+    sdl.RenderLine(r, phx, ty0 - 6, phx, ty0 + 22)
+    fill_rect(r, phx - 4, ty0 - 8, 9, 4, COL_AMBER)
+    draw_text(r, tx0, 816, "00:00", COL_DIM)
+    draw_text(r, tx0 + txw * 0.25, 816, "01:30", COL_DIM)
+    draw_text(r, tx0 + txw * 0.50, 816, "03:00", COL_DIM)
+    draw_text(r, tx0 + txw * 0.75, 816, "04:30", COL_DIM)
+    draw_text(r, tx0 + txw - 40, 816, "06:00", COL_DIM)
 
     // Draw all interactive buttons on top
     for b in btns^ {
@@ -147,13 +196,25 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     }
 
     switch id {
-    case "tv_solar": ws.track_view = .Solar_Full
-    case "tv_inner": ws.track_view = .Inner_System
-    case "tv_belt":  ws.track_view = .Belt_Jupiter
-    case "tv_earth": ws.track_view = .Earth_LEO
-    case "tv_luna":  ws.track_view = .Luna_System
-    case "tv_mars":  ws.track_view = .Mars_System
-    case "tv_jup":   ws.track_view = .Jupiter_System
+    case "tv_solar": ws_set_track_view(ws, .Solar_Full)
+    case "tv_inner": ws_set_track_view(ws, .Inner_System)
+    case "tv_belt":  ws_set_track_view(ws, .Belt_Jupiter)
+    case "tv_earth": ws_set_track_view(ws, .Earth_LEO)
+    case "tv_luna":  ws_set_track_view(ws, .Luna_System)
+    case "tv_mars":  ws_set_track_view(ws, .Mars_System)
+    case "tv_jup":   ws_set_track_view(ws, .Jupiter_System)
+    case "toggle_grid":   ws.grid_on = !ws.grid_on
+    case "toggle_orbits": ws.orbits_on = !ws.orbits_on
+    case "reset_3d":
+        if ws.focus_obj_id != 0 { ws_focus_object(ws, ws.focus_obj_id) } else { ws_set_track_view(ws, ws.track_view) }
+    case "exit_focus":
+        ws_set_track_view(ws, ws.track_view)
+    case "toggle_focus":
+        if ws.focus_obj_id == ws.selected_obj_id && ws.focus_obj_id != 0 {
+            ws_set_track_view(ws, ws.track_view)
+        } else {
+            ws_focus_object(ws, ws.selected_obj_id)
+        }
     case "step_1h":
         sim.universe_advance(&ws.u, &ws.es, ws.u.now_s + 3600, ws.ag.id)
         ws.last_message = "Advanced Solar System +1 hour."
@@ -421,7 +482,16 @@ main :: proc() {
             case .QUIT: running = false
             case .KEY_DOWN:
                 switch ev.key.key {
-                case sdl.K_ESCAPE: running = false
+                case sdl.K_ESCAPE:
+                    if ws.focus_obj_id != 0 {
+                        ws_set_track_view(&ws, ws.track_view)
+                    } else {
+                        running = false
+                    }
+                case sdl.K_F:
+                    if ws.active_app == .TRACK { ws_focus_object(&ws, ws.selected_obj_id) }
+                case sdl.K_G:
+                    ws.grid_on = !ws.grid_on
                 case sdl.K_1: ws.active_app = .TRACK
                 case sdl.K_2: ws.active_app = .CATLOG
                 case sdl.K_3: ws.active_app = .FLIGHT
@@ -438,6 +508,44 @@ main :: proc() {
                 case sdl.K_DOWN:
                     if ws.selected_obj_id + 1 < ws.u.next_obj_id { ws.selected_obj_id += 1 }
                 }
+            case .MOUSE_WHEEL:
+                if ws.active_app == .TRACK {
+                    factor := ev.wheel.y > 0 ? 0.82 : 1.22
+                    min_d := ws.focus_obj_id != 0 ? 0.05 : 650.0
+                    ws.cam_dist_km = clamp(ws.cam_dist_km * factor, min_d, 85.0 * sim.AU_KM)
+                }
+            case .MOUSE_MOTION:
+                if ws.dragging && ws.active_app == .TRACK {
+                    dx := f64(ev.motion.x - ws.last_mx)
+                    dy := f64(ev.motion.y - ws.last_my)
+                    ws.last_mx = ev.motion.x
+                    ws.last_my = ev.motion.y
+                    if math.abs(dx) > 1.0 || math.abs(dy) > 1.0 { ws.drag_moved = true }
+                    ws.cam_yaw -= dx * 0.008
+                    ws.cam_pitch = clamp(ws.cam_pitch + dy * 0.008, -1.48, 1.48)
+                }
+            case .MOUSE_BUTTON_UP:
+                if ws.dragging && !ws.drag_moved && ws.active_app == .TRACK {
+                    mx := ev.button.x
+                    my := ev.button.y
+                    best_d := f32(16.0)
+                    best_id: u64 = 0
+                    for h in ws.map_hits {
+                        d := math.hypot(mx - h.x, my - h.y)
+                        if d < best_d {
+                            best_d = d
+                            best_id = h.obj_id
+                        }
+                    }
+                    if best_id != 0 {
+                        if ev.button.clicks >= 2 || best_id == ws.selected_obj_id {
+                            ws_focus_object(&ws, best_id)
+                        } else {
+                            ws.selected_obj_id = best_id
+                        }
+                    }
+                }
+                ws.dragging = false
             case .MOUSE_BUTTON_DOWN:
                 mx := ev.button.x
                 my := ev.button.y
@@ -449,19 +557,11 @@ main :: proc() {
                         break
                     }
                 }
-                if !handled && ws.active_app == .TRACK {
-                    best_d := f32(16.0)
-                    best_id: u64 = 0
-                    for h in ws.map_hits {
-                        d := math.hypot(mx - h.x, my - h.y)
-                        if d < best_d {
-                            best_d = d
-                            best_id = h.obj_id
-                        }
-                    }
-                    if best_id != 0 {
-                        ws.selected_obj_id = best_id
-                    }
+                if !handled && ws.active_app == .TRACK && point_in_rect(mx, my, sdl.FRect{16, 78, 940, 652}) {
+                    ws.dragging = true
+                    ws.drag_moved = false
+                    ws.last_mx = mx
+                    ws.last_my = my
                 }
             }
         }

@@ -48,6 +48,17 @@ Workstation :: struct {
     ag:                sim.Agency,
     selected_obj_id:   u64,
     selected_probe_id: u64,
+    // Interactive 3D camera + target follow-zoom state
+    focus_obj_id:      u64,
+    cam_yaw:           f64,
+    cam_pitch:         f64,
+    cam_dist_km:       f64,
+    grid_on:           bool,
+    orbits_on:         bool,
+    dragging:          bool,
+    drag_moved:        bool,
+    last_mx:           f32,
+    last_my:           f32,
     catlog_filter:     int, // -1 = ALL, 0..8 = Object_Kind
     catlog_page:       int,
     traject_dest:      sim.Body_ID,
@@ -59,218 +70,400 @@ Workstation :: struct {
 }
 
 kind_color :: proc(k: sim.Object_Kind) -> Color {
+    // Strictly monochrome with surgical signal-orange ONLY for anomalies/UNIDs
     switch k {
-    case .Artificial_Satellite: return COL_CYAN
-    case .Asteroid:             return COL_AMBER
-    case .Comet:                return Color{124, 232, 255, 255}
+    case .Unidentified_Object:  return COL_AMBER
     case .Space_Debris:         return COL_DIM
-    case .Derelict_Spacecraft:  return Color{240, 146, 76, 255}
-    case .Space_Station:        return COL_GREEN
-    case .Unidentified_Object:  return COL_RED
-    case .Player_Probe:         return Color{128, 250, 170, 255}
-    case .Natural_Moon:         return COL_PURPLE
+    case .Artificial_Satellite, .Asteroid, .Comet, .Derelict_Spacecraft,
+         .Space_Station, .Player_Probe, .Natural_Moon:
+        return COL_TEXT
     }
     return COL_TEXT
 }
 
+track_preset_defaults :: proc(v: Track_View) -> (body: sim.Body_ID, dist_km: f64, local_only: bool) {
+    switch v {
+    case .Solar_Full:     return .Sun,     48.0 * sim.AU_KM, false
+    case .Inner_System:   return .Sun,     3.1 * sim.AU_KM,  false
+    case .Belt_Jupiter:   return .Sun,     10.5 * sim.AU_KM, false
+    case .Earth_LEO:      return .Earth,   24_000.0,         true
+    case .Luna_System:    return .Moon,    10_500.0,         true
+    case .Mars_System:    return .Mars,    32_000.0,         true
+    case .Jupiter_System: return .Jupiter, 2_700_000.0,      true
+    }
+    return .Earth, 24_000.0, true
+}
+
+ws_set_track_view :: proc(ws: ^Workstation, v: Track_View) {
+    ws.track_view = v
+    ws.focus_obj_id = 0
+    _, d, _ := track_preset_defaults(v)
+    ws.cam_dist_km = d
+    ws.cam_yaw = 0.72
+    ws.cam_pitch = 0.44
+}
+
+ws_focus_object :: proc(ws: ^Workstation, obj_id: u64) {
+    obj, ok := sim.universe_find_object(&ws.u, obj_id)
+    if !ok || !obj.alive { return }
+    ws.selected_obj_id = obj.id
+    ws.focus_obj_id = obj.id
+    if obj.kind == .Natural_Moon {
+        ws.cam_dist_km = sim.SOLAR_BODIES[obj.moon_body].radius_km * 3.8
+        ws.cam_yaw = -1.2
+        ws.cam_pitch = 0.24
+    } else if obj.kind == .Asteroid || obj.kind == .Comet {
+        ws.cam_dist_km = clamp(max(0.5, obj.radius_m / 1000.0) * 6.5, 3.0, 180.0)
+        ws.cam_yaw = -1.35
+        ws.cam_pitch = 0.22
+    } else if obj.kind == .Space_Station {
+        ws.cam_dist_km = 0.72
+        ws.cam_yaw = -math.PI * 0.5
+        ws.cam_pitch = 0.30
+    } else {
+        ws.cam_dist_km = 0.28
+        ws.cam_yaw = -math.PI * 0.5
+        ws.cam_pitch = 0.34
+    }
+    ws.last_message = fmt.tprintf("3D follow-cam locked to %s. Drag to rotate 3D · Scroll to zoom · ESC to release.",
+        sim.universe_visible_name(&ws.u, ws.ag.id, obj^))
+}
+
+v3_dot_l :: proc(a, b: sim.Vec3) -> f64 { return a.x*b.x + a.y*b.y + a.z*b.z }
+v3_cross_l :: proc(a, b: sim.Vec3) -> sim.Vec3 {
+    return {a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x}
+}
+v3_norm_l :: proc(a: sim.Vec3) -> sim.Vec3 {
+    l := sim.v3_len(a)
+    if l < 1e-12 { return {1, 0, 0} }
+    return {a.x / l, a.y / l, a.z / l}
+}
+
 // =========================================================================
-// APP 1: TRACK -- Live Solar System & Planetary Orbital Visualization
+// APP 1: TRACK -- True 3D Orbital Visualization + Target Follow-Zoom
 // =========================================================================
 render_track :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
     clear(&ws.map_hits)
-    // Left main radar viewport (16..920, y 86..796)
-    draw_panel(r, 16, 86, 904, 710, "TRACK // LIVE ORBITAL VISUALIZATION NETWORK  (CLICK ANY OBJECT TO SELECT)", COL_CYAN)
-
-    // Camera view selector buttons
-    views := []struct{ v: Track_View, lbl, id: string }{
-        {.Solar_Full,     "SOLAR",    "tv_solar"},
-        {.Inner_System,   "INNER",    "tv_inner"},
-        {.Belt_Jupiter,   "BELT+JUP", "tv_belt"},
-        {.Earth_LEO,      "EARTH LEO","tv_earth"},
-        {.Luna_System,    "LUNA",     "tv_luna"},
-        {.Mars_System,    "MARS",     "tv_mars"},
-        {.Jupiter_System, "JUPITER",  "tv_jup"},
-    }
-    vx := f32(28)
-    for v in views {
-        add_btn(btns, vx, 118, 92, 24, v.lbl, v.id, ws.track_view == v.v, COL_CYAN)
-        vx += 98
-    }
-
-    // Time advance buttons on right side of radar toolbar (offline/real-time simulation control)
-    add_btn(btns, 728, 118, 56, 24, "+1H",  "step_1h",  false, COL_AMBER)
-    add_btn(btns, 788, 118, 62, 24, "+12H", "step_12h", false, COL_AMBER)
-    add_btn(btns, 854, 118, 56, 24, "+90D", "step_90d", false, COL_RED)
-
-    // Radar canvas
-    mx :: f32(26)
-    my :: f32(150)
-    mw :: f32(884)
-    mh :: f32(636)
-    cx := mx + mw * 0.5
-    cy := my + mh * 0.5
+    // Left 3D Space Viewport (16..956, y 78..732)
+    mx :: f32(16)
+    my :: f32(78)
+    mw :: f32(940)
+    mh :: f32(652)
     fill_rect(r, mx, my, mw, mh, COL_BG)
     stroke_rect(r, mx, my, mw, mh, COL_BORDER)
 
-    // Concentric range graticule
-    for ring in 1..=4 {
-        draw_circle(r, cx, cy, f32(ring) * 74.0, COL_GRID, true, 64)
+    // Viewport top-left title & top-right Grid / Orbits / Reset 3D / Exit Follow buttons
+    focus_obj, has_focus := sim.universe_find_object(&ws.u, ws.focus_obj_id)
+    if has_focus && !focus_obj.alive {
+        ws.focus_obj_id = 0
+        has_focus = false
     }
-    set_col(r, COL_GRID)
-    sdl.RenderLine(r, mx, cy, mx + mw, cy)
-    sdl.RenderLine(r, cx, my, cx, my + mh)
+    vp_hdr := has_focus ? fmt.tprintf("%s  /  LIVE 3D FOLLOW", sim.universe_visible_name(&ws.u, ws.ag.id, focus_obj^)) : fmt.tprintf("%v  /  3D PASS PROFILE", ws.track_view)
+    draw_text(r, mx + 12, my + 10, vp_hdr, COL_TEXT)
 
-    // Determine center body & scale (km per pixel)
-    center_body := sim.Body_ID.Sun
-    km_per_px: f64
-    local_only := false
-    switch ws.track_view {
-    case .Solar_Full:     center_body = .Sun;     km_per_px = (31.5 * sim.AU_KM) / 300.0
-    case .Inner_System:   center_body = .Sun;     km_per_px = (1.75 * sim.AU_KM) / 290.0
-    case .Belt_Jupiter:   center_body = .Sun;     km_per_px = (5.80 * sim.AU_KM) / 300.0
-    case .Earth_LEO:      center_body = .Earth;   km_per_px = 45_000.0 / 295.0;  local_only = true
-    case .Luna_System:    center_body = .Moon;    km_per_px = 12_000.0 / 290.0;  local_only = true
-    case .Mars_System:    center_body = .Mars;    km_per_px = 28_000.0 / 290.0;  local_only = true
-    case .Jupiter_System: center_body = .Jupiter; km_per_px = 2_100_000.0 / 295.0; local_only = true
+    add_btn(btns, mx + mw - 76,  my + 6, 68, 22, ws.grid_on ? "Grid on" : "Grid off", "toggle_grid", ws.grid_on)
+    add_btn(btns, mx + mw - 166, my + 6, 86, 22, ws.orbits_on ? "Orbits on" : "Orbits", "toggle_orbits", ws.orbits_on)
+    add_btn(btns, mx + mw - 248, my + 6, 78, 22, "Reset 3D", "reset_3d", false)
+    if has_focus {
+        add_btn(btns, mx + mw - 348, my + 6, 96, 22, "Exit Follow", "exit_focus", true)
     }
 
-    c_pos, _ := sim.body_heliocentric_state(center_body, ws.u.now_s)
+    // Calibrated ruler ticks across viewport top (reference signature)
+    set_col(r, COL_BORDER)
+    for tx := mx + 12; tx < mx + mw - 12; tx += 10 {
+        tick_h := int(tx - mx - 12) % 50 == 0 ? f32(7) : f32(4)
+        sdl.RenderLine(r, tx, my + 32, tx, my + 32 + tick_h)
+    }
 
-    // Draw central body
-    center_col := center_body == .Sun ? COL_AMBER : (center_body == .Earth ? COL_CYAN : (center_body == .Mars ? COL_RED : COL_PURPLE))
-    center_r := f32(center_body == .Earth ? 28.0 : (center_body == .Sun ? 10.0 : 18.0))
-    draw_filled_circle(r, cx, cy, center_r, center_col)
-    draw_text(r, cx + center_r + 6, cy - 4, sim.SOLAR_BODIES[center_body].name, COL_TEXT)
+    // Camera preset buttons inside upper-left below ruler
+    views := []struct{ v: Track_View, lbl, id: string }{
+        {.Earth_LEO,      "EARTH LEO", "tv_earth"},
+        {.Luna_System,    "LUNA",      "tv_luna"},
+        {.Mars_System,    "MARS",      "tv_mars"},
+        {.Jupiter_System, "JUPITER",   "tv_jup"},
+        {.Inner_System,   "INNER",     "tv_inner"},
+        {.Belt_Jupiter,   "BELT+JUP",  "tv_belt"},
+        {.Solar_Full,     "SOLAR",     "tv_solar"},
+    }
+    vx := mx + 12
+    for v in views {
+        add_btn(btns, vx, my + 44, 84, 20, v.lbl, v.id, !has_focus && ws.track_view == v.v)
+        vx += 88
+    }
 
-    // Draw planetary/moon orbital rings & markers when in heliocentric or planetary view
+    // Subtle `+` crosshair registration grid when Grid on
+    if ws.grid_on {
+        set_col(r, COL_GRID)
+        for gx := mx + 28; gx < mx + mw - 16; gx += 46 {
+            for gy := my + 74; gy < my + mh - 36; gy += 46 {
+                sdl.RenderLine(r, gx - 3, gy, gx + 3, gy)
+                sdl.RenderLine(r, gx, gy - 3, gx, gy + 3)
+            }
+        }
+    }
+
+    // 3D Camera Basis
+    center_body, _, local_only := track_preset_defaults(ws.track_view)
+    pivot_helio: sim.Vec3
+    ux := sim.Vec3{1, 0, 0}
+    uy := sim.Vec3{0, 1, 0}
+    uz := sim.Vec3{0, 0, 1}
+    focus_rel_p, focus_rel_v: sim.Vec3
+
+    if has_focus {
+        center_body = focus_obj.orbit.parent
+        local_only = center_body != .Sun
+        pivot_helio, _ = sim.kepler_heliocentric_state(focus_obj.orbit, ws.u.now_s)
+        focus_rel_p, focus_rel_v = sim.kepler_to_state(focus_obj.orbit, ws.u.now_s)
+        if focus_obj.orbit.parent != .Sun && focus_obj.kind != .Natural_Moon {
+            uz = v3_norm_l(focus_rel_p)
+            v_tan := sim.v3_sub(focus_rel_v, sim.v3_scale(uz, v3_dot_l(focus_rel_v, uz)))
+            ux = v3_norm_l(v_tan)
+            uy = v3_cross_l(uz, ux)
+        }
+    } else {
+        pivot_helio, _ = sim.body_heliocentric_state(center_body, ws.u.now_s)
+    }
+
+    cp := math.cos(ws.cam_pitch)
+    sp := math.sin(ws.cam_pitch)
+    cy := math.cos(ws.cam_yaw)
+    sy := math.sin(ws.cam_yaw)
+    lx := ws.cam_dist_km * cp * cy
+    ly := ws.cam_dist_km * cp * sy
+    lz := ws.cam_dist_km * sp
+    cam_off := sim.Vec3{
+        lx*ux.x + ly*uy.x + lz*uz.x,
+        lx*ux.y + ly*uy.y + lz*uz.y,
+        lx*ux.z + ly*uy.z + lz*uz.z,
+    }
+    fwd := v3_norm_l(sim.v3_scale(cam_off, -1.0))
+    right := v3_norm_l(v3_cross_l(fwd, uz))
+    up := v3_cross_l(right, fwd)
+    focal := f64(min(mw, mh) * 0.5) / math.tan(22.0 * sim.DEG2RAD)
+    near_clip := max(0.001, ws.cam_dist_km * 0.002)
+    vcx := mx + mw * 0.5
+    vcy := my + mh * 0.5
+
+    project_3d :: proc(rel, cam_off, fwd, right, up: sim.Vec3, focal, near_clip: f64, vcx, vcy: f32) -> (sx, sy: f32, z: f64, ok: bool) {
+        d := sim.v3_sub(rel, cam_off)
+        cz := v3_dot_l(d, fwd)
+        if cz <= near_clip { return 0, 0, 0, false }
+        cx := v3_dot_l(d, right)
+        cyv := v3_dot_l(d, up)
+        return vcx + f32((cx / cz) * focal), vcy - f32((cyv / cz) * focal), cz, true
+    }
+
+    // Draw planetary/moon bodies in 3D
     for b_id in sim.Body_ID {
-        if b_id == center_body { continue }
         b := sim.SOLAR_BODIES[b_id]
-        if b.parent != center_body { continue }
-        rad_px := f32(b.orbit.a_km / km_per_px)
-        if rad_px >= 6.0 && rad_px <= 420.0 {
-            draw_circle(r, cx, cy, rad_px, Color{38, 52, 68, 255}, false, 72)
-        }
+        if local_only && b_id != center_body && b.parent != center_body { continue }
         bp, _ := sim.body_heliocentric_state(b_id, ws.u.now_s)
-        rel := sim.v3_sub(bp, c_pos)
-        sx := cx + f32(rel.x / km_per_px)
-        sy := cy - f32(rel.y / km_per_px)
-        if sx >= mx + 6 && sx <= mx + mw - 6 && sy >= my + 6 && sy <= my + mh - 6 {
-            pcol := b.is_moon ? COL_PURPLE : COL_CYAN
-            draw_filled_circle(r, sx, sy, b.is_moon ? 4.0 : 5.0, pcol)
-            draw_text(r, sx + 7, sy - 4, b.name, COL_TEXT)
+        rel := sim.v3_sub(bp, pivot_helio)
+        // Draw 3D orbital ellipse around center_body
+        if ws.orbits_on && b_id != center_body && b.parent == center_body && (!has_focus || ws.cam_dist_km > 80.0) {
+            per := sim.kepler_period_s(b.orbit)
+            par_p, _ := sim.body_heliocentric_state(center_body, ws.u.now_s)
+            set_col(r, Color{48, 52, 56, 255})
+            prev_ok := false
+            px0, py0: f32
+            for seg in 0..=64 {
+                ts := ws.u.now_s + i64(f64(seg) / 64.0 * per)
+                rp, _ := sim.kepler_to_state(b.orbit, ts)
+                sx, sy, _, ok := project_3d(sim.v3_sub(sim.v3_add(par_p, rp), pivot_helio), cam_off, fwd, right, up, focal, near_clip, vcx, vcy)
+                if ok && prev_ok && sx >= mx && sx <= mx + mw && sy >= my + 40 && sy <= my + mh - 24 {
+                    sdl.RenderLine(r, px0, py0, sx, sy)
+                }
+                px0, py0, prev_ok = sx, sy, ok
+            }
+        }
+        // Project body sphere (or sweeping planetary horizon arc when in close focus!)
+        d_vec := sim.v3_sub(rel, cam_off)
+        dist := sim.v3_len(d_vec)
+        if dist <= b.radius_km * 1.001 { continue }
+        sx, sy, cz, ok := project_3d(rel, cam_off, fwd, right, up, focal, near_clip, vcx, vcy)
+        if ok && dist > b.radius_km * 2.1 {
+            rad_px := f32((b.radius_km / cz) * focal)
+            draw_r := clamp(rad_px, b_id == .Sun ? 5.0 : 3.5, 220.0)
+            if sx >= mx - draw_r && sx <= mx + mw + draw_r && sy >= my + 34 - draw_r && sy <= my + mh + draw_r {
+                draw_shaded_sphere(r, sx, sy, draw_r)
+                if sx > mx + 10 && sx < mx + mw - 70 && sy > my + 42 && sy < my + mh - 32 && draw_r < 110 {
+                    draw_text(r, sx + min(draw_r, 26) + 6, sy - 4, b.name, COL_DIM)
+                }
+            }
+        } else if has_focus && b_id == center_body {
+            // Sweeping low-orbit horizon limb across lower viewport!
+            fill_rect(r, mx + 1, my + mh * 0.68, mw - 2, mh * 0.32 - 24, Color{42, 45, 47, 255})
+            draw_circle(r, vcx, my + mh + 260, 440, COL_TEXT, false, 96)
+            draw_text(r, mx + mw * 0.44, my + mh * 0.78, fmt.tprintf("[%s HORIZON LIMB]", b.name), COL_TEXT)
         }
     }
 
-    // Plot all alive simulated objects inside viewport!
+    // Selected object's 3D past solid ivory arc (LAST FIX) + future dashed signal-orange arc (- - PREDICTED)
+    if sel_obj, ok_sel := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok_sel && sel_obj.alive && ws.orbits_on {
+        per := sim.kepler_period_s(sel_obj.orbit)
+        par_p, _ := sim.body_heliocentric_state(sel_obj.orbit.parent, ws.u.now_s)
+        _, sv := sim.kepler_to_state(sel_obj.orbit, ws.u.now_s)
+        spd := max(0.05, sim.v3_len(sv))
+        arc_span := (has_focus && focus_obj.id == sel_obj.id && ws.cam_dist_km < 2500.0) ? clamp((ws.cam_dist_km * 4.5) / spd, 20.0, max(60.0, per * 0.4)) : (per > 0 ? per * 0.45 : 86400.0 * 10.0)
+
+        // Past solid warm ivory
+        set_col(r, COL_TEXT)
+        prev_ok := false
+        px0, py0: f32
+        for i := -40; i <= 0; i += 1 {
+            ts := ws.u.now_s + i64(f64(i) / 40.0 * arc_span)
+            rp, _ := sim.kepler_to_state(sel_obj.orbit, ts)
+            sx, sy, _, ok := project_3d(sim.v3_sub(sim.v3_add(par_p, rp), pivot_helio), cam_off, fwd, right, up, focal, near_clip, vcx, vcy)
+            if ok && prev_ok && sx >= mx + 2 && sx <= mx + mw - 2 && sy >= my + 38 && sy <= my + mh - 26 {
+                sdl.RenderLine(r, px0, py0, sx, sy)
+            }
+            px0, py0, prev_ok = sx, sy, ok
+        }
+        // Future dashed signal orange (#E27D4C)
+        set_col(r, COL_AMBER)
+        prev_ok = false
+        for i := 0; i <= 40; i += 1 {
+            ts := ws.u.now_s + i64(f64(i) / 40.0 * arc_span)
+            rp, _ := sim.kepler_to_state(sel_obj.orbit, ts)
+            sx, sy, _, ok := project_3d(sim.v3_sub(sim.v3_add(par_p, rp), pivot_helio), cam_off, fwd, right, up, focal, near_clip, vcx, vcy)
+            if ok && prev_ok && (i % 2 == 1) && sx >= mx + 2 && sx <= mx + mw - 2 && sy >= my + 38 && sy <= my + mh - 26 {
+                sdl.RenderLine(r, px0, py0, sx, sy)
+            }
+            px0, py0, prev_ok = sx, sy, ok
+        }
+    }
+
+    // Plot all tracked 3D objects
     plotted := 0
     for obj in ws.u.objects {
         if !obj.alive { continue }
-        if local_only && obj.orbit.parent != center_body { continue }
+        if local_only && obj.orbit.parent != center_body && obj.id != ws.selected_obj_id { continue }
         op, _ := sim.kepler_heliocentric_state(obj.orbit, ws.u.now_s)
-        rel := sim.v3_sub(op, c_pos)
-        sx := cx + f32(rel.x / km_per_px)
-        sy := cy - f32(rel.y / km_per_px)
-        if sx < mx + 4 || sx > mx + mw - 4 || sy < my + 4 || sy > my + mh - 4 { continue }
+        sx, sy, _, ok := project_3d(sim.v3_sub(op, pivot_helio), cam_off, fwd, right, up, focal, near_clip, vcx, vcy)
+        if !ok || sx < mx + 4 || sx > mx + mw - 4 || sy < my + 68 || sy > my + mh - 30 { continue }
         plotted += 1
         col := kind_color(obj.kind)
         is_sel := obj.id == ws.selected_obj_id
 
-        #partial switch obj.kind {
-        case .Player_Probe:
-            draw_diamond(r, sx, sy, 5, col, true)
-            if obj.owner_agency == ws.ag.id {
-                draw_text(r, sx + 7, sy - 4, obj.designation, COL_GREEN)
+        if has_focus && obj.id == focus_obj.id && ws.cam_dist_km < 120.0 {
+            // 3D wireframe close-up spacecraft / station silhouette
+            stroke_rect(r, sx - 16, sy - 10, 32, 20, COL_TEXT)
+            stroke_rect(r, sx - 44, sy - 6, 26, 12, COL_DIM)
+            stroke_rect(r, sx + 18, sy - 6, 26, 12, COL_DIM)
+            set_col(r, COL_AMBER)
+            sdl.RenderLine(r, sx + 16, sy, sx + 64, sy)
+            draw_text(r, sx + 68, sy - 4, fmt.tprintf("+V %.2f km/s", sim.v3_len(focus_rel_v)), COL_AMBER)
+            draw_text(r, sx - 28, sy - 24, sim.universe_visible_name(&ws.u, ws.ag.id, obj), COL_TEXT)
+        } else {
+            #partial switch obj.kind {
+            case .Player_Probe:
+                draw_diamond(r, sx, sy, 4, col, true)
+                if obj.owner_agency == ws.ag.id && !is_sel {
+                    draw_text(r, sx + 7, sy - 4, obj.designation, COL_TEXT)
+                }
+            case .Space_Station:
+                fill_rect(r, sx - 2, sy - 2, 4, 4, col)
+                stroke_rect(r, sx - 5, sy - 5, 10, 10, col)
+            case .Unidentified_Object:
+                draw_diamond(r, sx, sy, 4, COL_AMBER, false)
+            case .Derelict_Spacecraft:
+                draw_diamond(r, sx, sy, 3.5, COL_DIM, false)
+            case .Comet:
+                set_col(r, col)
+                sdl.RenderLine(r, sx, sy, sx + 6, sy - 4)
+                fill_rect(r, sx - 1.5, sy - 1.5, 3, 3, col)
+            case .Artificial_Satellite:
+                fill_rect(r, sx - 1.5, sy - 1.5, 3, 3, obj.health_pct < 70 ? COL_AMBER : col)
+            case .Space_Debris:
+                fill_rect(r, sx - 1, sy - 1, 2, 2, COL_DIM)
+            case .Asteroid:
+                fill_rect(r, sx - 1, sy - 1, 2.5, 2.5, col)
+            case .Natural_Moon:
+                draw_circle(r, sx, sy, 5, COL_DIM, false, 16)
             }
-        case .Space_Station:
-            fill_rect(r, sx - 3, sy - 3, 6, 6, col)
-            stroke_rect(r, sx - 5, sy - 5, 10, 10, col)
-        case .Unidentified_Object:
-            draw_diamond(r, sx, sy, 4, COL_RED, false)
-        case .Derelict_Spacecraft:
-            draw_diamond(r, sx, sy, 4, col, false)
-        case .Comet:
-            set_col(r, col)
-            sdl.RenderLine(r, sx, sy, sx + 6, sy - 5)
-            fill_rect(r, sx - 2, sy - 2, 4, 4, col)
-        case .Artificial_Satellite:
-            fill_rect(r, sx - 2, sy - 2, 4, 4, col)
-        case .Space_Debris:
-            set_col(r, col)
-            sdl.RenderLine(r, sx - 1, sy, sx + 1, sy)
-            sdl.RenderLine(r, sx, sy - 1, sx, sy + 1)
-        case .Asteroid:
-            sz := obj.assay.platinum_ppm >= 100.0 ? f32(4.0) : f32(2.0)
-            fill_rect(r, sx - sz*0.5, sy - sz*0.5, sz, sz, obj.assay.platinum_ppm >= 100.0 ? COL_GREEN : col)
-        case .Natural_Moon:
-            draw_circle(r, sx, sy, 6, col, false, 16)
+            if is_sel {
+                stroke_rect(r, sx - 7, sy - 7, 14, 14, COL_TEXT)
+                vis := sim.universe_visible_name(&ws.u, ws.ag.id, obj)
+                draw_text(r, clamp(sx + 10, mx + 8, mx + mw - 120), clamp(sy - 14, my + 70, my + mh - 34), vis, COL_TEXT)
+            }
         }
-
-        if is_sel {
-            stroke_rect(r, sx - 9, sy - 9, 18, 18, COL_AMBER)
-            vis := sim.universe_visible_name(&ws.u, ws.ag.id, obj)
-            draw_text(r, clamp(sx + 12, mx + 8, mx + mw - 110), clamp(sy - 6, my + 8, my + mh - 18), vis, COL_AMBER)
-        }
-        if len(ws.map_hits) < 600 {
+        if len(ws.map_hits) < 800 {
             append(&ws.map_hits, struct{ x, y: f32, obj_id: u64 }{sx, sy, obj.id})
         }
     }
 
-    // Legend & plotted telemetry counter
-    draw_text(r, mx + 10, my + 8, fmt.tprintf("VIEW: %v  |  PLOTTED: %d / %d OBJECTS  |  SCALE: %.0f km/px",
-        ws.track_view, plotted, len(ws.u.objects), km_per_px), COL_DIM)
-    draw_text(r, mx + 10, my + mh - 16, "[SQ]=SAT  [DOT]=AST  [DIAMOND]=PRB/DER  [?]=UNID  [+]=DEB  [DBL-SQ]=STN", COL_DIM)
+    // Bottom viewport legend bar (exact match to reference: [] LAST FIX  |  - - PREDICTED  |  3D SCALE)
+    fill_rect(r, mx + 1, my + mh - 24, mw - 2, 23, COL_HEADER)
+    set_col(r, COL_BORDER)
+    sdl.RenderLine(r, mx, my + mh - 24, mx + mw, my + mh - 24)
+    draw_text(r, mx + 12, my + mh - 16, "[] LAST FIX", COL_TEXT)
+    draw_text(r, mx + 380, my + mh - 16, "- - PREDICTED", COL_AMBER)
+    draw_text(r, mx + mw - 328, my + mh - 16, fmt.tprintf("3D TRACKS: %d  DRAG=ORBIT  SCROLL=ZOOM", plotted), COL_DIM)
 
-    // Right Inspector Pane (932..1344, y 86..796)
-    draw_panel(r, 932, 86, 412, 420, "SELECTED TRACK INSPECTOR (FOG-OF-KNOWLEDGE)", COL_AMBER)
+    // Right Technical Telemetry Inspector Pane (964..1344, y 78..732)
+    draw_panel(r, 964, 78, 380, 652, "TELEMETRY INSPECTOR", COL_BORDER)
     if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
         vis_name := sim.universe_visible_name(&ws.u, ws.ag.id, obj^)
         know := sim.universe_get_knowledge(&ws.u, ws.ag.id, obj.id)
         e_pos, _ := sim.body_heliocentric_state(.Earth, ws.u.now_s)
-        o_pos, o_vel := sim.kepler_heliocentric_state(obj.orbit, ws.u.now_s)
-        dist_km := sim.v3_dist(e_pos, o_pos)
+        o_pos, _ := sim.kepler_heliocentric_state(obj.orbit, ws.u.now_s)
+        o_rp, o_rv := sim.kepler_to_state(obj.orbit, ws.u.now_s)
+        par := sim.SOLAR_BODIES[obj.orbit.parent]
+        alt_km := max(0.0, sim.v3_len(o_rp) - par.radius_km)
         lt_s := sim.light_time_seconds(e_pos, o_pos)
-        per_s := sim.kepler_period_s(obj.orbit)
+        per_h := sim.kepler_period_s(obj.orbit) / 3600.0
 
-        draw_text(r, 944, 122, fmt.tprintf("%s  [%s]", vis_name, know.level >= .Identified ? sim.object_kind_label(obj.kind) : "UNID"), COL_AMBER, 1.25)
-        draw_text(r, 944, 144, fmt.tprintf("KNOWLEDGE: %v   SIGMA: %.1f km", know.level, know.sigma_km), COL_CYAN)
-        draw_text(r, 944, 162, fmt.tprintf("PARENT:    %s   STATUS: %s", sim.SOLAR_BODIES[obj.orbit.parent].name, obj.alive ? "ACTIVE" : "DESTROYED"), COL_TEXT)
-        draw_text(r, 944, 180, fmt.tprintf("SEMI-MAJ:  %.1f km (%.3f AU)", obj.orbit.a_km, obj.orbit.a_km / sim.AU_KM), COL_TEXT)
-        draw_text(r, 944, 198, fmt.tprintf("ECC / INC: e=%.4f   i=%.2f deg", obj.orbit.e, obj.orbit.i_rad * sim.RAD2DEG), COL_TEXT)
-        draw_text(r, 944, 216, fmt.tprintf("PERIOD:    %.2f h (%.1f d)", per_s / 3600.0, per_s / sim.DAY_S), COL_TEXT)
-        draw_text(r, 944, 234, fmt.tprintf("EARTH RNG: %.0f km", dist_km), COL_TEXT)
-        draw_text(r, 944, 252, fmt.tprintf("1-WAY LT:  %.2f s (%.2f min)", lt_s, lt_s / 60.0), COL_CYAN)
-        draw_text(r, 944, 270, fmt.tprintf("SPEED:     %.2f km/s   MASS: %.0f kg", sim.v3_len(o_vel), obj.mass_kg), COL_DIM)
-        draw_text(r, 944, 288, fmt.tprintf("OWNER:     %s   HEALTH: %.0f%%", len(obj.owner_agency) > 0 ? obj.owner_agency : "UNCLAIMED", obj.health_pct), COL_DIM)
-        if know.level >= .Spectral_Assayed {
-            draw_text(r, 944, 308, fmt.tprintf("SPECTRA:   %s", sim.spectral_label(obj.spectral)), COL_GREEN)
-            draw_text(r, 944, 326, fmt.tprintf("ASSAY:     Pt %.1fppm | H2O %.1f%% | Fe %.1f%%", obj.assay.platinum_ppm, obj.assay.water_ice_pct, obj.assay.iron_pct), COL_GREEN)
+        draw_text(r, 978, 114, vis_name, COL_TEXT, 1.35)
+        st_lbl := has_focus && focus_obj.id == obj.id ? "3D LOCK" : (obj.health_pct < 70 ? "DEGRADED" : "LINK UP")
+        draw_text(r, 1256, 118, st_lbl, obj.health_pct < 70 ? COL_AMBER : COL_TEXT)
+        set_col(r, COL_BORDER)
+        sdl.RenderLine(r, 978, 138, 1330, 138)
+
+        draw_text(r, 978, 150, "Classification", COL_DIM)
+        draw_text(r, 1152, 150, know.level >= .Identified ? sim.object_kind_label(obj.kind) : "UNID", COL_TEXT)
+        draw_text(r, 978, 170, "Parent body", COL_DIM)
+        draw_text(r, 1152, 170, par.name, COL_TEXT)
+        draw_text(r, 978, 190, "Altitude", COL_DIM)
+        draw_text(r, 1152, 190, alt_km >= 1e6 ? fmt.tprintf("%.3f AU", alt_km / sim.AU_KM) : fmt.tprintf("%.1f km", alt_km), COL_TEXT)
+        draw_text(r, 978, 210, "Orbital speed", COL_DIM)
+        draw_text(r, 1152, 210, fmt.tprintf("%.2f km/s", sim.v3_len(o_rv)), COL_TEXT)
+        draw_text(r, 978, 230, "One-way delay", COL_DIM)
+        draw_text(r, 1152, 230, lt_s < 120 ? fmt.tprintf("%.1f s", lt_s) : fmt.tprintf("%.2f min", lt_s / 60.0), COL_TEXT)
+        draw_text(r, 978, 250, "Period / Sigma", COL_DIM)
+        draw_text(r, 1152, 250, fmt.tprintf("%.1fh / %.1fkm", per_h, know.sigma_km), COL_TEXT)
+        draw_text(r, 978, 270, "Bus integrity", COL_DIM)
+        draw_text(r, 1152, 270, fmt.tprintf("%.0f%%", obj.health_pct), obj.health_pct < 70 ? COL_AMBER : COL_TEXT)
+
+        set_col(r, COL_BORDER)
+        sdl.RenderLine(r, 978, 294, 1330, 294)
+        draw_text(r, 978, 304, fmt.tprintf("ACQUISITION  /  LVL %d OF 4", int(know.level)), COL_TEXT)
+
+        // Primary inverted-ivory CTA button matching SIMULATE UPLINK
+        is_f := has_focus && focus_obj.id == obj.id
+        add_btn(btns, 978, 326, 352, 34, is_f ? "RELEASE 3D FOLLOW" : "ZOOM TO TARGET IN 3D", "toggle_focus", true)
+        add_btn(btns, 978, 368, 172, 28, "OBSERVE / FIX",     "act_observe",  false)
+        add_btn(btns, 1158, 368, 172, 28, "CLASSIFY / ASSAY", "act_survey",   false)
+        add_btn(btns, 978, 404, 112, 26, "SPECTRA",           "jump_spectra", false)
+        add_btn(btns, 1098, 404, 112, 26, "TRAJECT",          "jump_traject", false)
+        add_btn(btns, 1218, 404, 112, 26, "DOSSIER",          "jump_catlog",  false)
+
+        // Station Log below
+        set_col(r, COL_BORDER)
+        sdl.RenderLine(r, 978, 444, 1330, 444)
+        draw_text(r, 978, 454, fmt.tprintf("STATION LOG  (%d EVENTS)", len(ws.u.events)), COL_DIM)
+        if len(ws.u.events) == 0 {
+            draw_wrapped(r, 978, 476, "No anomalies logged yet. Click Step forward (+12h) below to observe collisions and gravity encounters.", COL_DIM, 42, 15.0, 4)
         } else {
-            draw_text(r, 944, 308, "SPECTRA:   [UNSURVEYED -- RUN OBSERVE/SPECTRA]", COL_DIM)
-        }
-
-        // Quick action buttons right inside TRACK
-        add_btn(btns, 944, 356, 188, 28, "OBSERVE / REFINE",   "act_observe",  false, COL_CYAN)
-        add_btn(btns, 1140, 356, 192, 28, "CLASSIFY / SURVEY", "act_survey",   false, COL_GREEN)
-        add_btn(btns, 944, 392, 188, 28, "OPEN IN SPECTRA",    "jump_spectra", false, COL_PURPLE)
-        add_btn(btns, 1140, 392, 192, 28, "PLAN IN TRAJECT",   "jump_traject", false, COL_AMBER)
-        add_btn(btns, 944, 428, 388, 28, "INSPECT FULL DOSSIER IN CATLOG", "jump_catlog", false, COL_BORDER_HI)
-    }
-
-    // Bottom-Right Live Overnight Event Feed
-    draw_panel(r, 932, 516, 412, 280, "UNSCRIPTED ANOMALY & TELEMETRY FEED", COL_GREEN)
-    if len(ws.u.events) == 0 {
-        draw_text(r, 944, 554, "No overnight anomalies yet.", COL_DIM)
-        draw_wrapped(r, 944, 574, "Click +12H or +90D above to watch collisions, asteroid gravity encounters, and transfers unfold.", COL_TEXT, 48, 15.0)
-    } else {
-        start := max(0, len(ws.u.events) - 5)
-        ey := f32(550)
-        for i := len(ws.u.events) - 1; i >= start; i -= 1 {
-            ev := ws.u.events[i]
-            ec := ev.kind == .Satellite_Collision ? COL_RED : (ev.kind == .Platinum_Discovery ? COL_GREEN : COL_AMBER)
-            draw_text(r, 944, ey, fmt.tprintf("#%d %s", ev.seq, ev.headline[:min(len(ev.headline), 43)]), ec)
-            draw_text(r, 944, ey + 14, ev.detail[:min(len(ev.detail), 46)], COL_DIM)
-            ey += 44
+            start := max(0, len(ws.u.events) - 5)
+            ey := f32(476)
+            for i := len(ws.u.events) - 1; i >= start; i -= 1 {
+                ev := ws.u.events[i]
+                ec := ev.kind == .Satellite_Collision ? COL_RED : (ev.kind == .Gravity_Perturbation ? COL_AMBER : COL_TEXT)
+                draw_text(r, 978, ey, fmt.tprintf("#%d %s", ev.seq, ev.headline[:min(len(ev.headline), 39)]), ec)
+                draw_text(r, 978, ey + 14, ev.detail[:min(len(ev.detail), 42)], COL_DIM)
+                ey += 44
+            }
         }
     }
 }
@@ -279,7 +472,7 @@ render_track :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button)
 // APP 2: CATLOG -- Searchable Celestial Object Database (All 9 Classes)
 // =========================================================================
 render_catlog :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 86, 860, 710, "CATLOG // SOLAR SYSTEM OBJECT DATABASE (ALL 9 TRACKED CLASSES)", COL_CYAN)
+    draw_panel(r, 16, 78, 860, 652, "CATLOG // SOLAR SYSTEM OBJECT DATABASE (ALL 9 TRACKED CLASSES)", COL_CYAN)
 
     // Filter pills
     filters := []struct{ f: int, lbl, id: string }{
@@ -307,7 +500,7 @@ render_catlog :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         append(&matched, idx)
     }
 
-    per_page :: 22
+    per_page :: 19
     max_page := max(0, (len(matched) - 1) / per_page)
     ws.catlog_page = clamp(ws.catlog_page, 0, max_page)
     start := ws.catlog_page * per_page
@@ -318,10 +511,10 @@ render_catlog :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         obj := ws.u.objects[matched[mi]]
         is_sel := obj.id == ws.selected_obj_id
         if is_sel {
-            fill_rect(r, 26, ry - 2, 840, 24, Color{34, 52, 68, 255})
-            stroke_rect(r, 26, ry - 2, 840, 24, COL_AMBER)
+            fill_rect(r, 26, ry - 2, 840, 24, COL_TEXT)
+            stroke_rect(r, 26, ry - 2, 840, 24, COL_TEXT)
         } else if (mi - start) % 2 == 1 {
-            fill_rect(r, 26, ry - 2, 840, 24, Color{14, 19, 26, 255})
+            fill_rect(r, 26, ry - 2, 840, 24, Color{16, 19, 21, 255})
         }
         vis := sim.universe_visible_name(&ws.u, ws.ag.id, obj)
         know := sim.universe_get_knowledge(&ws.u, ws.ag.id, obj.id)
@@ -330,16 +523,16 @@ render_catlog :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
             obj.id, vis[:min(len(vis), 15)], cls,
             sim.SOLAR_BODIES[obj.orbit.parent].name[:min(len(sim.SOLAR_BODIES[obj.orbit.parent].name), 8)],
             obj.orbit.a_km, obj.orbit.e, know.level, obj.health_pct)
-        draw_text(r, 34, ry + 5, row, is_sel ? COL_AMBER : kind_color(obj.kind))
+        draw_text(r, 34, ry + 5, row, is_sel ? COL_BG : kind_color(obj.kind))
         add_btn(btns, 780, ry, 78, 20, "SELECT", fmt.tprintf("sel_%d", obj.id), is_sel, COL_BORDER_HI)
         ry += 26
     }
 
-    draw_text(r, 34, 768, fmt.tprintf("MATCHING OBJECTS: %d   |   PAGE %d / %d   |   200 ASTRA-6.3 DOSSIERS LOADED",
+    draw_text(r, 34, 706, fmt.tprintf("MATCHING OBJECTS: %d   |   PAGE %d / %d   |   200 ASTRA-6.3 DOSSIERS LOADED",
         len(matched), ws.catlog_page + 1, max_page + 1), COL_DIM)
 
     // Right Dossier & Direct Action Panel
-    draw_panel(r, 888, 86, 456, 710, "INTELLIGENCE DOSSIER & OBJECT OPERATIONS", COL_AMBER)
+    draw_panel(r, 888, 78, 456, 652, "INTELLIGENCE DOSSIER & OBJECT OPERATIONS", COL_AMBER)
     if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
         vis := sim.universe_visible_name(&ws.u, ws.ag.id, obj^)
         know := sim.universe_get_knowledge(&ws.u, ws.ag.id, obj.id)
@@ -414,22 +607,22 @@ render_catlog :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
 // APP 3: FLIGHT -- Active Fleet Command, Light-Time Telemetry & Autonomy
 // =========================================================================
 render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 86, 460, 710, "FLIGHT // AGENCY SPACECRAFT FLEET", COL_GREEN)
-    y := f32(124)
+    draw_panel(r, 16, 78, 460, 652, "FLIGHT // AGENCY SPACECRAFT FLEET", COL_GREEN)
+    y := f32(114)
     for obj in ws.u.objects {
         if !obj.alive || obj.owner_agency != ws.ag.id { continue }
         is_sel := obj.id == ws.selected_probe_id
-        fill_rect(r, 28, y, 436, 62, is_sel ? Color{26, 48, 38, 255} : COL_BG)
-        stroke_rect(r, 28, y, 436, 62, is_sel ? COL_GREEN : COL_BORDER)
-        draw_text(r, 38, y + 8, fmt.tprintf("%s  [%s]  Parent: %s", obj.designation, sim.object_kind_label(obj.kind), sim.SOLAR_BODIES[obj.orbit.parent].name), COL_GREEN)
-        draw_text(r, 38, y + 26, fmt.tprintf("a=%.0f km   dv=%.0f m/s   Health=%.0f%%", obj.orbit.a_km, obj.dv_budget_ms, obj.health_pct), COL_TEXT)
+        fill_rect(r, 28, y, 436, 62, is_sel ? COL_PANEL_ALT : COL_BG)
+        stroke_rect(r, 28, y, 436, 62, is_sel ? COL_TEXT : COL_BORDER)
+        draw_text(r, 38, y + 8, fmt.tprintf("%s  [%s]  Parent: %s", obj.designation, sim.object_kind_label(obj.kind), sim.SOLAR_BODIES[obj.orbit.parent].name), COL_TEXT)
+        draw_text(r, 38, y + 26, fmt.tprintf("a=%.0f km   dv=%.0f m/s   Health=%.0f%%", obj.orbit.a_km, obj.dv_budget_ms, obj.health_pct), COL_DIM)
         draw_text(r, 38, y + 44, fmt.tprintf("Relay: %s   Transponder: %s", obj.is_relay ? "ACTIVE" : "NONE", obj.transponder_sig), COL_DIM)
         add_btn(btns, 382, y + 18, 72, 24, "CMD", fmt.tprintf("prb_%d", obj.id), is_sel, COL_GREEN)
         y += 70
-        if y > 720 { break }
+        if y > 650 { break }
     }
 
-    draw_panel(r, 488, 86, 856, 360, "LIGHT-TIME TELEMETRY & AUTONOMOUS FLIGHT RULES", COL_CYAN)
+    draw_panel(r, 488, 78, 856, 352, "LIGHT-TIME TELEMETRY & AUTONOMOUS FLIGHT RULES", COL_CYAN)
     if prb, ok := sim.universe_find_object(&ws.u, ws.selected_probe_id); ok {
         e_p, _ := sim.body_heliocentric_state(.Earth, ws.u.now_s)
         p_p, p_v := sim.kepler_heliocentric_state(prb.orbit, ws.u.now_s)
@@ -453,11 +646,11 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         add_btn(btns, 1012, 360, 240, 32, "PING OTHER PLAYER PROBE", "act_coop",     false, COL_CYAN)
     }
 
-    draw_panel(r, 488, 458, 856, 338, "ACTIVE INTERPLANETARY & ORBITAL TRANSFERS (REAL-TIME OFFLINE QUEUE)", COL_AMBER)
+    draw_panel(r, 488, 440, 856, 290, "ACTIVE INTERPLANETARY & ORBITAL TRANSFERS (REAL-TIME OFFLINE QUEUE)", COL_AMBER)
     if len(ws.es.transfers) == 0 {
-        draw_text(r, 504, 498, "No transfers scheduled yet. Open 4:TRAJECT to plot a Lunar, Mars, Belt, or Jupiter transfer.", COL_DIM)
+        draw_text(r, 504, 478, "No transfers scheduled yet. Open 4:TRAJECT to plot a Lunar, Mars, Belt, or Jupiter transfer.", COL_DIM)
     } else {
-        ty := f32(496)
+        ty := f32(476)
         for tr in ws.es.transfers {
             rem_d := max(0.0, f64(tr.arrive_s - ws.u.now_s) / sim.DAY_S)
             tot_d := max(0.01, f64(tr.arrive_s - tr.depart_s) / sim.DAY_S)
@@ -467,7 +660,7 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
                 tr.completed ? "ARRIVED" : "IN TRANSIT", rem_d, tr.dv_depart_ms, tr.dv_capture_ms)
             draw_bar(r, 504, ty, 824, 24, prog, tr.completed ? COL_GREEN : COL_AMBER, lbl)
             ty += 32
-            if ty > 760 { break }
+            if ty > 690 { break }
         }
     }
 }
@@ -476,11 +669,11 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
 // APP 4: TRAJECT -- Orbital Maneuver & Interplanetary Transfer Planner
 // =========================================================================
 render_traject :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 86, 760, 710, "TRAJECT // HOHMANN & PATCHED-CONIC TRANSFER VISUALIZER", COL_AMBER)
+    draw_panel(r, 16, 78, 760, 652, "TRAJECT // HOHMANN & PATCHED-CONIC TRANSFER VISUALIZER", COL_AMBER)
     cx :: f32(396)
-    cy :: f32(436)
-    fill_rect(r, 28, 122, 736, 660, COL_BG)
-    stroke_rect(r, 28, 122, 736, 660, COL_BORDER)
+    cy :: f32(414)
+    fill_rect(r, 28, 114, 736, 602, COL_BG)
+    stroke_rect(r, 28, 114, 736, 602, COL_BORDER)
 
     r1 := sim.SOLAR_BODIES[.Earth].orbit.a_km
     r2 := ws.traject_dest == .Moon ? 384_400.0 : sim.SOLAR_BODIES[ws.traject_dest].orbit.a_km
@@ -516,7 +709,7 @@ render_traject :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
         sim.SOLAR_BODIES[parent].name), COL_AMBER)
 
     // Right Planner Controls
-    draw_panel(r, 788, 86, 556, 710, "MANEUVER PARAMETERS & PROPELLANT CHECK", COL_CYAN)
+    draw_panel(r, 788, 78, 556, 652, "MANEUVER PARAMETERS & PROPELLANT CHECK", COL_CYAN)
     draw_text(r, 804, 124, "SELECT DESTINATION TARGET:", COL_AMBER)
     dests := []struct{ b: sim.Body_ID, lbl, id: string }{
         {.Earth,   "EARTH GEO", "td_geo"},
@@ -564,12 +757,12 @@ render_traject :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
 // APP 5: SPECTRA -- Signal Decoding & Material Assay Workbench
 // =========================================================================
 render_spectra :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 86, 820, 710, "SPECTRA // OPTICAL REFLECTANCE & RF TRANSPONDER ANALYZER", COL_PURPLE)
+    draw_panel(r, 16, 78, 820, 652, "SPECTRA // OPTICAL REFLECTANCE & RF TRANSPONDER ANALYZER", COL_PURPLE)
 
     gx :: f32(34)
-    gy :: f32(130)
+    gy :: f32(114)
     gw :: f32(784)
-    gh :: f32(310)
+    gh :: f32(290)
     fill_rect(r, gx, gy, gw, gh, COL_BG)
     stroke_rect(r, gx, gy, gw, gh, COL_BORDER_HI)
 
@@ -616,14 +809,14 @@ render_spectra :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
             draw_text(r, 34, 502, "[RAW UNCALIBRATED SPECTRUM -- OBSERVE & RUN ASSAY TO DECODE COMPOSITION]", COL_RED)
         }
 
-        add_btn(btns, 34, 728, 250, 34, "RUN SPECTRAL ASSAY / CLASSIFY", "act_survey", false, COL_GREEN)
-        add_btn(btns, 298, 728, 250, 34, "SELL SCIENCE PACKAGE (+$120k)", "act_sell_sci", false, COL_AMBER)
-        add_btn(btns, 562, 728, 250, 34, "EXTRACT ORE (24h MINE)", "act_mine", false, COL_CYAN)
+        add_btn(btns, 34, 682, 250, 32, "RUN SPECTRAL ASSAY / CLASSIFY", "act_survey", false, COL_GREEN)
+        add_btn(btns, 298, 682, 250, 32, "SELL SCIENCE PACKAGE (+$120k)", "act_sell_sci", false, COL_AMBER)
+        add_btn(btns, 562, 682, 250, 32, "EXTRACT ORE (24h MINE)", "act_mine", false, COL_CYAN)
     }
 
-    draw_panel(r, 848, 86, 496, 710, "SIGNAL & TRANSPONDER LIBRARY (30 ASTRA-6.3 PROFILES)", COL_CYAN)
-    sy := f32(124)
-    for i in 0..<min(14, len(sim.SPECTRAL_PROFILES)) {
+    draw_panel(r, 848, 78, 496, 652, "SIGNAL & TRANSPONDER LIBRARY (30 ASTRA-6.3 PROFILES)", COL_CYAN)
+    sy := f32(114)
+    for i in 0..<min(13, len(sim.SPECTRAL_PROFILES)) {
         sp := sim.SPECTRAL_PROFILES[i]
         draw_text(r, 860, sy, fmt.tprintf("%-16s  %-22s  %.2fx", sp.signature_code[:min(len(sp.signature_code), 16)], sp.band[:min(len(sp.band), 22)], sp.value_mult), COL_AMBER)
         draw_text(r, 860, sy + 14, sp.diagnostic[:min(len(sp.diagnostic), 58)], COL_DIM)
@@ -636,7 +829,7 @@ render_spectra :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
 // =========================================================================
 render_launch :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
     m := sim.evaluate_blueprint(&ws.u, ws.ag.id, ws.launch_bp, ws.launch_target)
-    draw_panel(r, 16, 86, 820, 710, "LAUNCH // MODULAR SPACECRAFT ASSEMBLY BAY (P.O.S. CERTIFIED)", COL_GREEN)
+    draw_panel(r, 16, 78, 820, 652, "LAUNCH // MODULAR SPACECRAFT ASSEMBLY BAY (P.O.S. CERTIFIED)", COL_GREEN)
 
     draw_text(r, 32, 122, "1. SPACECRAFT BUS CHASSIS:", COL_AMBER)
     buses := []struct{ b: sim.Bus_Class, lbl, id: string }{
@@ -705,11 +898,11 @@ render_launch :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         m.relay_discount_pct, fmt_money(m.final_cost_usd), fmt_money(ws.ag.funds_usd)), COL_GREEN)
 
     can_launch := m.fits_launcher && ws.ag.funds_usd >= m.final_cost_usd
-    add_btn(btns, 32, 656, 360, 42, "DEPLOY SPACECRAFT TO EARTH LEO", "exec_launch", can_launch, COL_GREEN)
-    draw_wrapped(r, 32, 718, ws.last_message, COL_AMBER, 94, 15.0, 4)
+    add_btn(btns, 32, 652, 360, 38, "DEPLOY SPACECRAFT TO EARTH LEO", "exec_launch", can_launch, COL_GREEN)
+    draw_wrapped(r, 32, 698, ws.last_message, COL_DIM, 94, 14.0, 2)
 
     // Right Blueprint Schematic Wireframe
-    draw_panel(r, 848, 86, 496, 710, "VEHICLE SCHEMATIC & READINESS", COL_CYAN)
+    draw_panel(r, 848, 78, 496, 652, "VEHICLE SCHEMATIC & READINESS", COL_CYAN)
     scx :: f32(1096)
     scy :: f32(360)
     fill_rect(r, 864, 124, 464, 440, COL_BG)
@@ -735,7 +928,7 @@ render_launch :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
 // APP 7: NETWORK -- Ground Stations, Light-Time & Shared Player Relays
 // =========================================================================
 render_network :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 86, 650, 710, "NETWORK // SOLAR SYSTEM RELAY TOPOLOGY & LIGHT-TIME", COL_CYAN)
+    draw_panel(r, 16, 78, 650, 652, "NETWORK // SOLAR SYSTEM RELAY TOPOLOGY & LIGHT-TIME", COL_CYAN)
     // Ground stations
     draw_text(r, 30, 122, "AGENCY GROUND STATIONS:", COL_AMBER)
     gy := f32(142)
@@ -766,8 +959,8 @@ render_network :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
     draw_wrapped(r, 30, 560, "Deploying or linking into shared player relays cuts mission launch & telemetry costs across the Solar System.", COL_DIM, 72, 15.0, 3)
 
     // Right Pane: Active Relay Directory (Player + NPC + Stations)
-    draw_panel(r, 678, 86, 666, 710, "ACTIVE PUBLIC & AGENCY RELAY DIRECTORY", COL_GREEN)
-    ry := f32(124)
+    draw_panel(r, 678, 78, 666, 652, "ACTIVE PUBLIC & AGENCY RELAY DIRECTORY", COL_GREEN)
+    ry := f32(114)
     draw_text(r, 690, ry, "RELAY DESIGNATION   OWNER AGENCY      ZONE      DISCOUNT   RANGE", COL_AMBER)
     ry += 22
     shown := 0
@@ -778,10 +971,10 @@ render_network :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
             obj.owner_agency[:min(len(obj.owner_agency), 16)],
             sim.SOLAR_BODIES[obj.orbit.parent].name[:min(len(sim.SOLAR_BODIES[obj.orbit.parent].name), 8)],
             obj.relay_fee_discount_pct, obj.relay_range_km / 1e6),
-            obj.owner_agency == ws.ag.id ? COL_GREEN : COL_CYAN)
+            obj.owner_agency == ws.ag.id ? COL_GREEN : COL_TEXT)
         ry += 20
         shown += 1
-        if shown >= 29 { break }
+        if shown >= 26 { break }
     }
 }
 
@@ -789,7 +982,7 @@ render_network :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
 // APP 8: AGENCY -- Treasury, Contracts, Personnel & Orbital Stations
 // =========================================================================
 render_agency :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 86, 520, 360, "AGENCY // FINANCES & PERSONNEL", COL_GREEN)
+    draw_panel(r, 16, 78, 520, 352, "AGENCY // FINANCES & PERSONNEL", COL_GREEN)
     draw_text(r, 30, 124, fmt.tprintf("%s  [%s]", ws.ag.name, ws.ag.id), COL_AMBER, 1.25)
     draw_text(r, 30, 152, fmt.tprintf("TREASURY:        %s", fmt_money(ws.ag.funds_usd)), COL_GREEN)
     draw_text(r, 30, 172, fmt.tprintf("DAILY BURN:     -%s / day", fmt_money(ws.ag.daily_burn_usd)), COL_RED)
@@ -812,8 +1005,8 @@ render_agency :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
     }
 
     // Bottom-Left: Space Stations Infrastructure
-    draw_panel(r, 16, 458, 520, 338, "ORBITAL STATIONS & MANUFACTURING", COL_CYAN)
-    sy := f32(494)
+    draw_panel(r, 16, 440, 520, 290, "ORBITAL STATIONS & MANUFACTURING", COL_CYAN)
+    sy := f32(474)
     for obj in ws.u.objects {
         if !obj.alive || obj.kind != .Space_Station { continue }
         draw_text(r, 28, sy, fmt.tprintf("%-16s %-7s H:%d F:%d R:%d C:%d Sup:%3.0f%%",
@@ -822,27 +1015,27 @@ render_agency :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
             obj.modules.hab, obj.modules.fuel_depot, obj.modules.refinery, obj.modules.comms_hub, obj.modules.supply_pct),
             obj.owner_agency == ws.ag.id ? COL_GREEN : COL_TEXT)
         sy += 18
-        if sy > 720 { break }
+        if sy > 666 { break }
     }
-    add_btn(btns, 28, 744, 240, 32, "BUILD LEO STATION ($2M)", "act_build_stn", ws.ag.funds_usd >= 2_000_000, COL_CYAN)
-    add_btn(btns, 280, 744, 240, 32, "EXPAND STATION REFINERY", "act_expand_stn", false, COL_AMBER)
+    add_btn(btns, 28, 686, 240, 30, "BUILD LEO STATION ($2M)", "act_build_stn", ws.ag.funds_usd >= 2_000_000, COL_CYAN)
+    add_btn(btns, 280, 686, 240, 30, "EXPAND STATION REFINERY", "act_expand_stn", false, COL_AMBER)
 
     // Right Pane: Government & Commercial Contract Board
-    draw_panel(r, 548, 86, 796, 710, "GOVERNMENT & COMMERCIAL CONTRACT BOARD", COL_AMBER)
-    cy := f32(124)
+    draw_panel(r, 548, 78, 796, 652, "GOVERNMENT & COMMERCIAL CONTRACT BOARD", COL_AMBER)
+    cy := f32(114)
     for c, idx in ws.ag.contracts {
-        fill_rect(r, 562, cy, 768, 92, COL_BG)
-        stroke_rect(r, 562, cy, 768, 92, c.completed ? COL_GREEN : (c.accepted ? COL_CYAN : COL_BORDER))
-        draw_text(r, 574, cy + 10, fmt.tprintf("#%d  %s   [%s]", c.id, c.title, c.client), COL_AMBER)
-        draw_text(r, 574, cy + 30, c.brief[:min(len(c.brief), 88)], COL_TEXT)
+        fill_rect(r, 562, cy, 768, 90, COL_BG)
+        stroke_rect(r, 562, cy, 768, 90, c.completed ? COL_GREEN : (c.accepted ? COL_TEXT : COL_BORDER))
+        draw_text(r, 574, cy + 10, fmt.tprintf("#%d  %s   [%s]", c.id, c.title, c.client), COL_TEXT)
+        draw_text(r, 574, cy + 30, c.brief[:min(len(c.brief), 88)], COL_DIM)
         draw_text(r, 574, cy + 52, fmt.tprintf("REWARD: %s   |   TARGET OBJ #%d   |   STATUS: %s",
             fmt_money(c.reward_usd), c.target_id, c.completed ? "PAID" : (c.accepted ? "ACTIVE" : "OPEN")), COL_GREEN)
         if !c.completed {
             add_btn(btns, 1140, cy + 48, 176, 28, c.accepted ? "COMPLETE & CLAIM" : "ACCEPT CONTRACT",
                 fmt.tprintf("ctr_%d", idx), c.accepted, c.accepted ? COL_GREEN : COL_CYAN)
         }
-        cy += 102
-        if cy > 720 { break }
+        cy += 98
+        if cy > 650 { break }
     }
 }
 
@@ -850,36 +1043,36 @@ render_agency :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
 // APP 9: ARCHIVE -- Unscripted Overnight Events, Discoveries & Rival Agencies
 // =========================================================================
 render_archive :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 86, 820, 710, "ARCHIVE // UNSCRIPTED UNIVERSE EVENT LOG & MISSION RECORDS", COL_AMBER)
-    add_btn(btns, 30, 118, 190, 26, "SAVE UNIVERSE TO SQLITE", "act_save_db", false, COL_GREEN)
-    add_btn(btns, 232, 118, 180, 26, "SIMULATE +12H OVERNIGHT", "step_12h", false, COL_AMBER)
-    add_btn(btns, 424, 118, 180, 26, "SIMULATE +90D TRANSIT",   "step_90d", false, COL_RED)
+    draw_panel(r, 16, 78, 820, 652, "ARCHIVE // UNSCRIPTED UNIVERSE EVENT LOG & MISSION RECORDS", COL_AMBER)
+    add_btn(btns, 30, 110, 190, 24, "SAVE UNIVERSE TO SQLITE", "act_save_db", false, COL_GREEN)
+    add_btn(btns, 232, 110, 180, 24, "SIMULATE +12H OVERNIGHT", "step_12h", false, COL_AMBER)
+    add_btn(btns, 424, 110, 180, 24, "SIMULATE +90D TRANSIT",   "step_90d", false, COL_RED)
 
-    ey := f32(158)
+    ey := f32(146)
     if len(ws.u.events) == 0 {
         draw_text(r, 32, ey, "No emergent events logged yet. Advance simulation time or perform operations.", COL_DIM)
     } else {
-        start := max(0, len(ws.u.events) - 12)
+        start := max(0, len(ws.u.events) - 11)
         for i := len(ws.u.events) - 1; i >= start; i -= 1 {
             ev := ws.u.events[i]
-            ec := ev.kind == .Satellite_Collision ? COL_RED : (ev.kind == .Platinum_Discovery || ev.kind == .Deep_Space_Arrival ? COL_GREEN : COL_AMBER)
+            ec := ev.kind == .Satellite_Collision ? COL_RED : (ev.kind == .Gravity_Perturbation ? COL_AMBER : COL_TEXT)
             fill_rect(r, 28, ey, 796, 44, COL_BG)
             stroke_rect(r, 28, ey, 796, 44, COL_BORDER)
             draw_text(r, 38, ey + 6, fmt.tprintf("EV#%03d T+%dd [%v] %s",
                 ev.seq, (ev.occurred_s - ws.u.epoch_s) / 86400, ev.kind, ev.headline[:min(len(ev.headline), 54)]), ec)
-            draw_text(r, 38, ey + 24, ev.detail[:min(len(ev.detail), 90)], COL_TEXT)
+            draw_text(r, 38, ey + 24, ev.detail[:min(len(ev.detail), 90)], COL_DIM)
             ey += 50
         }
     }
 
     // Right Pane: Rival & Cooperative Space Agencies (from Astra 6.3 dossiers!)
-    draw_panel(r, 848, 86, 496, 710, "KNOWN SPACE AGENCIES & RELAY CONSORTIA (0RB1T.DEV)", COL_CYAN)
-    ay := f32(124)
+    draw_panel(r, 848, 78, 496, 652, "KNOWN SPACE AGENCIES & RELAY CONSORTIA (0RB1T.DEV)", COL_CYAN)
+    ay := f32(114)
     for ag_p in sim.RIVAL_AGENCIES {
-        draw_text(r, 860, ay, fmt.tprintf("%-10s %s", ag_p.callsign[:min(len(ag_p.callsign), 10)], ag_p.full_name[:min(len(ag_p.full_name), 38)]), COL_AMBER)
-        draw_text(r, 860, ay + 14, fmt.tprintf(" Focus: %s", ag_p.specialty[:min(len(ag_p.specialty), 48)]), COL_CYAN)
+        draw_text(r, 860, ay, fmt.tprintf("%-10s %s", ag_p.callsign[:min(len(ag_p.callsign), 10)], ag_p.full_name[:min(len(ag_p.full_name), 38)]), COL_TEXT)
+        draw_text(r, 860, ay + 14, fmt.tprintf(" Focus: %s", ag_p.specialty[:min(len(ag_p.specialty), 48)]), COL_DIM)
         draw_text(r, 860, ay + 28, fmt.tprintf(" Relay: %s", ag_p.relay_policy[:min(len(ag_p.relay_policy), 48)]), COL_DIM)
         ay += 52
-        if ay > 750 { break }
+        if ay > 680 { break }
     }
 }

@@ -12,22 +12,22 @@ Color :: struct {
     r, g, b, a: u8,
 }
 
-// Wonderfully outdated, restricted-access aerospace workstation palette (phosphor amber/cyan/green on deep slate).
-// Every status is also dual-encoded with distinct shapes, brackets, and text for full colorblind accessibility.
-COL_BG        :: Color{11, 15, 20, 255}
-COL_PANEL     :: Color{17, 23, 30, 255}
-COL_PANEL_ALT :: Color{24, 32, 42, 255}
-COL_HEADER    :: Color{15, 20, 27, 255}
-COL_BORDER    :: Color{62, 82, 102, 255}
-COL_BORDER_HI :: Color{122, 168, 206, 255}
-COL_TEXT      :: Color{226, 236, 244, 255}
-COL_DIM       :: Color{134, 154, 174, 255}
-COL_AMBER     :: Color{244, 188, 68, 255}
-COL_CYAN      :: Color{92, 214, 232, 255}
-COL_GREEN     :: Color{102, 226, 148, 255}
-COL_RED       :: Color{240, 104, 98, 255}
-COL_PURPLE    :: Color{186, 142, 236, 255}
-COL_GRID      :: Color{28, 38, 49, 255}
+// Austere archival aerospace monochrome palette (warm charcoal + paper ivory + surgical signal orange #E27D4C).
+// Color is retained strictly where functionally necessary (predicted trajectory, playhead, critical alerts).
+COL_BG        :: Color{10, 12, 13, 255}
+COL_PANEL     :: Color{22, 25, 27, 255}
+COL_PANEL_ALT :: Color{28, 32, 35, 255}
+COL_HEADER    :: Color{16, 18, 20, 255}
+COL_BORDER    :: Color{75, 80, 84, 255}
+COL_BORDER_HI :: Color{124, 129, 133, 255}
+COL_TEXT      :: Color{232, 230, 224, 255}
+COL_DIM       :: Color{124, 129, 133, 255}
+COL_AMBER     :: Color{226, 125, 76, 255}   // Surgical signal orange (#E27D4C)
+COL_CYAN      :: Color{208, 209, 205, 255}  // Archival silver-ivory
+COL_GREEN     :: Color{136, 181, 148, 255}  // Restrained muted sage (minimal functional use)
+COL_RED       :: Color{216, 90, 74, 255}    // Critical alert coral-red
+COL_PURPLE    :: Color{168, 171, 174, 255}  // Neutral mid-grey
+COL_GRID      :: Color{46, 50, 54, 255}
 
 Button :: struct {
     rect:   sdl.FRect,
@@ -89,10 +89,11 @@ draw_wrapped :: proc(r: ^sdl.Renderer, x, y: f32, text: string, col: Color, max_
 }
 
 draw_panel :: proc(r: ^sdl.Renderer, x, y, w, h: f32, title: string, accent := COL_BORDER) {
+    _ = accent
     fill_rect(r, x, y, w, h, COL_PANEL)
-    stroke_rect(r, x, y, w, h, accent)
-    fill_rect(r, x, y, w, 24, COL_PANEL_ALT)
-    set_col(r, accent)
+    stroke_rect(r, x, y, w, h, COL_BORDER)
+    fill_rect(r, x, y, w, 24, COL_HEADER)
+    set_col(r, COL_BORDER)
     sdl.RenderLine(r, x, y + 24, x + w, y + 24)
     draw_text(r, x + 10, y + 8, title, COL_TEXT)
 }
@@ -128,6 +129,39 @@ draw_filled_circle :: proc(r: ^sdl.Renderer, cx, cy, rad: f32, col: Color) {
     }
 }
 
+// High-contrast monochrome sunlit/shadowed sphere (Voyager / Apollo archival aesthetic)
+draw_shaded_sphere :: proc(r: ^sdl.Renderer, cx, cy, rad: f32) {
+    if rad < 2.0 {
+        draw_filled_circle(r, cx, cy, rad, COL_TEXT)
+        return
+    }
+    ri := int(rad)
+    for dy := -ri; dy <= ri; dy += 1 {
+        fy := f32(dy)
+        dx := math.sqrt(max(0.0, rad*rad - fy*fy))
+        // 3 tonal vertical bands across horizontal scanline: lit limb -> mid regolith -> terminator shadow
+        x0 := cx - dx
+        x1 := cx + dx
+        span := x1 - x0
+        if span < 1.0 { continue }
+        m1 := x0 + span * 0.42
+        m2 := x0 + span * 0.70
+        set_col(r, Color{196, 195, 190, 255})
+        sdl.RenderLine(r, x0, cy + fy, m1, cy + fy)
+        set_col(r, Color{118, 121, 122, 255})
+        sdl.RenderLine(r, m1, cy + fy, m2, cy + fy)
+        set_col(r, Color{24, 27, 29, 255})
+        sdl.RenderLine(r, m2, cy + fy, x1, cy + fy)
+    }
+    // Subtle monochrome crater rings on the lit hemisphere
+    if rad >= 18.0 {
+        draw_circle(r, cx - rad * 0.28, cy - rad * 0.14, rad * 0.18, Color{72, 76, 78, 255}, false, 20)
+        draw_circle(r, cx - rad * 0.08, cy + rad * 0.24, rad * 0.24, Color{58, 62, 64, 255}, false, 24)
+        draw_circle(r, cx - rad * 0.42, cy + rad * 0.16, rad * 0.12, Color{88, 92, 94, 255}, false, 16)
+    }
+    draw_circle(r, cx, cy, rad, Color{150, 152, 148, 255}, false, 64)
+}
+
 draw_diamond :: proc(r: ^sdl.Renderer, cx, cy, rad: f32, col: Color, filled := true) {
     set_col(r, col)
     if filled {
@@ -149,20 +183,23 @@ draw_bar :: proc(r: ^sdl.Renderer, x, y, w, h, frac: f32, fill_col: Color, label
     stroke_rect(r, x, y, w, h, COL_BORDER)
     fw := clamp(frac, 0.0, 1.0) * (w - 2)
     if fw > 1 {
-        fill_rect(r, x + 1, y + 1, fw, h - 2, fill_col)
+        bar_c := Color{u8(int(fill_col.r) / 3), u8(int(fill_col.g) / 3), u8(int(fill_col.b) / 3), 255}
+        fill_rect(r, x + 1, y + 1, fw, h - 2, bar_c)
     }
     draw_text(r, x + 6, y + (h - 8) * 0.5, label, COL_TEXT)
 }
 
-add_btn :: proc(btns: ^[dynamic]Button, x, y, w, h: f32, label, id: string, active := false, accent := COL_CYAN) {
+add_btn :: proc(btns: ^[dynamic]Button, x, y, w, h: f32, label, id: string, active := false, accent := COL_BORDER) {
     append(btns, Button{rect = {x, y, w, h}, label = label, active = active, accent = accent, id = id})
 }
 
 draw_button :: proc(r: ^sdl.Renderer, b: Button) {
-    bg := b.active ? b.accent : COL_PANEL_ALT
+    // Reference monochrome style: active / CTA buttons are inverted warm ivory; inactive are crisp dark bordered
+    bg := b.active ? COL_TEXT : COL_PANEL
     fg := b.active ? COL_BG : COL_TEXT
+    bdr := b.active ? COL_TEXT : COL_BORDER
     fill_rect(r, b.rect.x, b.rect.y, b.rect.w, b.rect.h, bg)
-    stroke_rect(r, b.rect.x, b.rect.y, b.rect.w, b.rect.h, b.active ? COL_TEXT : b.accent)
+    stroke_rect(r, b.rect.x, b.rect.y, b.rect.w, b.rect.h, bdr)
     tx := b.rect.x + max(5.0, (b.rect.w - f32(len(b.label)) * 8.0) * 0.5)
     ty := b.rect.y + (b.rect.h - 8.0) * 0.5
     draw_text(r, tx, ty, b.label, fg)

@@ -345,7 +345,8 @@
       const mine = i < 2;
       const owner = mine ? AGENCY_ID : `PLAYER-${String((i%8)+2).padStart(2,"0")}`;
       const parent = i===0 ? "Earth" : (i===1 ? "Sun" : (i<10 ? "Earth" : (i<16 ? "Mars" : "Jupiter")));
-      const a = parent==="Earth" ? rngRange(rng,7100,38000) : (parent==="Mars" ? rngRange(rng,4200,15000) : (parent==="Jupiter" ? rngRange(rng,520000,1950000) : (i===1 ? 2.38*AU_KM : rngRange(rng,1.1,4.8)*AU_KM)));
+      const rngA = rngRange(rng,7100,38000);
+      const a = parent==="Earth" ? (i===0 ? 6980 : rngA) : (parent==="Mars" ? rngRange(rng,4200,15000) : (parent==="Jupiter" ? rngRange(rng,520000,1950000) : (i===1 ? 2.38*AU_KM : rngRange(rng,1.1,4.8)*AU_KM)));
       const isRel = !mine && (i % 4 === 0);
       objects.push({
         id, designation: i===0 ? "WREN-01" : (i===1 ? "PROSPECTOR-1" : `PRB-${String(i+1).padStart(2,"0")}`),
