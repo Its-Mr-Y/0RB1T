@@ -16,7 +16,7 @@ Milestones below are proposed release targets. Check a box only after its demons
 | --- | --- | --- |
 | [T01 · Preview an order](GEMINI.md#t01-preview-an-order) *(done)* | Know why a transmission will succeed or fail before committing | Compare 87 s with 88 s. Show the cutoff, energy and expected return without disclosing any evidence. No save access. |
 | T02 · Plan the next orbit *(done)* | Choose the next instrument instead of accepting automatic alternation | Save one override for the next numbered orbit. Restart, verify the new instrument once, then return to the original schedule. A rejected edit leaves the current plan intact. |
-| T03 · Keep a flight journal | See what arrived while the console was closed | After eight simulated hours, open the same journal twice. Each completed observation appears once with its orbit, instrument, acquisition and receipt times. |
+| T03 · Keep a flight journal *(done)* | See what arrived while the console was closed | After eight simulated hours, open the same journal twice. Each completed observation appears once with its orbit, instrument, acquisition and receipt times. |
 
 T02 needs a versioned save contract before the first write. T03 needs stable observation identifiers before any rewards. Both changes must keep old flights readable.
 
@@ -24,9 +24,8 @@ T02 needs a versioned save contract before the first write. T03 needs stable obs
 
 - [x] Calculate circular motion. Rehearse camera, radio and rejected burst orders.
 - [x] Reconstruct an alternating flight from a local launch record.
-- [x] Complete T01: preview order timing, energy and rejections without save access or spoilers.
-- [ ] Complete T02 and T03. Retain the original launch record on migration and test interrupted writes.
-- [ ] Separate the mission clock from wall-clock reads. Add fixtures for a clock moving backward, exact orbit rollover and a long absence.
+- [x] Complete T01 through T03. Retain the original launch record on migration and test interrupted writes.
+- [x] Separate the mission clock from wall-clock reads. Add fixtures for a clock moving backward, exact orbit rollover and a long absence.
 - [ ] Run a real overnight Windows flight. Build and run the tests on Linux before claiming Linux support.
 
 **Exit demo** — Set a radio pass, close the console, return to a photograph and a recording, then explain why each was received when it was. Replay the same inputs with a controlled clock and match the journal.

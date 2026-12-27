@@ -4,7 +4,6 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:time"
 import "sim"
 
 SAVE :: sim.SAVE_FILE
@@ -85,8 +84,35 @@ report :: proc(sensor: Instrument, sent, now: int) {
     }
 }
 
+parse_clock_and_args :: proc(raw_args: []string, allocator := context.temp_allocator) -> (args: [dynamic]string, clk: sim.Clock) {
+    env_clk, ok := sim.env_or_wall_clock()
+    if !ok { fail("TELEMETRY_CLOCK must be a nonnegative Unix timestamp.") }
+    clk = env_clk
+    args = make([dynamic]string, 0, len(raw_args), allocator)
+    append(&args, raw_args[0])
+    i := 1
+    for i < len(raw_args) {
+        if raw_args[i] == "--at" {
+            if i + 1 >= len(raw_args) { fail("Expected a nonnegative Unix timestamp after --at.") }
+            v, ok_v := strconv.parse_i64_of_base(raw_args[i + 1], 10)
+            if !ok_v || v < 0 { fail("Expected a nonnegative Unix timestamp after --at.") }
+            clk = sim.fixed_clock(v)
+            i += 2
+            continue
+        }
+        append(&args, raw_args[i])
+        i += 1
+    }
+    return args, clk
+}
+
+format_offset :: proc(seconds: i64, allocator := context.temp_allocator) -> string {
+    return fmt.aprintf("T+%02d:%02d", seconds/60, seconds%60, allocator = allocator)
+}
+
 main :: proc() {
-    a := os.args
+    args, clk := parse_clock_and_args(os.args, context.temp_allocator)
+    a := args[:]
     fmt.println("T E L E M E T R Y   /   WREN-01   /   Precision Orbital Systems")
     if len(a) == 1 {
         fmt.println("Recover frame 43. Contact closes at 90 s. Uplink takes 2 s.")
@@ -96,6 +122,8 @@ main :: proc() {
         fmt.println("  telemetry launch camera          (or radio, one flight per folder)")
         fmt.println("  telemetry plan [camera|radio]    (view or override next orbit)")
         fmt.println("  telemetry status                 (return after 6 minutes)")
+        fmt.println("  telemetry journal                (durable log of delivered passes)")
+        fmt.println("  Optional: --at UNIX or TELEMETRY_CLOCK=UNIX for controlled-clock replay.")
         return
     }
     switch a[1] {
@@ -121,7 +149,7 @@ main :: proc() {
         if len(a) != 3 { fail("Usage: telemetry launch camera|radio") }
         sensor := instrument(a[2])
         if sensor == .Burst { fail("Burst exceeds the flight energy budget.") }
-        now := i64(time.time_to_unix(time.now()))
+        now := sim.read_clock(clk)
         err := sim.create_launch_record_v1(SAVE, now, sensor)
         if err == .Already_Exists { fail("Cannot create wren.flight. If already launched, use status.") }
         if err != .None { fail("Incomplete launch record. Inspect wren.flight.") }
@@ -131,12 +159,15 @@ main :: proc() {
         if len(a) != 2 && len(a) != 3 && len(a) != 4 {
             fail("Usage: telemetry plan [camera|radio|burst [SEND]]")
         }
-        now := i64(time.time_to_unix(time.now()))
+        now := sim.read_clock(clk)
         rec, load_err := sim.load_flight_record(SAVE)
         if load_err == .Not_Found { fail("No readable wren.flight here. Launch first.") }
         if load_err != .None { fail("Unrecognized flight record.") }
         defer sim.destroy_flight_record(&rec)
         if now < rec.epoch { fail("Invalid flight or system clock before launch.") }
+        if rec.last_clock > 0 && now < rec.last_clock {
+            fail(fmt.tprintf("Mission clock moved backward (%d < last recorded %d). Save untouched.", now, rec.last_clock))
+        }
         age := int(now - rec.epoch)
         summary := evaluate_flight(rec.first, rec.overrides[:], age)
         if len(a) == 2 {
@@ -171,14 +202,54 @@ main :: proc() {
         fmt.printf("Orbit %d returns to scheduled %v (%s).\n",
             updated.following_orbit.orbit, updated.following_orbit.sensor,
             updated.following_orbit.overridden ? "override" : "auto")
+    case "journal":
+        if len(a) != 2 { fail("Usage: telemetry journal") }
+        now := sim.read_clock(clk)
+        rec, load_err := sim.load_flight_record(SAVE)
+        if load_err == .Not_Found { fail("No readable wren.flight here. Launch first.") }
+        if load_err != .None { fail("Unrecognized flight record.") }
+        defer sim.destroy_flight_record(&rec)
+        added, sync_err := sim.sync_journal(&rec, now)
+        #partial switch sync_err {
+        case .Clock_Before_Launch:
+            fail("Invalid flight or system clock before launch.")
+        case .Clock_Moved_Backward:
+            fail(fmt.tprintf("Mission clock moved backward (%d < last recorded %d). Journal preserved.", now, rec.last_clock))
+        case .None:
+        case:
+            fail("Unable to synchronize flight journal.")
+        }
+        if added > 0 || rec.version == 1 || rec.last_clock == now {
+            if save_err := sim.save_flight_record_atomic(SAVE, &rec); save_err != .None {
+                fail("Failed to persist flight journal.")
+            }
+        }
+        fmt.printf("JOURNAL   %d delivered observation(s)   (%d new)\n", len(rec.journal), added)
+        for e in rec.journal {
+            orbit_epoch := rec.epoch + i64(orbit_start(e.orbit))
+            acq_rel := e.acquired_at - orbit_epoch
+            rcv_rel := e.received_at - orbit_epoch
+            fmt.printf("  %s   Orbit %d   %-6v   Acquired %d (%s)   Received %d (%s)   %d MiB   %d Wh   [%s]\n",
+                e.id, e.orbit, e.sensor,
+                e.acquired_at, format_offset(acq_rel),
+                e.received_at, format_offset(rcv_rel),
+                e.size_mib, e.charge_after, e.finding_code)
+        }
+        mr := sim.build_morning_report(rec)
+        fmt.printf("MORNING REPORT / %s\n", mr.headline)
+        fmt.printf("  Finding: %s\n", mr.finding)
+        fmt.printf("  Next:    %s\n", mr.next_action)
     case "status":
         if len(a) != 2 { fail("Usage: telemetry status") }
-        now := i64(time.time_to_unix(time.now()))
+        now := sim.read_clock(clk)
         rec, load_err := sim.load_flight_record(SAVE)
         if load_err == .Not_Found { fail("No readable wren.flight here. Launch first.") }
         if load_err != .None { fail("Unrecognized flight record.") }
         defer sim.destroy_flight_record(&rec)
         if now < rec.epoch { fail("Invalid flight or system clock before launch.") }
+        if rec.last_clock > 0 && now < rec.last_clock {
+            fail(fmt.tprintf("Mission clock moved backward (%d < last recorded %d). Check system clock.", now, rec.last_clock))
+        }
         age := int(now - rec.epoch)
         x, y := position(f64(age))
         s := evaluate_flight(rec.first, rec.overrides[:], age)

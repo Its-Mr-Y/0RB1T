@@ -21,19 +21,28 @@ Save_Error :: enum {
     Plan_Rejected_Orbit,
     Plan_Rejected_Send,
     Clock_Before_Launch,
+    Clock_Moved_Backward,
 }
 
 Flight_Record :: struct {
-    version:          int,
-    epoch:            i64,
-    first:            Instrument,
-    migrated_from_v1: bool,
-    overrides:        [dynamic]Orbit_Override,
+    version:           int,
+    epoch:             i64,
+    first:             Instrument,
+    migrated_from_v1:  bool,
+    last_clock:        i64,
+    atlas_north_notch: bool,
+    overrides:         [dynamic]Orbit_Override,
+    journal:           [dynamic]Journal_Entry,
 }
 
 destroy_flight_record :: proc(rec: ^Flight_Record) {
     delete(rec.overrides)
     rec.overrides = nil
+    for e in rec.journal {
+        delete(e.id)
+    }
+    delete(rec.journal)
+    rec.journal = nil
 }
 
 parse_flight_record :: proc(text: string, allocator := context.allocator) -> (rec: Flight_Record, err: Save_Error) {
@@ -61,6 +70,7 @@ parse_flight_record :: proc(text: string, allocator := context.allocator) -> (re
             epoch     = epoch,
             first     = sensor,
             overrides = make([dynamic]Orbit_Override, allocator),
+            journal   = make([dynamic]Journal_Entry, allocator),
         }
         return rec, .None
     }
@@ -75,6 +85,7 @@ parse_flight_record :: proc(text: string, allocator := context.allocator) -> (re
     has_first := false
     rec.version = 2
     rec.overrides = make([dynamic]Orbit_Override, allocator)
+    rec.journal = make([dynamic]Journal_Entry, allocator)
 
     for line in lines[1:] {
         clean := strings.trim_space(line)
@@ -118,6 +129,29 @@ parse_flight_record :: proc(text: string, allocator := context.allocator) -> (re
                 destroy_flight_record(&rec)
                 return {}, .Invalid_Format
             }
+        case "last_clock":
+            if len(fields) != 2 {
+                destroy_flight_record(&rec)
+                return {}, .Invalid_Format
+            }
+            v, ok := strconv.parse_i64_of_base(fields[1], 10)
+            if !ok || v < 0 {
+                destroy_flight_record(&rec)
+                return {}, .Invalid_Number
+            }
+            rec.last_clock = v
+        case "atlas_north_notch":
+            if len(fields) != 2 {
+                destroy_flight_record(&rec)
+                return {}, .Invalid_Format
+            }
+            switch fields[1] {
+            case "1": rec.atlas_north_notch = true
+            case "0": rec.atlas_north_notch = false
+            case:
+                destroy_flight_record(&rec)
+                return {}, .Invalid_Format
+            }
         case "override":
             if len(fields) != 4 {
                 destroy_flight_record(&rec)
@@ -141,6 +175,43 @@ parse_flight_record :: proc(text: string, allocator := context.allocator) -> (re
                 }
             }
             append(&rec.overrides, Orbit_Override{orbit = orb, sensor = sen, sent = sent})
+        case "journal":
+            // journal <id> <orbit> <sensor> <sent_offset> <acquired_at> <received_at> <size_mib> <charge_after> <finding_code>
+            if len(fields) != 10 {
+                destroy_flight_record(&rec)
+                return {}, .Invalid_Format
+            }
+            orb, ok_o := strconv.parse_int(fields[2], 10)
+            sen, ok_s := parse_instrument(fields[3])
+            sent, ok_t := strconv.parse_int(fields[4], 10)
+            acq, ok_a := strconv.parse_i64_of_base(fields[5], 10)
+            rcv, ok_r := strconv.parse_i64_of_base(fields[6], 10)
+            sz, ok_sz := strconv.parse_int(fields[7], 10)
+            chg, ok_c := strconv.parse_int(fields[8], 10)
+            if !ok_o || orb < 1 || !ok_t || sent < 0 || sent > MAX_SEND || !ok_a || acq < 0 || !ok_r || rcv < acq || !ok_sz || sz < 0 || !ok_c || chg < 0 {
+                destroy_flight_record(&rec)
+                return {}, .Invalid_Number
+            }
+            if !ok_s || sen == .Burst {
+                destroy_flight_record(&rec)
+                return {}, .Invalid_Instrument
+            }
+            if !journal_contains(rec.journal[:], fields[1]) {
+                finding := default_finding_code(sen)
+                if fields[9] == "frame-43" { finding = "frame-43" }
+                if fields[9] == "pulse-17s" { finding = "pulse-17s" }
+                append(&rec.journal, Journal_Entry{
+                    id           = strings.clone(fields[1], allocator),
+                    orbit        = orb,
+                    sensor       = sen,
+                    sent_offset  = sent,
+                    acquired_at  = acq,
+                    received_at  = rcv,
+                    size_mib     = sz,
+                    charge_after = chg,
+                    finding_code = finding,
+                })
+            }
         case:
             destroy_flight_record(&rec)
             return {}, .Invalid_Format
@@ -155,6 +226,10 @@ parse_flight_record :: proc(text: string, allocator := context.allocator) -> (re
     slice.sort_by(rec.overrides[:], proc(a, b: Orbit_Override) -> bool {
         return a.orbit < b.orbit
     })
+    slice.sort_by(rec.journal[:], proc(a, b: Journal_Entry) -> bool {
+        if a.orbit != b.orbit { return a.orbit < b.orbit }
+        return a.received_at < b.received_at
+    })
     return rec, .None
 }
 
@@ -165,8 +240,19 @@ serialize_flight_record_v2 :: proc(rec: Flight_Record, allocator := context.allo
     fmt.sbprintf(&b, "epoch %d\n", rec.epoch)
     fmt.sbprintf(&b, "first %s\n", instrument_name(rec.first))
     fmt.sbprintf(&b, "migrated_from %s\n", rec.migrated_from_v1 ? "v1" : "none")
+    if rec.last_clock > 0 {
+        fmt.sbprintf(&b, "last_clock %d\n", rec.last_clock)
+    }
+    if rec.atlas_north_notch {
+        fmt.sbprintln(&b, "atlas_north_notch 1")
+    }
     for ov in rec.overrides {
         fmt.sbprintf(&b, "override %d %s %d\n", ov.orbit, instrument_name(ov.sensor), ov.sent)
+    }
+    for e in rec.journal {
+        fmt.sbprintf(&b, "journal %s %d %s %d %d %d %d %d %s\n",
+            e.id, e.orbit, instrument_name(e.sensor), e.sent_offset,
+            e.acquired_at, e.received_at, e.size_mib, e.charge_after, e.finding_code)
     }
     return strings.to_string(b)
 }
@@ -180,6 +266,9 @@ plan_orbit_override :: proc(
 ) -> (f: Forecast, err: Save_Error) {
     if now < rec.epoch {
         return f, .Clock_Before_Launch
+    }
+    if rec.last_clock > 0 && now < rec.last_clock {
+        return f, .Clock_Moved_Backward
     }
     if sent < 0 || sent > MAX_SEND {
         return f, .Plan_Rejected_Send
