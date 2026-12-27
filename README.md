@@ -1,0 +1,47 @@
+# Telemetry
+
+A persistent orbital simulator in Odin. You run a listening station on Lumen. Your probe, Wren-01, is about to disappear behind the moon Vesper. The survey archive is missing frame 43.
+
+**Recover the photograph or listen for a repeating pulse.** The instrument can work behind the moon. Your orders have to arrive before contact closes.
+
+## Play the first pass
+
+Early command-line prototype, tested on Windows with Odin dev-2026-12. No account or server required. Install Odin with its platform build tools, then open Play.cmd on Windows or build manually.
+
+    odin build src -out:telemetry.exe
+    .\telemetry.exe rehearse camera 60
+    .\telemetry.exe rehearse radio 87
+    .\telemetry.exe rehearse camera 88
+    .\telemetry.exe rehearse burst 60
+
+Rehearsals run instantly and never change a live flight. Add a stop second to inspect station knowledge midway, for example, `telemetry rehearse camera 60 180`.
+
+| Flight rule | Value |
+| --- | --- |
+| Radio blackout | From 90 s up to 330 s |
+| Uplink | 2 seconds, arrival must precede blackout |
+| Acquisition | 180 s, one instrument per orbit |
+| Energy | 68 Wh available, 20 Wh protected |
+| Camera / radio / burst | 32 / 12 / 54 Wh |
+| Return | Header at 332 s, then 1 MiB/s |
+
+## Leave a probe in orbit
+
+    .\telemetry.exe launch camera
+    .\telemetry.exe status
+
+Close the console. Run status from the same folder after six minutes, then again after about two hours and five minutes. Wren alternates camera and radio automatically. A second launch will refuse to overwrite wren.flight. Use a separate working directory for another flight.
+
+This version stores the launch epoch and first instrument locally. Each report reconstructs the flight from the system clock. No background process runs. The circular orbit uses a radius of 1,840 km and a gravitational parameter of 4,900 km^3/s^2. Contact times, image, pulse and restored energy budget are scripted per pass. The archive summarizes the first pair of observations. Changing the system clock changes the report.
+
+## Development
+
+    odin test src
+
+On Linux try **odin build src -out:telemetry** and **./telemetry**. Linux builds have yet to be verified.
+
+- **Now**: terminal rehearsal, local flight, delayed observations and a two-instrument clue.
+- **Next**: editable pass plans, durable event history and a graphical flight desk with separate predicted and observed positions.
+- **Later**: geometric contact windows, solar power, shared relay slots and cooperative observations.
+
+Flight hardware by **Precision Orbital Systems**. No user-serviceable parts in orbit.

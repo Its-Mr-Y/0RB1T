@@ -1,0 +1,6 @@
+*.exe
+*.pdb
+*.flight
+/telemetry
+/tests
+.DS_Store
