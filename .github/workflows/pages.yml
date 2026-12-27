@@ -1,4 +1,4 @@
-name: Deploy 0RB1T.DEV to GitHub Pages
+name: Deploy 0RB1T.MR-Y.DEV to GitHub Pages
 
 on:
   push:

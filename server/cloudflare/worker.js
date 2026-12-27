@@ -1,4 +1,4 @@
-// 0RB1T (0RB1T.DEV) -- Shared Persistent Universe Cloudflare Worker + D1 Backend
+// 0RB1T (0RB1T.MR-Y.DEV) -- Shared Persistent Universe Cloudflare Worker + D1 Backend
 // Mirrors the Odin `0rb1t serve` /api/v1/universe/* HTTP contract 1:1.
 
 const CORS_HEADERS = {

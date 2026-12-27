@@ -1,4 +1,4 @@
-// 0RB1T (0RB1T.DEV) -- Browser Solar System Physics, 1,540+ Objects, Emergent Engine & Agency Economy
+// 0RB1T (0RB1T.MR-Y.DEV) -- Browser Solar System Physics, 1,540+ Objects, Emergent Engine & Agency Economy
 // Mirrors src/sim/{solar_system,universe,emergent,agency}.odin 1:1 with localStorage offline catch-up.
 (function (global) {
   "use strict";

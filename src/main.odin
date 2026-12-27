@@ -113,7 +113,7 @@ format_offset :: proc(seconds: i64, allocator := context.temp_allocator) -> stri
 main :: proc() {
     args, clk := parse_clock_and_args(os.args, context.temp_allocator)
     a := args[:]
-    fmt.println("0 R B 1 T   /   0RB1T.DEV   /   Precision Orbital Systems")
+    fmt.println("0 R B 1 T   /   0RB1T.MR-Y.DEV   /   Precision Orbital Systems")
     if len(a) == 1 {
         fmt.println("Persistent Solar System tracking network & orbital workstation.")
         fmt.println("  0rb1t sim [DAYS] [SEED]          (simulate 1,540+ Solar System objects)")

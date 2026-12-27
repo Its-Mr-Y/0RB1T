@@ -33,7 +33,7 @@ workstation_init :: proc() -> Workstation {
             launcher      = .Medium_GTO_Rocket,
             autonomy      = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Mine_And_Flag_Platinum},
         },
-        last_message = "0RB1T.DEV // RESTRICTED ACCESS GRANTED. 1,540+ Solar System tracks live. Select any app [1-9].",
+        last_message = "0RB1T.MR-Y.DEV // RESTRICTED ACCESS GRANTED. 1,540+ Solar System tracks live. Select any app [1-9].",
         map_hits     = make([dynamic]struct{ x, y: f32, obj_id: u64 }),
     }
     sim.agency_refresh_contracts(&ws.u, &ws.ag)
@@ -487,7 +487,7 @@ main :: proc() {
 
     win: ^sdl.Window
     rend: ^sdl.Renderer
-    if !sdl.CreateWindowAndRenderer("0RB1T // Orbital Tracking Workstation (0RB1T.DEV)", WIN_W, WIN_H, {}, &win, &rend) {
+    if !sdl.CreateWindowAndRenderer("0RB1T // Orbital Tracking Workstation (0RB1T.MR-Y.DEV)", WIN_W, WIN_H, {}, &win, &rend) {
         fmt.eprintln("CreateWindowAndRenderer failed:", sdl.GetError())
         os.exit(1)
     }

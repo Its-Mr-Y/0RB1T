@@ -1,4 +1,4 @@
-# 0RB1T (`0RB1T.DEV`)
+# 0RB1T (`0RB1T.MR-Y.DEV`)
 
 **A persistent Solar System orbital simulator and space-agency workstation written in Odin.**
 
@@ -53,6 +53,6 @@ Tested on Windows with Odin `dev-2026-12` (cross-typechecked for `linux_amd64`).
 
 ## Development
 
-[Roadmap](ROADMAP.md) | [Developer Architecture](GEMINI.md) | **https://0rb1t.dev**
+[Roadmap](ROADMAP.md) | [Developer Architecture](GEMINI.md) | **https://0rb1t.mr-y.dev**
 
 Flight hardware by **Precision Orbital Systems**. No user-serviceable parts in orbit.

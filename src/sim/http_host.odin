@@ -125,7 +125,7 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
         return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"sqlite":"%s"}}`, sqlite_version_string(), allocator = allocator)}
     }
 
-    // Shared 0RB1T multiplayer universe routes (CORS-enabled for 0RB1T.DEV & local terminal)
+    // Shared 0RB1T multiplayer universe routes (CORS-enabled for 0RB1T.MR-Y.DEV & local terminal)
     if method == "GET" && path == "/api/v1/universe/health" {
         return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"service":"0rb1t-universe","sqlite":"%s","serverTimeS":%d}}`,
             sqlite_version_string(), now, allocator = allocator)}

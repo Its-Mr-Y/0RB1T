@@ -1,4 +1,4 @@
-// 0RB1T (0RB1T.DEV) -- High-Performance 3D Orbital Viewport, Spherical Horizon Optics & Multi-Touch Follow-Zoom
+// 0RB1T (0RB1T.MR-Y.DEV) -- High-Performance 3D Orbital Viewport, Spherical Horizon Optics & Multi-Touch Follow-Zoom
 // Zero external dependencies; zero-allocation hot loop; full desktop mouse + mobile pinch/pan/double-tap support.
 (function (global) {
   "use strict";

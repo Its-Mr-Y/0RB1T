@@ -1096,7 +1096,7 @@ render_archive :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
     }
 
     // Right Pane: Rival & Cooperative Space Agencies (from Astra 6.3 dossiers!)
-    draw_panel(r, 848, 78, 496, 652, "KNOWN SPACE AGENCIES & RELAY CONSORTIA (0RB1T.DEV)", COL_CYAN)
+    draw_panel(r, 848, 78, 496, 652, "KNOWN SPACE AGENCIES & RELAY CONSORTIA (0RB1T.MR-Y.DEV)", COL_CYAN)
     ay := f32(114)
     for ag_p in sim.RIVAL_AGENCIES {
         draw_text(r, 860, ay, fmt.tprintf("%-10s %s", ag_p.callsign[:min(len(ag_p.callsign), 10)], ag_p.full_name[:min(len(ag_p.full_name), 38)]), COL_TEXT)

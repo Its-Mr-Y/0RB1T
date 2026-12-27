@@ -1,4 +1,4 @@
-// 0RB1T (0RB1T.DEV) -- Monochrome Archival Aerospace Workstation UI (9 Applications + Live 3D Viewport)
+// 0RB1T (0RB1T.MR-Y.DEV) -- Monochrome Archival Aerospace Workstation UI (9 Applications + Live 3D Viewport)
 (function () {
   "use strict";
   const E = window.OrbitEngine;
@@ -1419,7 +1419,7 @@
             </div>
             <div class="toolbar" style="margin-bottom:6px;">
               <input class="search" id="mp-callsign" value="${ui.mp.callsign}" placeholder="Agency Callsign (e.g. POS-ALPHA)" style="min-width:110px;max-width:160px;">
-              <input class="search" id="mp-url" value="${ui.mp.url}" placeholder="Server URL (http://127.0.0.1:8080 or https://api.0rb1t.dev)">
+              <input class="search" id="mp-url" value="${ui.mp.url}" placeholder="Server URL (http://127.0.0.1:8080 or https://api.0rb1t.mr-y.dev)">
             </div>
             <div class="toolbar" style="margin-bottom:4px;">
               <button class="btn sm ${ui.mp.connected ? "" : "on"}" id="mp-connect">${ui.mp.connected ? "RECONNECT" : "CONNECT UPLINK"}</button>

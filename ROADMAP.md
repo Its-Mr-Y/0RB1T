@@ -1,4 +1,4 @@
-# 0RB1T Roadmap (`0RB1T.DEV`)
+# 0RB1T Roadmap (`0RB1T.MR-Y.DEV`)
 
 **You have acquired access to the world's most comprehensive orbital tracking network.** Thousands of objects orbit the Solar System in real time whether anyone is watching or not. You run your own space agency through a restricted-access aerospace workstation.
 
@@ -50,4 +50,4 @@
 
 - [x] Native Odin + SDL3 9-application aerospace workstation (`TRACK`, `CATLOG`, `FLIGHT`, `TRAJECT`, `SPECTRA`, `LAUNCH`, `NETWORK`, `AGENCY`, `ARCHIVE`) sharing live selected-object context, usable without color or sound, and visually verified via offscreen snapshots.
 - [ ] Native Linux runtime verification (currently cross-typechecked cleanly via `odin check -target:linux_amd64`; native Linux execution test pending a Linux Odin toolchain).
-- [ ] Public deployment of the live multiplayer host at `0RB1T.DEV`.
+- [ ] Public deployment of the live multiplayer host at `0RB1T.MR-Y.DEV`.

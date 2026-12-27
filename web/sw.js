@@ -1,4 +1,4 @@
-// 0RB1T (0RB1T.DEV) -- Network-first Service Worker for offline-ready mobile PWA launches
+// 0RB1T (0RB1T.MR-Y.DEV) -- Network-first Service Worker for offline-ready mobile PWA launches
 const CACHE_NAME = "0rb1t-shell-v3";
 const SHELL_ASSETS = [
   "/",
@@ -35,7 +35,7 @@ self.addEventListener("fetch", event => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) return;
 
-  // Network-first with offline cache fallback so pushes to 0rb1t.dev take effect immediately
+  // Network-first with offline cache fallback so pushes to 0rb1t.mr-y.dev take effect immediately
   event.respondWith(
     fetch(req)
       .then(res => {

@@ -8,4 +8,4 @@ if not exist SDL3.dll (
     if exist "%%R\vendor\sdl3\SDL3.dll" copy /y "%%R\vendor\sdl3\SDL3.dll" "SDL3.dll" >nul
   )
 )
-echo Built 0rb1t-desk.exe (0RB1T.DEV)
+echo Built 0rb1t-desk.exe (0RB1T.MR-Y.DEV)

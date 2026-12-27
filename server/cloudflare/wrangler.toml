@@ -9,4 +9,4 @@ database_name = "0rb1t-universe"
 database_id = "REPLACE_WITH_D1_DATABASE_ID"
 
 # Optional custom route once ready:
-# routes = [{ pattern = "api.0rb1t.dev/*", zone_name = "0rb1t.dev" }]
+# routes = [{ pattern = "api.0rb1t.mr-y.dev/*", zone_name = "0rb1t.mr-y.dev" }]
