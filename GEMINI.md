@@ -29,9 +29,9 @@ Baseline Windows toolchain was Odin dev-2026-12-nightly, revision 709b1cf. All t
 
 | File | Responsibility |
 | --- | --- |
-| src/orbit.odin | Pure rules. period and position use km and seconds. observe projects station knowledge for one pass. flight reconstructs the current orbit from integer age. |
-| src/main.odin | Argument parsing, station text, evidence, clock reads and local launch record. |
-| src/orbit_test.odin | contact_edges, delayed_knowledge and overnight. The last one simulates eight hours using arithmetic. |
+| src/orbit.odin | Pure rules. period and position use km and seconds. Shared pass timing, energy and order rejection rules power both forecast and observe. flight reconstructs the current orbit from integer age. |
+| src/main.odin | Argument parsing, forecast formatting, station text, evidence, clock reads and local launch record. |
+| src/orbit_test.odin | contact_edges, delayed_knowledge, overnight, forecast_edges, forecast_matches_observe and forecast_text_preserves_knowledge. |
 | Play.cmd | Windows menu for rehearsals and live flights. |
 | .gitignore | Excludes executables, debugger files and flight records. |
 
@@ -63,11 +63,11 @@ A send at 85 s gets an acknowledgment at 89 s. A send at 86 s reaches the probe 
 
 ### Acceptance checklist
 
-- [ ] Add table-driven tests for all timing edges above. For every instrument and send second 0 through 100, check forecast feasibility against observe at 360 s.
-- [ ] Preview labels projected values. It never prints the actual photograph, pulse, archive finding or a confirmed capture.
-- [ ] Run preview in an empty directory and in a scratch directory containing an unreadable-format dummy flight. Both produce the same forecast and leave directory contents unchanged.
-- [ ] Keep existing rehearsal, launch and status behavior and the original tests passing. Run the baseline commands again.
-- [ ] Update README examples and roadmap progress. Report changed files, actual test outcomes and remaining limitations. Leave T02, GUI, database and networking for separate work.
+- [x] Add table-driven tests for all timing edges above. For every instrument and send second 0 through 100, check forecast feasibility against observe at 360 s.
+- [x] Preview labels projected values. It never prints the actual photograph, pulse, archive finding or a confirmed capture.
+- [x] Run preview in an empty directory and in a scratch directory containing an unreadable-format dummy flight. Both produce the same forecast and leave directory contents unchanged.
+- [x] Keep existing rehearsal, launch and status behavior and the original tests passing. Run the baseline commands again.
+- [x] Update README examples and roadmap progress. Report changed files, actual test outcomes and remaining limitations. Leave T02, GUI, database and networking for separate work.
 
 ## Traps for later milestones
 

@@ -9,12 +9,16 @@ A persistent orbital simulator in Odin. You run a listening station on Lumen. Yo
 Early command-line prototype, tested on Windows with Odin dev-2026-12. No account or server required. Install Odin with its platform build tools, then open Play.cmd on Windows or build manually.
 
     odin build src -out:telemetry.exe
+    .\telemetry.exe preview camera 87
+    .\telemetry.exe preview radio 60
+    .\telemetry.exe preview camera 88
+    .\telemetry.exe preview burst 60
     .\telemetry.exe rehearse camera 60
     .\telemetry.exe rehearse radio 87
     .\telemetry.exe rehearse camera 88
     .\telemetry.exe rehearse burst 60
 
-Rehearsals run instantly and never change a live flight. Add a stop second to inspect station knowledge midway, for example, `telemetry rehearse camera 60 180`.
+Previews check uplink timing, energy reserve and expected return before you commit, without disclosing any observation or touching `wren.flight`. Rehearsals run instantly and never change a live flight. Add a stop second to inspect station knowledge midway, for example, `telemetry rehearse camera 60 180`.
 
 | Flight rule | Value |
 | --- | --- |
@@ -42,7 +46,7 @@ This version stores the launch epoch and first instrument locally. Each report r
 
 On Linux try **odin build src -out:telemetry** and **./telemetry**. Linux builds have yet to be verified.
 
-- **Now**: terminal rehearsal, local flight, delayed observations and a two-instrument clue.
+- **Now**: read-only order previews, terminal rehearsal, local flight, delayed observations and a two-instrument clue.
 - **Next**: editable pass plans, durable event history and a graphical flight desk with separate predicted and observed positions.
 - **Later**: geometric contact windows, solar power, shared relay slots and cooperative observations.
 

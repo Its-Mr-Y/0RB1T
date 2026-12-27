@@ -29,6 +29,37 @@ number :: proc(s: string) -> int {
     return value
 }
 
+order_args :: proc(sensor_arg, send_arg: string) -> (Instrument, int) {
+    sensor, sent := instrument(sensor_arg), number(send_arg)
+    if sent > MAX_SEND { fail("Send within the first 100 seconds.") }
+    return sensor, sent
+}
+
+format_forecast :: proc(f: Forecast, allocator := context.allocator) -> string {
+    b: strings.Builder
+    strings.builder_init(&b, allocator)
+    fmt.sbprintf(&b, "PREVIEW   T+%02d:%02d (%d s)   %v   %v\n", f.sent/60, f.sent%60, f.sent, f.sensor, f.result)
+    switch f.result {
+    case .Viable:
+        if f.ack_pending {
+            fmt.sbprintf(&b, "Uplink arrives %d s. Acknowledgment held through blackout (pending until reacquisition). Capture planned %d s.\n", f.arrival, f.capture)
+        } else {
+            fmt.sbprintf(&b, "Uplink arrives %d s. Expected acknowledgment %d s. Capture planned %d s.\n", f.arrival, f.ack, f.capture)
+        }
+        fmt.sbprintf(&b, "Projected %d Wh (%d Wh used of %d Wh; %d Wh reserve).\n", f.projected_charge, f.cost, INITIAL_CHARGE, RESERVE_CHARGE)
+        fmt.sbprintf(&b, "Expected return: header %d s, complete %d s (%d MiB). Forecast only; awaits delivered telemetry.\n", f.header, f.complete, f.size)
+    case .Missed:
+        fmt.sbprintf(&b, "Arrival %d s misses contact. Latest valid send %d s.\n", f.arrival, f.latest_send)
+        fmt.sbprintf(&b, "Projected %d Wh (no charge spent). No download promised.\n", f.projected_charge)
+        fmt.sbprintf(&b, "Recovery: send by %d s (T+%02d:%02d) before blackout at %d s.\n", f.latest_send, f.latest_send/60, f.latest_send%60, BLACKOUT_START)
+    case .Reserve:
+        fmt.sbprintf(&b, "Would leave %d Wh, %d Wh below the %d Wh reserve. Refuse before sending.\n", f.would_leave, f.reserve_deficit, RESERVE_CHARGE)
+        fmt.sbprintf(&b, "Projected %d Wh (no charge spent). No download promised.\n", f.projected_charge)
+        fmt.sbprintf(&b, "Recovery: choose camera (%d Wh) or radio (%d Wh) to protect reserve.\n", instrument_cost(.Camera), instrument_cost(.Radio))
+    }
+    return strings.to_string(b)
+}
+
 evidence :: proc(sensor: Instrument) {
     if sensor == .Camera {
         fmt.println("FRAME 43   North Notch / bright return above the ridge")
@@ -45,8 +76,8 @@ report :: proc(sensor: Instrument, sent, now: int) {
     p := observe(sensor, sent, now)
     fmt.printf("T+%02d:%02d   %v   %v   Last confirmed %d Wh\n", now/60, now%60, sensor, p.phase, p.charge)
     #partial switch p.phase {
-    case .Missed: fmt.println("Uplink misses contact. Send by T+87 s.")
-    case .Reserve: fmt.println("Rejected. 14 Wh would remain, below the 20 Wh reserve.")
+    case .Missed: fmt.printf("Uplink misses contact. Send by T+%d s.\n", LATEST_SEND)
+    case .Reserve: fmt.printf("Rejected. %d Wh would remain, below the %d Wh reserve.\n", INITIAL_CHARGE - instrument_cost(sensor), RESERVE_CHARGE)
     case .Blackout: fmt.println("No carrier. Capture scheduled for 03:00. Awaiting confirmation.")
     case .Contact: fmt.println("Carrier acquired. No header yet.")
     case .Receiving: fmt.printf("Capture confirmed. %d / %d MiB received.\n", p.received, p.size)
@@ -59,18 +90,21 @@ main :: proc() {
     fmt.println("T E L E M E T R Y   /   WREN-01   /   Precision Orbital Systems")
     if len(a) == 1 {
         fmt.println("Recover frame 43. Contact closes at 90 s. Uplink takes 2 s.")
+        fmt.println("  telemetry preview camera 87      (forecast timing and energy)")
         fmt.println("  telemetry rehearse camera 60     (instrument, send second)")
         fmt.println("  telemetry rehearse radio 87 180  (optional stop second)")
         fmt.println("  telemetry launch camera          (or radio, one flight per folder)")
         fmt.println("  telemetry status                 (return after 6 minutes)")
         return
     }
-    now := int(time.time_to_unix(time.now()))
     switch a[1] {
+    case "preview":
+        if len(a) != 4 { fail("Usage: telemetry preview camera|radio|burst SEND") }
+        sensor, sent := order_args(a[2], a[3])
+        fmt.print(format_forecast(forecast(sensor, sent), context.temp_allocator))
     case "rehearse":
         if len(a) != 4 && len(a) != 5 { fail("Usage: telemetry rehearse camera|radio|burst SEND [STOP]") }
-        sensor, sent := instrument(a[2]), number(a[3])
-        if sent > 100 { fail("Send within the first 100 seconds.") }
+        sensor, sent := order_args(a[2], a[3])
         end := observe(sensor, sent, sent).complete
         if len(a) == 5 {
             stop := number(a[4])
@@ -79,13 +113,14 @@ main :: proc() {
             return
         }
         report(sensor, sent, sent)
-        if sensor == .Burst || sent >= 88 { return }
-        if sent+4 < 90 { report(sensor, sent, sent+4) }
-        for t in ([]int{90, 180, 330, 332, end}) { report(sensor, sent, t) }
+        if order_result(sensor, sent) != .Viable { return }
+        if sent + ACK_DELAY < BLACKOUT_START { report(sensor, sent, sent + ACK_DELAY) }
+        for t in ([]int{BLACKOUT_START, CAPTURE_TIME, BLACKOUT_END, HEADER_TIME, end}) { report(sensor, sent, t) }
     case "launch":
         if len(a) != 3 { fail("Usage: telemetry launch camera|radio") }
         sensor := instrument(a[2])
         if sensor == .Burst { fail("Burst exceeds the flight energy budget.") }
+        now := int(time.time_to_unix(time.now()))
         f, err := os.open(SAVE, {.Write, .Create, .Excl})
         if err != nil { fail("Cannot create wren.flight. If already launched, use status.") }
         data := fmt.tprintf("v1 %d %s", now, a[2])
@@ -96,6 +131,7 @@ main :: proc() {
         report(sensor, 0, 0)
     case "status":
         if len(a) != 2 { fail("Usage: telemetry status") }
+        now := int(time.time_to_unix(time.now()))
         data, err := os.read_entire_file(SAVE, context.temp_allocator)
         if err != nil { fail("No readable wren.flight here. Launch first.") }
         fields := strings.split(string(data), " ", context.temp_allocator)

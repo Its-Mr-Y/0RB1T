@@ -4,10 +4,68 @@ import "core:math"
 
 Instrument :: enum { Camera, Radio, Burst }
 Phase :: enum { Waiting, Transit, Armed, Blackout, Contact, Receiving, Delivered, Missed, Reserve }
+Order_Result :: enum { Viable, Missed, Reserve }
+
+INITIAL_CHARGE :: 68
+RESERVE_CHARGE :: 20
+UPLINK_DELAY   :: 2
+ACK_DELAY      :: 4
+BLACKOUT_START :: 90
+CAPTURE_TIME   :: 180
+BLACKOUT_END   :: 330
+HEADER_TIME    :: 332
+LATEST_SEND    :: BLACKOUT_START - UPLINK_DELAY - 1
+MAX_SEND       :: 100
 
 Pass :: struct {
     phase: Phase,
     charge, complete, received, size: int,
+}
+
+Forecast :: struct {
+    sensor:           Instrument,
+    sent:             int,
+    result:           Order_Result,
+    arrival:          int,
+    ack:              int,
+    ack_pending:      bool,
+    cost:             int,
+    projected_charge: int,
+    would_leave:      int,
+    reserve_deficit:  int,
+    latest_send:      int,
+    capture:          int,
+    header:           int,
+    complete:         int,
+    size:             int,
+}
+
+instrument_cost :: proc(sensor: Instrument) -> int {
+    switch sensor {
+    case .Camera: return 32
+    case .Radio:  return 12
+    case .Burst:  return 54
+    }
+    return 0
+}
+
+instrument_size :: proc(sensor: Instrument) -> int {
+    switch sensor {
+    case .Radio:  return 4
+    case .Camera: return 12
+    case .Burst:  return 12
+    }
+    return 0
+}
+
+order_result :: proc(sensor: Instrument, sent: int) -> Order_Result {
+    if INITIAL_CHARGE - instrument_cost(sensor) < RESERVE_CHARGE {
+        return .Reserve
+    }
+    if sent + UPLINK_DELAY >= BLACKOUT_START {
+        return .Missed
+    }
+    return .Viable
 }
 
 period :: proc() -> f64 {
@@ -20,21 +78,71 @@ position :: proc(seconds: f64) -> (x, y: f64) {
     return 1840 * math.cos(theta), 1840 * math.sin(theta)
 }
 
+// Predict timing, energy and rejection for one order without disclosing outcomes.
+forecast :: proc(sensor: Instrument, sent: int) -> Forecast {
+    cost := instrument_cost(sensor)
+    would_leave := INITIAL_CHARGE - cost
+    result := order_result(sensor, sent)
+    f := Forecast{
+        sensor           = sensor,
+        sent             = sent,
+        result           = result,
+        cost             = cost,
+        projected_charge = INITIAL_CHARGE,
+        would_leave      = would_leave,
+        reserve_deficit  = max(0, RESERVE_CHARGE - would_leave),
+        latest_send      = LATEST_SEND,
+    }
+    switch result {
+    case .Reserve:
+        return f
+    case .Missed:
+        f.arrival = sent + UPLINK_DELAY
+        return f
+    case .Viable:
+        size := instrument_size(sensor)
+        f.arrival = sent + UPLINK_DELAY
+        f.ack_pending = sent + ACK_DELAY >= BLACKOUT_START
+        if !f.ack_pending {
+            f.ack = sent + ACK_DELAY
+        }
+        f.projected_charge = would_leave
+        f.capture = CAPTURE_TIME
+        f.header = HEADER_TIME
+        f.size = size
+        f.complete = HEADER_TIME + size
+        return f
+    }
+    return f
+}
+
 // Only report what could have reached the station by this second.
 observe :: proc(sensor: Instrument, sent, now: int) -> Pass {
-    size := sensor == .Radio ? 4 : 12
-    p := Pass{charge = 68, size = size, complete = 332 + size}
+    size := instrument_size(sensor)
+    p := Pass{charge = INITIAL_CHARGE, size = size, complete = HEADER_TIME + size}
+    if now < sent {
+        p.phase = .Waiting
+        return p
+    }
+    switch order_result(sensor, sent) {
+    case .Reserve:
+        p.phase = .Reserve
+        return p
+    case .Missed:
+        p.phase = .Missed
+        return p
+    case .Viable:
+    }
     switch {
-    case now < sent: p.phase = .Waiting
-    case sensor == .Burst: p.phase = .Reserve
-    case sent + 2 >= 90: p.phase = .Missed
-    case now < 90:
-        p.phase = now < sent + 4 ? .Transit : .Armed
-    case now < 330: p.phase = .Blackout
-    case now < 332: p.phase = .Contact
+    case now < BLACKOUT_START:
+        p.phase = now < sent + ACK_DELAY ? .Transit : .Armed
+    case now < BLACKOUT_END:
+        p.phase = .Blackout
+    case now < HEADER_TIME:
+        p.phase = .Contact
     case:
-        p.charge -= sensor == .Radio ? 12 : 32
-        p.received = min(now - 332, size)
+        p.charge -= instrument_cost(sensor)
+        p.received = min(now - HEADER_TIME, size)
         p.phase = p.received == size ? .Delivered : .Receiving
     }
     return p

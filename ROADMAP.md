@@ -6,7 +6,7 @@
 
 ## Where we are
 
-The Windows terminal prototype supports instant rehearsals and a local flight. Wren-01 alternates instruments automatically. A launch time and the first instrument reconstruct the flight when the player returns. The orbit is calculated. The contact window, energy reset and two observations are scripted. There is no running server, persistent observation log or graphical client yet.
+The Windows terminal prototype supports read-only order previews, instant rehearsals and a local flight. Wren-01 alternates instruments automatically. A launch time and the first instrument reconstruct the flight when the player returns. The orbit is calculated. The contact window, energy reset and two observations are scripted. There is no running server, persistent observation log or graphical client yet.
 
 Milestones below are proposed release targets. Check a box only after its demonstration works. Keep the local rehearsal available through every milestone.
 
@@ -14,7 +14,7 @@ Milestones below are proposed release targets. Check a box only after its demons
 
 | Order | Player benefit | Acceptance test |
 | --- | --- | --- |
-| [T01 · Preview an order](GEMINI.md#t01-preview-an-order) | Know why a transmission will succeed or fail before committing | Compare 87 s with 88 s. Show the cutoff, energy and expected return without disclosing any evidence. No save access. |
+| [T01 · Preview an order](GEMINI.md#t01-preview-an-order) *(done)* | Know why a transmission will succeed or fail before committing | Compare 87 s with 88 s. Show the cutoff, energy and expected return without disclosing any evidence. No save access. |
 | T02 · Plan the next orbit | Choose the next instrument instead of accepting automatic alternation | Save one override for the next numbered orbit. Restart, verify the new instrument once, then return to the original schedule. A rejected edit leaves the current plan intact. |
 | T03 · Keep a flight journal | See what arrived while the console was closed | After eight simulated hours, open the same journal twice. Each completed observation appears once with its orbit, instrument, acquisition and receipt times. |
 
@@ -24,7 +24,8 @@ T02 needs a versioned save contract before the first write. T03 needs stable obs
 
 - [x] Calculate circular motion. Rehearse camera, radio and rejected burst orders.
 - [x] Reconstruct an alternating flight from a local launch record.
-- [ ] Complete T01 through T03. Retain the original launch record on migration and test interrupted writes.
+- [x] Complete T01: preview order timing, energy and rejections without save access or spoilers.
+- [ ] Complete T02 and T03. Retain the original launch record on migration and test interrupted writes.
 - [ ] Separate the mission clock from wall-clock reads. Add fixtures for a clock moving backward, exact orbit rollover and a long absence.
 - [ ] Run a real overnight Windows flight. Build and run the tests on Linux before claiming Linux support.
 
