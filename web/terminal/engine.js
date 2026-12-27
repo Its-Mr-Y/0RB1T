@@ -342,7 +342,7 @@
         id, designation:des, unid:`UNID-${String(id).padStart(4,"0")}`, kind:"AST", trueKind:"AST",
         orbit:{parent:"Sun",a:aAu*AU_KM,e,i:incDeg*DEG2RAD,lan,argp,m0,epoch}, mass:rad*rad*rad*8, radiusM:rad, spectral:spec,
         assay:{pt,fe,h2o,ree:rngRange(rng,5,115),salvage:Math.round(pt*8500+h2o*4000)}, health:100, owner:"", isRelay:false, relayDisc:0, relayRange:0,
-        minedKg:0, transponder:"", alive:true
+        minedKg:0, oreRemKg:clamp(Math.round(rad * 14), 12000, 160000), transponder:"", alive:true
       });
       if (i < 40) setKnow(id, 2, 420, 2, true);
     }
@@ -456,6 +456,11 @@
       dailyBurn: 45000,
       scienceSold: 0,
       oreRevenue: 0,
+      passiveRevenue: 0,
+      totalBurnPaid: 0,
+      deepDishes: 0,
+      shipyards: 0,
+      capturedAst: 0,
       staff: { flight:2, comms:2, spectra:1, prop:1, autonomy:1 },
       groundStations: [{ name:"P.O.S. Tracking Station Alpha", lon:-116.8, dishM:34, rangeKm:50000 }],
       contracts: [],
@@ -471,15 +476,20 @@
       nextId,
       nextEventSeq: 0,
       nextTransferId: 1,
+      nextCmdId: 1,
       collisions: 0,
       fragments: 0,
       perturbations: 0,
       arrivals: 0,
+      visitors: 0,
+      rivalEvents: 0,
       perturbed: {},
       objects,
       knowledge,
       events: [],
       transfers: [],
+      cmdQueue: [],
+      warnings: [],
       agency,
     };
     refreshContracts(st);
@@ -510,6 +520,82 @@
     return { pct: best, provider: prov };
   }
 
+  function hasLocalCraft(st, parent) {
+    return st.objects.some(o => o.alive && o.owner === st.agency.id && (o.kind === "PRB" || o.kind === "STN") && o.orbit.parent === parent);
+  }
+
+  function dispatchFee(st, parent) {
+    if (hasLocalCraft(st, parent)) return 0;
+    return ({ Earth: 140000, Moon: 260000, Mars: 360000, Ceres: 480000, Sun: 520000 })[parent] || 650000;
+  }
+
+  function hasShipyard(st) {
+    return st.objects.some(o => o.alive && o.kind === "STN" && o.owner === st.agency.id && o.modules && o.modules.shipyard > 0);
+  }
+
+  function contractFulfilled(st, c) {
+    const obj = st.objects.find(o => o.id === c.targetId);
+    if (c.cat === "DEB") return !obj || !obj.alive;
+    if (c.cat === "AST") return !!(obj && obj.alive && st.knowledge[obj.id] && st.knowledge[obj.id].level >= 4);
+    if (c.cat === "SAT") return !!(obj && obj.alive && obj.health >= 98);
+    if (c.cat === "UNID") return !!(obj && obj.alive && obj.kind !== "UNID");
+    if (c.cat === "COM") return !!(obj && obj.alive && obj.sampleCollected);
+    if (c.cat === "MOON") return !!(obj && obj.alive && (obj.mapped || 0) >= Math.min(100, (c.baselinePct || 0) + 20));
+    return false;
+  }
+
+  function executeCommand(st, cmd, execS) {
+    const prb = st.objects.find(o => o.id === cmd.probeId && o.alive);
+    if (!prb) return "Target vehicle offline before signal arrived.";
+    if (cmd.kind === "TRANSFER") {
+      const need = cmd.autoCapture ? (cmd.dv1 + cmd.dv2) : cmd.dv1;
+      if ((prb.dv || 0) < need) return `Insufficient dv on ${prb.designation} when signal arrived.`;
+      prb.dv -= cmd.dv1;
+      st.transfers.push({
+        id: st.nextTransferId++, probeId: prb.id, destBody: cmd.destBody,
+        departS: execS, arriveS: execS + Math.round(cmd.tof),
+        dv1: cmd.dv1, dv2: cmd.dv2, autoCapture: cmd.autoCapture, completed: false,
+      });
+      return `${prb.designation} burned +${Math.round(cmd.dv1)} m/s toward ${BODIES[cmd.destBody].name} (ETA ${(cmd.tof / DAY_S).toFixed(1)}d).`;
+    }
+    if (cmd.kind === "EVADE") {
+      const b = clamp(cmd.dv1 || 12, 5, 40);
+      if ((prb.dv || 0) < b) return `Insufficient dv for ${prb.designation} evasion.`;
+      prb.dv -= b;
+      const sv = keplerToState(prb.orbit, execS);
+      const vhat = vNorm(sv.v);
+      prb.orbit = stateToKepler(prb.orbit.parent, sv.p, vAdd(sv.v, vScale(vhat, b / 1000)), execS);
+      return `${prb.designation} executed +${b.toFixed(0)} m/s conjunction evasion burn.`;
+    }
+    if (cmd.kind === "TOGGLE_RELAY") {
+      prb.isRelay = !prb.isRelay;
+      if (prb.isRelay && !prb.relayDisc) { prb.relayDisc = 20; prb.relayRange = 8e8; }
+      return `${prb.designation} deep-space relay ${prb.isRelay ? "ONLINE (20% savings)" : "STANDBY"}.`;
+    }
+    return "Command acknowledged.";
+  }
+
+  function queueCommand(st, probeId, kind, params) {
+    if (!st.cmdQueue) st.cmdQueue = [];
+    if (!st.nextCmdId) st.nextCmdId = 1;
+    const prb = st.objects.find(o => o.id === probeId && o.alive);
+    if (!prb) return { ok: false, immediate: false, lt: 0, msg: "Probe not found." };
+    const lt = vDist(bodyHelio("Earth", st.nowS).p, objHelio(prb.orbit, st.nowS).p) / C_KM_S;
+    const cmd = Object.assign({
+      id: st.nextCmdId++, probeId, kind, sentS: st.nowS,
+      deliverAtS: st.nowS + Math.ceil(lt), lt, executed: false,
+    }, params || {});
+    if (lt < 2.0) {
+      cmd.executed = true;
+      return { ok: true, immediate: true, lt, msg: executeCommand(st, cmd, st.nowS) };
+    }
+    st.cmdQueue.push(cmd);
+    return {
+      ok: true, immediate: false, lt,
+      msg: `Signal #${cmd.id} transmitted to ${prb.designation} (1-way LT ${lt < 120 ? lt.toFixed(1) + "s" : (lt / 60).toFixed(1) + "m"}).`,
+    };
+  }
+
   function refreshContracts(st) {
     // Prune oldest completed contracts beyond 24 history items
     let comp = 0;
@@ -530,10 +616,10 @@
     }
     if (openCnt >= 6) return;
 
-    const add = (cat, client, title, brief, targetId, reward) => {
+    const add = (cat, client, title, brief, targetId, reward, baselinePct = 0) => {
       if (have.has(cat) || openCnt >= 6) return;
       have.add(cat); openCnt++; used.add(targetId);
-      st.agency.contracts.push({ id: st.agency.nextContractId++, cat, client, title, brief, targetId, reward, accepted:false, completed:false });
+      st.agency.contracts.push({ id: st.agency.nextContractId++, cat, client, title, brief, targetId, baselinePct, reward, accepted:false, completed:false });
     };
     for (const o of st.objects) {
       if (!o.alive || used.has(o.id)) continue;
@@ -543,7 +629,7 @@
       else if (o.kind==="SAT" && o.health<75 && !have.has("SAT")) add("SAT","Aether SatCom Corp",`SERVICE ${o.designation}`,"Rendezvous and restore degraded station-keeping thrusters to 100%.",o.id,780000);
       else if (o.kind==="UNID" && !have.has("UNID")) add("UNID","Deep Space Surveillance Desk",`CLASSIFY ${o.unid}`,"Obtain multi-epoch trajectory fit and spectral classification.",o.id,650000);
       else if (o.kind==="COM" && !o.sampleCollected && !have.has("COM")) add("COM","Planetary Science Directorate",`COMA SAMPLE ${o.designation}`,"Predict perihelion window and collect volatile coma sample.",o.id,1650000);
-      else if (o.kind==="MOON" && (o.mapped || 0) < 100 && !have.has("MOON")) add("MOON","Jovian Exploration Office",`MAP ${o.designation.toUpperCase()} SURFACE`,"Increase orbital radar surface mapping coverage of target moon.",o.id,1900000);
+      else if (o.kind==="MOON" && (o.mapped || 0) < 100 && !have.has("MOON")) add("MOON","Jovian Exploration Office",`MAP ${o.designation.toUpperCase()} SURFACE`,"Increase orbital radar surface mapping coverage of target moon.",o.id,1900000, o.mapped || 0);
     }
   }
 
@@ -552,7 +638,8 @@
     const startS = st.nowS;
     const span = targetS - startS;
 
-    // 1. LEO Collision & 340-fragment Kessler spawning (O(N*T) precomputed positions + 1.5 km impact radius)
+    // 1. LEO Collision & 340-fragment Kessler spawning + TCA Conjunction warnings
+    st.warnings = [];
     const leoSats = [];
     for (let i = 0; i < st.objects.length; i++) {
       const o = st.objects[i];
@@ -587,8 +674,12 @@
             if (d > 1.5) {
               for (let tf = Math.max(startS, ts - 59); tf <= Math.min(sampleEnd, ts + 59); tf++) {
                 const sfa = keplerToState(oa.orbit, tf), sfb = keplerToState(ob.orbit, tf);
-                const df = vDist(sfa.p, sfb.p);
-                if (df < d) { d = df; sa = sfa; sb = sfb; hitTs = tf; }
+                // Analytical sub-second Closest Point of Approach within [-0.5, +0.5] s
+                const dp = vSub(sfa.p, sfb.p), dv = vSub(sfa.v, sfb.v);
+                const dv2 = vDot(dv, dv);
+                const dtCpa = dv2 > 1e-9 ? clamp(-vDot(dp, dv) / dv2, -0.5, 0.5) : 0;
+                const df = vLen(vAdd(dp, vScale(dv, dtCpa)));
+                if (df < d) { d = df; sa = sfa; sb = sfb; hitTs = tf + dtCpa; }
                 if (d <= 1.5) break;
               }
             } else {
@@ -623,6 +714,8 @@
               pushEvent(st, hitTs, "COLLISION", oa.id,
                 `Collision overnight: ${oa.designation} & ${ob.designation} created 340 new debris fragments`,
                 `Impact relative speed ${relV.toFixed(2)} km/s around Earth. Radar network tracking 340 fragments.`);
+            } else if (d <= 30 && st.warnings.length < 12) {
+              st.warnings.push({ objA: oa.id, objB: ob.id, nameA: oa.designation, nameB: ob.designation, tcaS: hitTs, missKm: d });
             }
           }
         }
@@ -703,9 +796,89 @@
           orbit:{ parent:par, a:aKm, e:rngRange(rng,0.04,0.36), i:rngRange(rng,4,42)*DEG2RAD, lan:rngRange(rng,0,2*Math.PI), argp:rngRange(rng,0,2*Math.PI), m0:rngRange(rng,0,2*Math.PI), epoch:targetS },
           mass:rngRange(rng,900,5e6), radiusM:rngRange(rng,6,320), spectral:"X-Type (High-Albedo Anomalous)",
           assay:{ pt:rngRange(rng,30,160), fe:32, h2o:6, ree:110, salvage:480000 }, health:100, owner:"",
-          isRelay:false, relayDisc:0, relayRange:0, transponder:"", alive:true
+          isRelay:false, relayDisc:0, relayRange:0, oreRemKg:42000, transponder:"", alive:true
         });
       }
+
+      // Autonomous rival launches & derelict creation every ~18 days
+      if (Math.floor(targetS / (18 * DAY_S)) > Math.floor(startS / (18 * DAY_S)) && st.objects.length < 2500) {
+        const rng = makeRng((st.seed ^ Math.floor(targetS) ^ 0x517CC1B7) >>> 0);
+        const derCnt = st.objects.filter(o => o.alive && o.kind === "DER").length;
+        const aged = st.objects.find(o => o.alive && o.kind === "SAT" && o.owner && o.owner !== st.agency.id && o.health < 62);
+        if (derCnt < 15 && aged) {
+          aged.kind = "DER"; aged.trueKind = "DER"; aged.owner = ""; aged.isRelay = false; aged.health = 28; aged.derelictState = "Silent";
+          st.rivalEvents = (st.rivalEvents || 0) + 1;
+          pushEvent(st, targetS, "RIVAL", aged.id, `Commercial satellite ${aged.designation} lost attitude lock (now derelict)`, "Transponder drifted silent; recovery or repurposing authorized.");
+        } else {
+          const nid = st.nextId++;
+          const owners = ["COM-AETHER", "KRONOS-OPS", "LUNA-AUTH", "ARES-NET"];
+          const owner = owners[nid % owners.length];
+          const isRel = nid % 3 === 0;
+          st.objects.push({
+            id:nid, designation:`RIV-SAT-${String(nid).padStart(4,"0")}`, unid:`UNID-${String(nid).padStart(4,"0")}`,
+            kind:"SAT", trueKind:"SAT",
+            orbit:{ parent:"Earth", a: isRel ? 42164 : rngRange(rng,6850,7950), e:rngRange(rng,0.0005,0.012), i:rngRange(rng,22,98)*DEG2RAD, lan:rngRange(rng,0,2*Math.PI), argp:rngRange(rng,0,2*Math.PI), m0:rngRange(rng,0,2*Math.PI), epoch:targetS },
+            mass:rngRange(rng,600,3600), radiusM:4, spectral:"A-Type (Al-Ti Spacecraft Alloy)",
+            assay:{ pt:2, fe:22, h2o:0, ree:12, salvage:260000 }, health:98, owner,
+            isRelay:isRel, relayDisc:isRel?16:0, relayRange:isRel?600000:12000, transponder:`RIV-XPDR-${nid}`, alive:true
+          });
+          st.rivalEvents = (st.rivalEvents || 0) + 1;
+          pushEvent(st, targetS, "RELAY", nid, `${owner} deployed RIV-SAT-${String(nid).padStart(4,"0")} into Earth orbit`, isRel ? "Commercial GEO relay online (16% shared savings)." : "Added to active LEO traffic catalogue.");
+        }
+      }
+
+      // Rare time-limited Hyperbolic Interstellar Visitor (e > 1.0) every ~45 days!
+      if (Math.floor(targetS / (45 * DAY_S)) > Math.floor(startS / (45 * DAY_S)) && st.objects.length < 2550) {
+        const rng = makeRng((st.seed ^ Math.floor(targetS) ^ 0xCAFEBABE) >>> 0);
+        const nid = st.nextId++;
+        st.visitors = (st.visitors || 0) + 1;
+        const exc = rngRange(rng, 1.22, 1.58);
+        const periAu = rngRange(rng, 0.78, 1.65);
+        const aKm = -(periAu * AU_KM) / (exc - 1);
+        const nHyp = Math.sqrt(BODIES.Sun.mu / (Math.abs(aKm) ** 3));
+        const m0 = -nHyp * (35 * DAY_S);
+        const vname = `${st.visitors}I/2026-V${nid % 100}`;
+        st.objects.push({
+          id:nid, designation:vname, unid:`UNID-${String(nid).padStart(4,"0")}`, kind:"COM", trueKind:"COM",
+          orbit:{ parent:"Sun", a:aKm, e:exc, i:rngRange(rng,18,68)*DEG2RAD, lan:rngRange(rng,0,2*Math.PI), argp:rngRange(rng,0,2*Math.PI), m0, epoch:targetS },
+          mass:6e12, radiusM:rngRange(rng,250,1800), spectral:"X-Type (High-Albedo Anomalous)",
+          assay:{ pt:48, fe:18, h2o:58, ree:190, salvage:1800000 }, health:100, owner:"", isRelay:false, relayDisc:0, relayRange:0, sampleCollected:false, transponder:"", alive:true
+        });
+        st.knowledge[nid] = { level:3, sigma:250, obsCnt:2, cat:true, lastObs:targetS };
+        pushEvent(st, targetS, "INTERSTELLAR", nid, `Hyperbolic interstellar visitor detected: ${vname} (e=${exc.toFixed(2)})`, `Inbound perihelion ${periAu.toFixed(2)} AU in ~35 days. Narrow intercept window before escape.`);
+      }
+
+      // Automatic offline economy tick: daily burn + fleet/station upkeep vs passive refinery & public relay revenue
+      let probes = 0, stations = 0, refineries = 0, relays = 0;
+      for (const o of st.objects) {
+        if (!o.alive || o.owner !== st.agency.id) continue;
+        if (o.kind === "PRB") probes++;
+        if (o.kind === "STN") { stations++; if (!o.modules || o.modules.supply > 10) refineries += (o.modules?.refinery || 0); }
+        if (o.isRelay) relays++;
+      }
+      const dailyCost = (st.agency.dailyBurn || 45000) + probes * 15000 + stations * 45000;
+      const dailyInc = refineries * 65000 + relays * 18000;
+      const burn = Math.round(dailyCost * daysSpan);
+      const passive = Math.round(dailyInc * daysSpan);
+      st.agency.funds += (passive - burn);
+      st.agency.totalBurnPaid = (st.agency.totalBurnPaid || 0) + burn;
+      st.agency.passiveRevenue = (st.agency.passiveRevenue || 0) + passive;
+      if (daysSpan >= 1.0) {
+        pushEvent(st, targetS, "FINANCE", 0,
+          `Offline ledger (${daysSpan.toFixed(1)}d): net ${passive - burn >= 0 ? "+" : "-"}$${Math.round(Math.abs(passive - burn) / 1000)}k`,
+          `Upkeep -$${Math.round(burn / 1000)}k (${probes} probes, ${stations} stns) | Passive +$${Math.round(passive / 1000)}k (${refineries} refineries, ${relays} relays).`);
+      }
+    }
+
+    // 2c. Deliver speed-of-light delayed commands whose signals have arrived!
+    if (Array.isArray(st.cmdQueue)) {
+      for (const cmd of st.cmdQueue) {
+        if (cmd.executed || targetS < cmd.deliverAtS) continue;
+        cmd.executed = true;
+        const msg = executeCommand(st, cmd, cmd.deliverAtS);
+        pushEvent(st, cmd.deliverAtS, "SIGNAL", cmd.probeId, `Signal #${cmd.id} delivered after ${cmd.lt < 120 ? cmd.lt.toFixed(1) + "s" : (cmd.lt / 60).toFixed(1) + "m"} light-time`, msg);
+      }
+      if (st.cmdQueue.length > 40) st.cmdQueue = st.cmdQueue.filter(c => !c.executed).concat(st.cmdQueue.filter(c => c.executed).slice(-12));
     }
 
     // 3. Complete overdue real-time transfers & run autonomous rules
@@ -739,16 +912,19 @@
     const dry = b[0] + p[1] + iMass;
     const wet = dry + Math.max(0, bp.propKg);
     const dv = tsiolkovsky(p[0], wet, dry);
-    const baseCost = b[1] + p[2] + iCost + l[1];
+    const yard = hasShipyard(st);
+    const rocketCost = yard ? Math.round(l[1] * 0.5) : l[1];
+    const baseCost = b[1] + p[2] + iCost + rocketCost;
     const rel = bestRelayDiscount(st, targetBody);
     const finalCost = Math.round(baseCost * (1 - rel.pct / 100));
-    return { dry, wet, isp:p[0], dv, baseCost, relayPct:rel.pct, relayProv:rel.provider, finalCost, maxCap:l[0], fits: wet <= l[0] };
+    return { dry, wet, isp:p[0], dv, baseCost, relayPct:rel.pct, relayProv:rel.provider, finalCost, maxCap:l[0], fits: wet <= l[0], yard };
   }
 
   global.OrbitEngine = {
     AU_KM, C_KM_S, DAY_S, DEG2RAD, RAD2DEG, BODIES, KINDS, KIND_NAMES,
     vDist, vLen, keplerPeriod, keplerPosInto, computeAllBodyHelio, keplerToState,
     stateToKepler, bodyHelio, objHelio, hohmann, tsiolkovsky, seedState,
-    advanceUniverse, pushEvent, visibleName, bestRelayDiscount, refreshContracts, evalBlueprint,
+    advanceUniverse, pushEvent, visibleName, bestRelayDiscount, refreshContracts,
+    evalBlueprint, hasLocalCraft, dispatchFee, hasShipyard, contractFulfilled, queueCommand,
   };
 })(window);

@@ -37,21 +37,54 @@ Conjunction_Warning :: struct {
     rel_v_kms:  f64,
 }
 
+Command_Kind :: enum {
+    Schedule_Transfer,
+    Evasion_Burn,
+    Survey_Target,
+    Mine_Target,
+    Toggle_Relay,
+}
+
+// Speed-of-light delayed command traveling at c = 299,792.458 km/s from Earth to deep-space probe!
+Queued_Command :: struct {
+    id:            u64,
+    probe_id:      u64,
+    agency_id:     string,
+    kind:          Command_Kind,
+    target_id:     u64,
+    dest_body:     Body_ID,
+    dv1_ms:        f64,
+    dv2_ms:        f64,
+    duration_s:    i64,
+    sent_s:        i64,
+    deliver_at_s:  i64,
+    light_time_s:  f64,
+    executed:      bool,
+}
+
 Emergent_Sim_State :: struct {
     next_transfer_id:     u64,
+    next_cmd_id:          u64,
     transfers:            [dynamic]Active_Transfer,
+    cmd_queue:            [dynamic]Queued_Command,
     warnings:             [dynamic]Conjunction_Warning,
     perturbed_pairs:      map[u64]i64, // object_id -> last perturbation epoch (avoid double-counting same SOI pass)
     collisions_triggered: int,
     fragments_spawned:    int,
     perturbations_logged: int,
     arrivals_logged:      int,
+    visitors_spawned:     int,
+    rival_events_logged:  int,
+    commands_delivered:   int,
+    evasions_executed:    int,
 }
 
 emergent_init :: proc() -> Emergent_Sim_State {
     return Emergent_Sim_State{
         next_transfer_id = 1,
+        next_cmd_id      = 1,
         transfers        = make([dynamic]Active_Transfer),
+        cmd_queue        = make([dynamic]Queued_Command),
         warnings         = make([dynamic]Conjunction_Warning),
         perturbed_pairs  = make(map[u64]i64),
     }
@@ -62,8 +95,90 @@ emergent_destroy :: proc(es: ^Emergent_Sim_State) {
         delete(tr.agency_id)
     }
     delete(es.transfers)
+    for cmd in es.cmd_queue {
+        delete(cmd.agency_id)
+    }
+    delete(es.cmd_queue)
     delete(es.warnings)
     delete(es.perturbed_pairs)
+}
+
+// Executes a delivered command on a probe (either immediately in LEO or after light-time delay in deep space).
+execute_probe_command :: proc(u: ^Universe, es: ^Emergent_Sim_State, cmd: ^Queued_Command, exec_s: i64) -> string {
+    probe, ok := universe_find_object(u, cmd.probe_id)
+    if !ok || !probe.alive { return "Target probe offline before signal arrived." }
+    switch cmd.kind {
+    case .Schedule_Transfer:
+        _, _, msg := schedule_probe_transfer(u, es, cmd.agency_id, cmd.probe_id, cmd.dest_body, cmd.target_id, exec_s, cmd.duration_s, cmd.dv1_ms, cmd.dv2_ms)
+        return msg
+    case .Evasion_Burn:
+        burn := clamp(cmd.dv1_ms, 5.0, 40.0)
+        if probe.dv_budget_ms < burn { return "Insufficient propellant for evasion burn." }
+        probe.dv_budget_ms -= burn
+        pos, vel := kepler_to_state(probe.orbit, exec_s)
+        dir := v3_norm(vel)
+        probe.orbit = state_to_kepler(probe.orbit.parent, pos, v3_add(vel, v3_scale(dir, burn / 1000.0)), exec_s)
+        es.evasions_executed += 1
+        return fmt.tprintf("%s executed %.1f m/s conjunction evasion burn.", probe.designation, burn)
+    case .Survey_Target:
+        res := act_survey_asteroid(u, cmd.agency_id, cmd.target_id, exec_s)
+        return res.summary
+    case .Mine_Target:
+        res := act_mine_asteroid(u, cmd.agency_id, cmd.target_id, 12.0, exec_s)
+        return res.summary
+    case .Toggle_Relay:
+        probe.is_relay = !probe.is_relay
+        if probe.is_relay && probe.relay_fee_discount_pct <= 0.0 {
+            probe.relay_fee_discount_pct = 20.0
+            probe.relay_range_km = 800_000_000.0
+        }
+        return fmt.tprintf("%s deep-space relay transponder %s.", probe.designation, probe.is_relay ? "ENABLED" : "STANDBY")
+    }
+    return "Command acknowledged."
+}
+
+// Queues a command to a probe respecting real one-way speed-of-light travel time from Earth!
+queue_probe_command :: proc(
+    u: ^Universe,
+    es: ^Emergent_Sim_State,
+    agency_id: string,
+    probe_id: u64,
+    kind: Command_Kind,
+    target_id: u64,
+    dest_body: Body_ID,
+    dv1_ms, dv2_ms: f64,
+    duration_s: i64,
+    now_s: i64,
+) -> (cmd_id: u64, lt_s: f64, immediate: bool, msg: string) {
+    probe, ok := universe_find_object(u, probe_id)
+    if !ok || !probe.alive { return 0, 0, false, "Probe not found." }
+    e_pos, _ := body_heliocentric_state(.Earth, now_s)
+    p_pos, _ := kepler_heliocentric_state(probe.orbit, now_s)
+    lt_s = light_time_seconds(e_pos, p_pos)
+    cmd := Queued_Command{
+        id           = es.next_cmd_id,
+        probe_id     = probe_id,
+        agency_id    = strings.clone(agency_id),
+        kind         = kind,
+        target_id    = target_id,
+        dest_body    = dest_body,
+        dv1_ms       = dv1_ms,
+        dv2_ms       = dv2_ms,
+        duration_s   = duration_s,
+        sent_s       = now_s,
+        deliver_at_s = now_s + i64(math.ceil(lt_s)),
+        light_time_s = lt_s,
+    }
+    es.next_cmd_id += 1
+    if lt_s < 2.0 {
+        cmd.executed = true
+        res_msg := execute_probe_command(u, es, &cmd, now_s)
+        delete(cmd.agency_id)
+        es.commands_delivered += 1
+        return cmd.id, lt_s, true, res_msg
+    }
+    append(&es.cmd_queue, cmd)
+    return cmd.id, lt_s, false, fmt.tprintf("Signal #%d transmitted to %s (1-way LT %.1f s / %.1f min).", cmd.id, probe.designation, lt_s, lt_s / 60.0)
 }
 
 // Schedules a real-time interplanetary or orbital transfer for a probe.
@@ -305,7 +420,12 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                         for tf := max(start_s, ts - 59); tf <= min(collision_sample_end, ts + 59); tf += 1 {
                             pfa, vfa := kepler_to_state(oa, tf)
                             pfb, vfb := kepler_to_state(ob, tf)
-                            df := v3_dist(pfa, pfb)
+                            // Analytical sub-second Closest Point of Approach within [-0.5, +0.5] s
+                            dp := v3_sub(pfa, pfb)
+                            dv := v3_sub(vfa, vfb)
+                            dv2 := dv.x*dv.x + dv.y*dv.y + dv.z*dv.z
+                            dt_cpa := dv2 > 1e-9 ? clamp(-(dp.x*dv.x + dp.y*dv.y + dp.z*dv.z) / dv2, -0.5, 0.5) : 0.0
+                            df := v3_len(v3_add(dp, v3_scale(dv, dt_cpa)))
                             if df < d { d = df; va = vfa; vb = vfb; hit_ts = tf }
                             if d <= 1.5 { break }
                         }
@@ -398,20 +518,143 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
             par := tk == .Asteroid ? Body_ID.Sun : Body_ID.Earth
             a_km := par == .Sun ? rng_range(&rng, 0.95, 3.6) * AU_KM : rng_range(&rng, 7_800.0, 44_000.0)
             append(&u.objects, Space_Object{
+                id               = nid,
+                designation      = fmt.aprintf("OBJ-%04d", nid),
+                unid_code        = fmt.aprintf("UNID-%04d", nid),
+                kind             = .Unidentified_Object,
+                true_kind        = tk,
+                orbit            = Kepler_Elements{par, a_km, rng_range(&rng, 0.04, 0.36), rng_range(&rng, 4.0, 42.0) * DEG2RAD, rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), target_s},
+                mass_kg          = rng_range(&rng, 900.0, 5e6),
+                radius_m         = rng_range(&rng, 6.0, 320.0),
+                albedo           = 0.38,
+                spectral         = .X_Anomalous,
+                assay            = Material_Assay{platinum_ppm = rng_range(&rng, 30.0, 160.0), iron_pct = 32.0, water_ice_pct = 6.0, rare_earth_ppm = 110.0, salvage_value_usd = 480_000},
+                health_pct       = 100.0,
+                ore_remaining_kg = 42_000.0,
+                alive            = true,
+            })
+        }
+
+        // Autonomous rival agency activity every ~18 days: new satellite launch OR aging commercial sat becomes a new derelict!
+        if (target_s / (18 * 86400)) > (start_s / (18 * 86400)) && len(u.objects) < 2_600 {
+            rng := Rng{state = u.seed ~ u64(target_s) ~ 0x517CC1B7}
+            der_cnt := 0
+            degraded_sat_idx := -1
+            for o, oi in u.objects {
+                if !o.alive { continue }
+                if o.kind == .Derelict_Spacecraft { der_cnt += 1 }
+                if degraded_sat_idx < 0 && o.kind == .Artificial_Satellite && len(o.owner_agency) > 0 && o.owner_agency != agency_notify && o.health_pct < 62.0 {
+                    degraded_sat_idx = oi
+                }
+            }
+            if der_cnt < 15 && degraded_sat_idx >= 0 {
+                // Aging rival commercial satellite loses attitude control and becomes a new derelict!
+                s := &u.objects[degraded_sat_idx]
+                s.kind = .Derelict_Spacecraft
+                s.true_kind = .Derelict_Spacecraft
+                s.derelict_state = .Silent
+                s.is_relay = false
+                s.health_pct = 28.0
+                delete(s.owner_agency)
+                s.owner_agency = ""
+                es.rival_events_logged += 1
+                universe_push_event(u, target_s, .Autonomous_Action, agency_notify, s.id,
+                    fmt.tprintf("Commercial satellite %s lost attitude lock (now derelict)", s.designation),
+                    "Transponder drifted silent; recovery or repurposing authorized.")
+            } else {
+                // Rival agency launches a fresh commercial satellite into LEO/GEO!
+                nid := u.next_obj_id
+                u.next_obj_id += 1
+                rivals := []string{"COM-AETHER", "KRONOS-OPS", "LUNA-AUTH", "ARES-NET"}
+                owner := rivals[int(nid) % len(rivals)]
+                is_rel := nid % 3 == 0
+                a_km := is_rel ? 42_164.0 : rng_range(&rng, 6_850.0, 7_950.0)
+                append(&u.objects, Space_Object{
+                    id                     = nid,
+                    designation            = fmt.aprintf("RIV-SAT-%04d", nid),
+                    unid_code              = fmt.aprintf("UNID-%04d", nid),
+                    kind                   = .Artificial_Satellite,
+                    true_kind              = .Artificial_Satellite,
+                    orbit                  = Kepler_Elements{.Earth, a_km, rng_range(&rng, 0.0005, 0.012), rng_range(&rng, 22.0, 98.0) * DEG2RAD, rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), target_s},
+                    mass_kg                = rng_range(&rng, 600.0, 3_600.0),
+                    radius_m               = 4.0,
+                    albedo                 = 0.45,
+                    spectral               = .A_Artificial_Alloy,
+                    assay                  = Material_Assay{iron_pct = 22.0, salvage_value_usd = 260_000},
+                    health_pct             = 98.0,
+                    owner_agency           = strings.clone(owner),
+                    is_relay               = is_rel,
+                    relay_fee_discount_pct = is_rel ? 16.0 : 0.0,
+                    relay_range_km         = is_rel ? 600_000.0 : 12_000.0,
+                    transponder_sig        = fmt.aprintf("RIV-XPDR-%04d", nid),
+                    alive                  = true,
+                })
+                es.rival_events_logged += 1
+                universe_push_event(u, target_s, .Player_Relay_Online, owner, nid,
+                    fmt.tprintf("%s deployed RIV-SAT-%04d into Earth orbit", owner, nid),
+                    is_rel ? "New commercial GEO relay active (16% shared discount)." : "Added to active LEO traffic catalogue.")
+            }
+        }
+
+        // Rare time-limited Hyperbolic Interstellar Visitor (e > 1.0) every ~45 days!
+        if (target_s / (45 * 86400)) > (start_s / (45 * 86400)) && len(u.objects) < 2_650 {
+            rng := Rng{state = u.seed ~ u64(target_s) ~ 0xCAFEBABE}
+            nid := u.next_obj_id
+            u.next_obj_id += 1
+            es.visitors_spawned += 1
+            exc := rng_range(&rng, 1.22, 1.58)
+            peri_au := rng_range(&rng, 0.78, 1.65)
+            // Hyperbolic semi-major axis a = -peri / (e - 1) < 0; start ~35 days before perihelion!
+            a_km := -(peri_au * AU_KM) / (exc - 1.0)
+            n_hyp := math.sqrt(body_mu(.Sun) / (math.abs(a_km) * math.abs(a_km) * math.abs(a_km)))
+            m0_approach := -n_hyp * (35.0 * DAY_S)
+            vname := fmt.aprintf("%dI/2026-V%d", es.visitors_spawned, nid % 100)
+            append(&u.objects, Space_Object{
                 id          = nid,
-                designation = fmt.aprintf("OBJ-%04d", nid),
+                designation = vname,
                 unid_code   = fmt.aprintf("UNID-%04d", nid),
-                kind        = .Unidentified_Object,
-                true_kind   = tk,
-                orbit       = Kepler_Elements{par, a_km, rng_range(&rng, 0.04, 0.36), rng_range(&rng, 4.0, 42.0) * DEG2RAD, rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), target_s},
-                mass_kg     = rng_range(&rng, 900.0, 5e6),
-                radius_m    = rng_range(&rng, 6.0, 320.0),
-                albedo      = 0.38,
+                kind        = .Comet,
+                true_kind   = .Comet,
+                orbit       = Kepler_Elements{.Sun, a_km, exc, rng_range(&rng, 18.0, 68.0) * DEG2RAD, rng_range(&rng, 0, 2*math.PI), rng_range(&rng, 0, 2*math.PI), m0_approach, target_s},
+                mass_kg     = 6e12,
+                radius_m    = rng_range(&rng, 250.0, 1_800.0),
+                albedo      = 0.14,
                 spectral    = .X_Anomalous,
-                assay       = Material_Assay{platinum_ppm = rng_range(&rng, 30.0, 160.0), iron_pct = 32.0, water_ice_pct = 6.0, rare_earth_ppm = 110.0, salvage_value_usd = 480_000},
+                assay       = Material_Assay{platinum_ppm = 48.0, water_ice_pct = 58.0, iron_pct = 18.0, rare_earth_ppm = 190.0, salvage_value_usd = 1_800_000},
                 health_pct  = 100.0,
                 alive       = true,
             })
+            universe_push_event(u, target_s, .Interstellar_Visitor, agency_notify, nid,
+                fmt.tprintf("Hyperbolic interstellar visitor detected: %s (e=%.2f)", vname, exc),
+                fmt.tprintf("Inbound perihelion %.2f AU in ~35 days. Narrow intercept window before solar escape.", peri_au))
+        }
+    }
+
+    // 2c. Deliver speed-of-light delayed commands whose signals have reached their target probes!
+    for &cmd in es.cmd_queue {
+        if cmd.executed || target_s < cmd.deliver_at_s { continue }
+        cmd.executed = true
+        es.commands_delivered += 1
+        res_msg := execute_probe_command(u, es, &cmd, cmd.deliver_at_s)
+        universe_push_event(u, cmd.deliver_at_s, .Command_Delivered, cmd.agency_id, cmd.probe_id,
+            fmt.tprintf("Signal #%d delivered after %.1f s light-time", cmd.id, cmd.light_time_s),
+            res_msg)
+    }
+
+    // 2d. Autonomous conjunction evasion check for agency-owned LEO probes against active warnings
+    for w in es.warnings {
+        if w.miss_km > 5.0 { continue }
+        pids := [2]u64{w.obj_a, w.obj_b}
+        for pid in pids {
+            if prb, ok_p := universe_find_object(u, pid); ok_p && prb.alive && prb.owner_agency == agency_notify && prb.dv_budget_ms >= 12.0 {
+                prb.dv_budget_ms -= 12.0
+                pos, vel := kepler_to_state(prb.orbit, w.tca_s)
+                prb.orbit = state_to_kepler(prb.orbit.parent, pos, v3_add(vel, v3_scale(v3_norm(vel), 0.012)), w.tca_s)
+                es.evasions_executed += 1
+                universe_push_event(u, w.tca_s, .Conjunction_Alert, agency_notify, prb.id,
+                    fmt.tprintf("%s auto-evaded %.1f km conjunction (+12 m/s)", prb.designation, w.miss_km),
+                    fmt.tprintf("Relative closing velocity %.2f km/s; remaining dv %.0f m/s.", w.rel_v_kms, prb.dv_budget_ms))
+            }
         }
     }
 

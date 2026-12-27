@@ -81,6 +81,7 @@
     catFilter: "ALL",
     catSearch: "",
     catPage: 0,
+    archiveFilter: "ALL",
     trajectDest: "Jupiter",
     launchTarget: "Jupiter",
     bp: {
@@ -187,6 +188,21 @@
     return `<div class="dim">Continuously tracked by the 0RB1T Deep Space Network surveillance array.</div>`;
   }
 
+  function scienceBonus() {
+    return 1 + (ui.st.agency.deepDishes || 0) * 0.25;
+  }
+
+  function chargeDispatch(obj) {
+    const fee = E.dispatchFee(ui.st, obj.orbit.parent);
+    if (fee <= 0) return { ok: true, fee: 0, note: "local agency vehicle" };
+    if (ui.st.agency.funds < fee) {
+      setMsg(`Need ${fmtMoney(fee)} contractor dispatch fee in ${E.BODIES[obj.orbit.parent].name} (or deploy your own probe there for $0).`);
+      return { ok: false, fee };
+    }
+    ui.st.agency.funds -= fee;
+    return { ok: true, fee, note: `dispatch -${fmtMoney(fee)}` };
+  }
+
   function doAction(kind, objId) {
     const obj = findObj(objId);
     if (!obj || !obj.alive) return setMsg("Target no longer intact.");
@@ -194,19 +210,22 @@
     const ePos = E.bodyHelio("Earth", now).p;
     const oPos = E.objHelio(obj.orbit, now).p;
     const lt = E.vDist(ePos, oPos) / E.C_KM_S;
+    const sMult = scienceBonus();
 
     if (kind === "observe") {
       const cur = ui.st.knowledge[obj.id] || { level: 0, sigma: 1e6, obsCnt: 0, cat: false, lastObs: now };
       cur.obsCnt += 1; cur.lastObs = now;
+      const dishDiv = Math.pow(0.5, ui.st.agency.deepDishes || 0);
       let rew = 15000;
-      if (cur.level === 0) { cur.level = 1; cur.sigma = 60; }
-      else if (cur.level === 1) { cur.level = 2; cur.sigma = 8; rew = 45000; }
-      else if (cur.level === 2) { cur.level = 3; cur.sigma = 1; cur.cat = true; rew = 85000; }
-      else cur.sigma = Math.max(0.1, cur.sigma * 0.5);
+      if (cur.level === 0) { cur.level = 1; cur.sigma = 60 * dishDiv; }
+      else if (cur.level === 1) { cur.level = 2; cur.sigma = 8 * dishDiv; rew = 45000; }
+      else if (cur.level === 2) { cur.level = 3; cur.sigma = 1 * dishDiv; cur.cat = true; rew = 85000; }
+      else cur.sigma = Math.max(0.05, cur.sigma * 0.5);
       if (!obj.discoveredBy && obj.kind !== "MOON" && obj.kind !== "STN") {
         obj.discoveredBy = ui.st.agency.id; rew += 120000;
         E.pushEvent(ui.st, now, "DISCOVERY", obj.id, `First discovery logged: ${obj.unid}`, `${ui.st.agency.id} established initial track (1-way LT ${lt.toFixed(1)} s).`);
       }
+      rew = Math.round(rew * sMult);
       ui.st.knowledge[obj.id] = cur;
       ui.st.agency.funds += rew; ui.st.agency.scienceSold += rew;
       setMsg(`Fix acquired on ${E.visibleName(ui.st, obj)} · LVL ${cur.level}/4 · sigma ${cur.sigma.toFixed(1)} km · +${fmtMoney(rew)}`);
@@ -215,12 +234,13 @@
         obj.kind = obj.trueKind;
         obj.spectral = obj.kind === "AST" ? "M-Type (Metallic / Pt-Group)" : "A-Type (Al-Ti Spacecraft Alloy)";
         ui.st.knowledge[obj.id] = { level: 4, sigma: 0.5, obsCnt: 3, cat: true, lastObs: now };
-        ui.st.agency.funds += 175000; ui.st.agency.scienceSold += 175000;
+        const rew = Math.round(175000 * sMult);
+        ui.st.agency.funds += rew; ui.st.agency.scienceSold += rew;
         E.pushEvent(ui.st, now, "CLASSIFIED", obj.id, `${obj.unid} classified as ${obj.kind} (${obj.designation})`, `Trajectory fit & spectral return verified by ${ui.st.agency.id}.`);
-        setMsg(`Classified ${obj.unid} as ${obj.designation} (+$175k).`);
+        setMsg(`Classified ${obj.unid} as ${obj.designation} (+${fmtMoney(rew)}).`);
       } else {
         ui.st.knowledge[obj.id] = { level: 4, sigma: 0.4, obsCnt: 4, cat: true, lastObs: now };
-        const rew = Math.round(90000 + obj.assay.pt * 1500);
+        const rew = Math.round((90000 + obj.assay.pt * 1500) * sMult);
         ui.st.agency.funds += rew; ui.st.agency.scienceSold += rew;
         if (obj.kind === "AST" && obj.assay.pt >= 100) {
           E.pushEvent(ui.st, now, "PLATINUM", obj.id, `Platinum-rich asteroid surveyed: ${obj.designation} (${obj.assay.pt.toFixed(1)} ppm Pt)`, `M-type metallic assay confirmed (${obj.assay.fe.toFixed(1)}% Fe).`);
@@ -229,40 +249,53 @@
       }
     } else if (kind === "service_mine") {
       if (obj.kind === "SAT") {
+        const dp = chargeDispatch(obj); if (!dp.ok) return;
         const pay = Math.round(180000 + (100 - obj.health) * 6000);
         obj.health = 100; ui.st.agency.funds += pay;
-        setMsg(`Serviced ${obj.designation} back to 100% health (+${fmtMoney(pay)}).`);
+        setMsg(`Serviced ${obj.designation} to 100% (+${fmtMoney(pay)}, ${dp.note}).`);
       } else if (obj.kind === "AST") {
-        const kg = 3000; obj.minedKg = (obj.minedKg || 0) + kg;
-        const val = Math.round(kg * (45 + obj.assay.pt * 3.2 + obj.assay.h2o * 4));
+        const rem = obj.oreRemKg != null ? obj.oreRemKg : 40000;
+        if (rem <= 0) return setMsg(`Accessible surface ore vein on ${obj.designation} is depleted.`);
+        const dp = chargeDispatch(obj); if (!dp.ok) return;
+        const kg = Math.min(3000, rem);
+        obj.oreRemKg = rem - kg;
+        obj.minedKg = (obj.minedKg || 0) + kg;
+        const val = Math.round(kg * (14 + obj.assay.pt * 1.2 + obj.assay.h2o * 1.8));
         ui.st.agency.funds += val; ui.st.agency.oreRevenue += val;
-        setMsg(`Extracted ${kg} kg ore from ${obj.designation} (+${fmtMoney(val)}).`);
+        setMsg(`Extracted ${kg.toLocaleString()} kg from ${obj.designation} (+${fmtMoney(val)}, ${dp.note}, ${Math.round(obj.oreRemKg).toLocaleString()} kg left).`);
       } else setMsg("Select an Artificial Satellite to service or Asteroid to mine.");
     } else if (kind === "redirect") {
       if (obj.kind !== "AST") return setMsg("Select an Asteroid to apply an orbital redirect impulse.");
+      const dp = chargeDispatch(obj); if (!dp.ok) return;
       const sv = E.keplerToState(obj.orbit, now);
       const vL = E.vLen(sv.v);
       const dir = [sv.v[0] / vL, sv.v[1] / vL, sv.v[2] / vL];
       const oldA = obj.orbit.a;
       obj.orbit = E.stateToKepler(obj.orbit.parent, sv.p, [sv.v[0] + dir[0] * 0.015, sv.v[1] + dir[1] * 0.015, sv.v[2] + dir[2] * 0.015], now);
-      setMsg(`Redirected ${obj.designation} +15 m/s: a ${Math.round(oldA).toLocaleString()} -> ${Math.round(obj.orbit.a).toLocaleString()} km.`);
+      setMsg(`Redirected ${obj.designation} +15 m/s (${dp.note}): a ${Math.round(oldA).toLocaleString()} -> ${Math.round(obj.orbit.a).toLocaleString()} km.`);
     } else if (kind === "salvage") {
       if (obj.kind === "DEB") {
+        const dp = chargeDispatch(obj); if (!dp.ok) return;
         obj.alive = false; const val = Math.max(25000, obj.assay.salvage); ui.st.agency.funds += val;
         if (ui.cam.focusObjId === obj.id) V3.exitFocus(ui.cam);
-        setMsg(`Salvaged debris hazard ${obj.designation} (+${fmtMoney(val)}).`);
+        setMsg(`Salvaged debris ${obj.designation} (+${fmtMoney(val)}, ${dp.note}).`);
       } else if (obj.kind === "COM") {
-        obj.sampleCollected = true; ui.st.agency.funds += 620000; ui.st.agency.scienceSold += 620000;
-        setMsg(`Collected volatile coma sample from ${obj.designation} (+$620k).`);
+        const dp = chargeDispatch(obj); if (!dp.ok) return;
+        obj.sampleCollected = true;
+        const rew = Math.round(620000 * sMult);
+        ui.st.agency.funds += rew; ui.st.agency.scienceSold += rew;
+        setMsg(`Collected coma sample from ${obj.designation} (+${fmtMoney(rew)}, ${dp.note}).`);
       } else setMsg("Select Space Debris to salvage or a Comet to sample.");
     } else if (kind === "repurpose") {
       if (obj.kind === "DER") {
+        const dp = chargeDispatch(obj); if (!dp.ok) return;
         obj.kind = "PRB"; obj.owner = ui.st.agency.id; obj.health = 75; obj.isRelay = true; obj.relayDisc = 15; obj.relayRange = 5e8;
-        setMsg(`Repurposed derelict ${obj.designation} into an active agency relay probe.`);
+        setMsg(`Repurposed derelict ${obj.designation} into an active relay probe (${dp.note}).`);
       } else if (obj.kind === "MOON") {
+        const dp = chargeDispatch(obj); if (!dp.ok) return;
         obj.mapped = Math.min(100, (obj.mapped || 0) + 20); obj.outposts = (obj.outposts || 0) + 1;
         obj.isRelay = true; obj.relayDisc = Math.min(40, obj.outposts * 10);
-        setMsg(`${obj.designation} mapped to ${obj.mapped}% and infrastructure outpost #${obj.outposts} online.`);
+        setMsg(`${obj.designation} mapped to ${obj.mapped}% and outpost #${obj.outposts} online (${dp.note}).`);
       } else setMsg("Select a Derelict to repurpose or Natural Moon to map & build outposts.");
     }
     saveState();
@@ -417,9 +450,11 @@
       ctaLabel = know.level < 3 ? "OBSERVE & LOG FIX" : (obj.kind === "UNID" ? "CLASSIFY OBJECT" : "RUN SPECTRAL ASSAY");
       ctaFn = () => doAction(know.level < 3 ? "observe" : "survey", obj.id);
     } else {
+      const fee = E.dispatchFee(ui.st, obj.orbit.parent);
+      const opsMode = fee === 0 ? "Local craft on-station ($0 fee)" : `Contractor dispatch (${fmtMoney(fee)})`;
       briefHtml = `
-        <div><strong>Direct workstation command</strong></div>
-        <div>Owner: ${obj.owner || "Unclaimed"} · Health ${Math.round(obj.health)}%</div>
+        <div><strong>${opsMode}</strong></div>
+        <div>Owner: ${obj.owner || "Unclaimed"} · Health ${Math.round(obj.health)}%${obj.kind === "AST" ? ` · Ore ${Math.round(obj.oreRemKg || 0).toLocaleString()} kg` : ""}</div>
         <div>${obj.kind === "SAT" ? "Service thrusters to 100%." : (obj.kind === "AST" ? "Extract metallic ore or redirect." : (obj.kind === "DEB" ? "Salvage debris hazard." : "Open TRAJECT / CATLOG / SPECTRA."))}</div>`;
       if (obj.kind === "SAT") { ctaLabel = "SERVICE SATELLITE"; ctaFn = () => doAction("service_mine", obj.id); }
       else if (obj.kind === "AST") { ctaLabel = "MINE ASTEROID ORE"; ctaFn = () => doAction("service_mine", obj.id); }
@@ -429,6 +464,7 @@
     }
 
     const recentEvents = ui.st.events.slice(-4).reverse();
+    const warns = (ui.st.warnings || []).slice(0, 2);
 
     insp.innerHTML = `
       <div class="insp-header">
@@ -461,10 +497,15 @@
 
       <div class="sec-rule">
         <div class="sec-label"><span>STATION LOG</span><span class="dim">${ui.st.events.length} EVENTS</span></div>
-        ${recentEvents.length === 0
+        ${warns.map(w => `<div class="ev-row" style="cursor:pointer;border-color:var(--signal);" data-focus="${w.objA}"><div class="h sig">[TCA CONJUNCTION] ${w.nameA} / ${w.nameB}</div><div class="d">Miss ${w.missKm.toFixed(1)} km · Click to inspect in 3D</div></div>`).join("")}
+        ${recentEvents.length === 0 && warns.length === 0
           ? `<div class="dim" style="font-size:11px;">No anomalies logged yet. Use Step forward ▸ below to advance +12h overnight.</div>`
-          : recentEvents.map(ev => `<div class="ev-row"><div class="h ${ev.kind === "COLLISION" ? "crit" : (ev.kind === "GRAVITY" ? "sig" : "")}">#${ev.seq} ${ev.headline}</div><div class="d">${ev.detail}</div></div>`).join("")}
+          : recentEvents.map(ev => `<div class="ev-row" ${ev.objId ? `style="cursor:pointer;" data-focus="${ev.objId}"` : ""}><div class="h ${ev.kind === "COLLISION" ? "crit" : (ev.kind === "GRAVITY" || ev.kind === "INTERSTELLAR" ? "sig" : "")}">#${ev.seq} ${ev.headline}</div><div class="d">${ev.detail}</div></div>`).join("")}
       </div>`;
+
+    insp.querySelectorAll("[data-focus]").forEach(el => {
+      el.onclick = () => focusSelectedInTrack(Number(el.getAttribute("data-focus")));
+    });
 
     document.getElementById("seg-track").onclick = () => { ui.inspMode = "track"; updateTrackInspector(); };
     document.getElementById("seg-survey").onclick = () => { ui.inspMode = "survey"; updateTrackInspector(); };
@@ -602,10 +643,14 @@
               <div class="toolbar">
                 <button class="btn on" id="fl-zoom">ZOOM IN 3D</button>
                 <button class="btn" id="fl-trj">PLOT TRANSFER</button>
+                <button class="btn" id="fl-evade">EVASION BURN (+12 m/s)</button>
+                <button class="btn" id="fl-rel">${prb.isRelay ? "RELAY: ON" : "ENABLE RELAY"}</button>
                 <button class="btn" id="fl-coop">LINK PARTNER PROBE</button>
               </div>
             </div>
             <div class="sec-rule">
+              <div class="sec-label"><span>SPEED-OF-LIGHT SIGNAL QUEUE</span><span class="dim">${(ui.st.cmdQueue || []).filter(c => !c.executed).length} IN FLIGHT</span></div>
+              <div id="flt-cmds" style="margin-bottom:10px;"></div>
               <div class="sec-label"><span>ACTIVE TRANSFERS</span><span class="dim">${ui.st.transfers.length}</span></div>
               <div id="flt-tr"></div>
             </div>` : "No active spacecraft."}
@@ -640,6 +685,14 @@
       }
       document.getElementById("fl-zoom").onclick = () => focusSelectedInTrack(prb.id);
       document.getElementById("fl-trj").onclick = () => { ui.app = "traject"; location.hash = "traject"; renderAll(); };
+      document.getElementById("fl-evade").onclick = () => {
+        const res = E.queueCommand(ui.st, prb.id, "EVADE", { dv1: 12 });
+        saveState(); setMsg(res.msg); renderAll();
+      };
+      document.getElementById("fl-rel").onclick = () => {
+        const res = E.queueCommand(ui.st, prb.id, "TOGGLE_RELAY", {});
+        saveState(); setMsg(res.msg); renderAll();
+      };
       document.getElementById("fl-coop").onclick = () => {
         const riv = ui.st.objects.find(o => o.alive && o.kind === "PRB" && o.owner !== ui.st.agency.id);
         if (riv) {
@@ -649,6 +702,17 @@
           renderAll();
         }
       };
+      const cmds = (ui.st.cmdQueue || []).filter(c => !c.executed);
+      const cmdEl = document.getElementById("flt-cmds");
+      if (cmdEl) {
+        cmdEl.innerHTML = cmds.length === 0
+          ? `<div class="dim" style="font-size:11px;">No signals in flight. Commands to Belt/Jupiter probes travel at speed of light c.</div>`
+          : cmds.map(c => {
+            const rem = Math.max(0, Math.ceil(c.deliverAtS - ui.st.nowS));
+            const pct = Math.min(100, Math.max(4, (1 - rem / Math.max(1, c.lt)) * 100));
+            return `<div class="bar-wrap"><div class="bar-fill sig" style="width:${pct}%"></div><div class="bar-txt"><span>SIG#${c.id} ${c.kind} -> Probe #${c.probeId}</span><span>ETA ${rem < 120 ? rem + "s" : (rem / 60).toFixed(1) + "m"}</span></div></div>`;
+          }).join("");
+      }
       const trEl = document.getElementById("flt-tr");
       trEl.innerHTML = ui.st.transfers.length === 0
         ? `<div class="dim">No transfers queued. Open TRAJECT to plot an orbital or interplanetary transfer.</div>`
@@ -711,10 +775,11 @@
       if (!prb) return;
       const need = autoCapture ? plan.total : plan.dv1;
       if (prb.dv < need) return setMsg(`Insufficient delta-v on ${prb.designation}: need ${Math.round(need)} m/s.`);
-      prb.dv -= plan.dv1;
-      ui.st.transfers.push({ id: ui.st.nextTransferId++, probeId: prb.id, destBody: dest, departS: ui.st.nowS, arriveS: ui.st.nowS + Math.round(plan.tof), dv1: plan.dv1, dv2: plan.dv2, autoCapture, completed: false });
+      const res = E.queueCommand(ui.st, prb.id, "TRANSFER", {
+        destBody: dest, tof: plan.tof, dv1: plan.dv1, dv2: plan.dv2, autoCapture,
+      });
       saveState();
-      setMsg(`Transfer scheduled: ${prb.designation} -> ${E.BODIES[dest].name} (ETA ${(plan.tof / E.DAY_S).toFixed(1)} d).`);
+      setMsg(res.msg);
       ui.app = "flight"; location.hash = "flight"; renderAll();
     };
     if (prb) {
@@ -832,6 +897,7 @@
           <div class="insp-header"><span class="obj-name">${ui.bp.name}</span><span class="obj-status ${m.fits ? "" : "crit"}">${m.fits ? "FAIRING OK" : "OVERWEIGHT"}</span></div>
           <div class="kv-list">
             <div class="kv-row"><span class="k">Capable range</span><span class="v">${m.dv > 9000 ? "Outer System" : (m.dv > 4500 ? "Mars / Belt" : "Earth / Luna")}</span></div>
+            <div class="kv-row"><span class="k">Orbital shipyard</span><span class="v ${m.yard ? "ok" : "dim"}">${m.yard ? "ACTIVE (-50% ROCKET)" : "NONE (BUILD IN AGENCY)"}</span></div>
             <div class="kv-row"><span class="k">Base cost</span><span class="v">${fmtMoney(m.baseCost)}</span></div>
             <div class="kv-row"><span class="k">Relay discount</span><span class="v ok">-${m.relayPct}% (${m.relayProv})</span></div>
             <div class="kv-row"><span class="k">Final cost</span><span class="v sig">${fmtMoney(m.finalCost)}</span></div>
@@ -910,8 +976,12 @@
             }).join("")}
           </div>
           <div class="sec-rule">
+            <div class="kv-row" style="margin-bottom:6px;"><span class="k">70m Deep Space Dishes</span><span class="v ok">${ui.st.agency.deepDishes || 0} (+${(ui.st.agency.deepDishes || 0) * 25}% science)</span></div>
             <div class="kv-row" style="margin-bottom:10px;"><span class="k">Best deep-space relay discount</span><span class="v ok">${rel.pct}% (${rel.provider})</span></div>
-            <button class="btn cta" id="net-deploy">SIMULATE PARTNER JUPITER RELAY (38%)</button>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <button class="btn cta" id="net-dish" ${ui.st.agency.funds >= 18000000 ? "" : "disabled"}>BUILD 70m DSN DISH ($18M · +25% SCIENCE)</button>
+              <button class="btn" id="net-deploy" style="width:100%;">SIMULATE PARTNER JUPITER RELAY (38%)</button>
+            </div>
           </div>
         </div>
       </section>
@@ -922,6 +992,17 @@
           <tbody>${relays.slice(0, 32).map(r => `<tr><td>${r.designation}</td><td class="dim">${r.owner}</td><td>${E.BODIES[r.orbit.parent].name}</td><td class="ok">${r.relayDisc}%</td></tr>`).join("")}</tbody></table>
         </div></div>
       </aside>`;
+    document.getElementById("net-dish").onclick = () => {
+      if (ui.st.agency.funds < 18000000) return setMsg("Need $18.0M to commission a 70m DSN dish.");
+      ui.st.agency.funds -= 18000000;
+      ui.st.agency.deepDishes = (ui.st.agency.deepDishes || 0) + 1;
+      ui.st.agency.dailyBurn = (ui.st.agency.dailyBurn || 45000) + 25000;
+      const n = ui.st.agency.deepDishes;
+      const lon = -116.8 + n * 120;
+      ui.st.agency.groundStations.push({ name: `DSN-70M Station #${n}`, lon: Math.round(((lon + 180) % 360) - 180), dishM: 70, rangeKm: 500000000 });
+      E.pushEvent(ui.st, ui.st.nowS, "STATION", 0, `Commissioned 70m DSN Dish #${n} (-$18M)`, `Deep-space aperture online: +${n * 25}% science payout & 2x track precision.`);
+      saveState(); setMsg(`Commissioned 70m DSN Dish #${n} (+25% science payout).`); renderAll();
+    };
     document.getElementById("net-deploy").onclick = () => {
       const id = ui.st.nextId++;
       ui.st.objects.push({
@@ -948,26 +1029,28 @@
           <div class="insp-header"><span class="obj-name">${ui.st.agency.name}</span></div>
           <div class="kv-list">
             <div class="kv-row"><span class="k">Treasury</span><span class="v ok">${fmtMoney(ui.st.agency.funds)}</span></div>
-            <div class="kv-row"><span class="k">Daily burn</span><span class="v sig">-${fmtMoney(ui.st.agency.dailyBurn)}/d</span></div>
-            <div class="kv-row"><span class="k">Science revenue</span><span class="v">${fmtMoney(ui.st.agency.scienceSold)}</span></div>
-            <div class="kv-row"><span class="k">Ore revenue</span><span class="v">${fmtMoney(ui.st.agency.oreRevenue)}</span></div>
+            <div class="kv-row"><span class="k">Base burn</span><span class="v sig">-${fmtMoney(ui.st.agency.dailyBurn)}/d</span></div>
+            <div class="kv-row"><span class="k">Passive rev</span><span class="v ok">+${fmtMoney(ui.st.agency.passiveRevenue || 0)}</span></div>
+            <div class="kv-row"><span class="k">Science / Ore</span><span class="v">${fmtMoney(ui.st.agency.scienceSold)} / ${fmtMoney(ui.st.agency.oreRevenue)}</span></div>
           </div>
           <div class="sec-rule">
             <div class="sec-label"><span>PERSONNEL ($250k HIRE)</span></div>
             <div id="staff-list"></div>
           </div>
           <div class="sec-rule">
-            <div class="sec-label"><span>ORBITAL STATIONS</span><span class="dim">${stns.length}</span></div>
-            ${stns.slice(0, 6).map(s => `<div class="kv-row" style="margin-bottom:4px;"><span class="k">${s.designation}</span><span class="v">${E.BODIES[s.orbit.parent].name} · R:${s.modules.refinery}</span></div>`).join("")}
+            <div class="sec-label"><span>STATIONS & MEGASTRUCTURES</span><span class="dim">${stns.length}</span></div>
+            ${stns.slice(0, 6).map(s => `<div class="kv-row" style="margin-bottom:4px;"><span class="k">${s.designation}</span><span class="v">${E.BODIES[s.orbit.parent].name} · R:${s.modules.refinery} Y:${s.modules.shipyard || 0}</span></div>`).join("")}
             <div class="toolbar" style="margin-top:8px;">
-              <button class="btn sm" id="ag-build-stn">Build LEO Station ($2M)</button>
-              <button class="btn sm" id="ag-exp-stn">Expand Refinery</button>
+              <button class="btn sm" id="ag-build-stn">LEO Station ($2M)</button>
+              <button class="btn sm" id="ag-exp-stn">Refinery (+$65k/d)</button>
+              <button class="btn sm" id="ag-yard" ${ui.st.agency.funds >= 28000000 ? "" : "disabled"}>Shipyard ($28M)</button>
+              <button class="btn sm" id="ag-cap" ${ui.st.agency.funds >= 35000000 ? "" : "disabled"}>Capture NEA ($35M)</button>
             </div>
           </div>
         </div>
       </section>
       <section class="pane">
-        <div class="pane-head"><span class="title">CONTRACT BOARD</span><span class="meta">${ui.st.agency.contracts.length} LISTED</span></div>
+        <div class="pane-head"><span class="title">CONTRACT BOARD (VERIFIED OBJECTIVES)</span><span class="meta">${ui.st.agency.contracts.filter(c => !c.completed).length} OPEN</span></div>
         <div class="pane-body" id="ctr-list"></div>
       </section>`;
 
@@ -1001,42 +1084,129 @@
       const mine = ui.st.objects.find(o => o.alive && o.kind === "STN" && o.owner === ui.st.agency.id);
       if (!mine) return setMsg("No owned station to expand.");
       mine.modules.refinery += 1; mine.modules.supply = 100; saveState();
-      setMsg(`Installed Ore Refinery #${mine.modules.refinery} on ${mine.designation}.`); renderAll();
+      setMsg(`Installed Ore Refinery #${mine.modules.refinery} on ${mine.designation} (+$65k/day passive revenue).`); renderAll();
+    };
+    document.getElementById("ag-yard").onclick = () => {
+      if (ui.st.agency.funds < 28000000) return setMsg("Need $28.0M to install an Orbital Shipyard.");
+      const mine = ui.st.objects.find(o => o.alive && o.kind === "STN" && o.owner === ui.st.agency.id);
+      if (!mine) return setMsg("Build or own an orbital station first.");
+      ui.st.agency.funds -= 28000000;
+      ui.st.agency.shipyards = (ui.st.agency.shipyards || 0) + 1;
+      mine.modules.shipyard = (mine.modules.shipyard || 0) + 1;
+      E.pushEvent(ui.st, ui.st.nowS, "STATION", mine.id, `Orbital Shipyard commissioned at ${mine.designation} (-$28M)`, "In-orbit assembly online: spacecraft rocket launch costs cut by 50%.");
+      saveState(); setMsg(`Orbital Shipyard installed at ${mine.designation} (-50% launch costs).`); renderAll();
+    };
+    document.getElementById("ag-cap").onclick = () => {
+      if (ui.st.agency.funds < 35000000) return setMsg("Need $35.0M for an Asteroid Capture megaproject.");
+      const ast = ui.st.objects.find(o => o.alive && o.kind === "AST" && o.orbit.parent === "Sun");
+      if (!ast) return setMsg("No heliocentric asteroid available to capture.");
+      ui.st.agency.funds -= 35000000;
+      ui.st.agency.capturedAst = (ui.st.agency.capturedAst || 0) + 1;
+      ast.orbit = { parent: "Earth", a: 185000 + ui.st.agency.capturedAst * 14000, e: 0.04, i: 14 * E.DEG2RAD, lan: 0.6, argp: 0, m0: 0, epoch: ui.st.nowS };
+      ast.oreRemKg = (ast.oreRemKg || 0) + 120000;
+      E.pushEvent(ui.st, ui.st.nowS, "DISCOVERY", ast.id, `Megaproject complete: ${ast.designation} captured into Earth orbit (-$35M)`, "Stabilized in cislunar orbit (+120,000 kg accessible ore).");
+      saveState(); setMsg(`Captured ${ast.designation} into high Earth orbit!`); focusSelectedInTrack(ast.id);
     };
     const cl = document.getElementById("ctr-list");
-    for (const c of ui.st.agency.contracts) {
+    for (const c of ui.st.agency.contracts.filter(x => !x.completed)) {
+      const ready = E.contractFulfilled(ui.st, c);
       const d = document.createElement("div");
       d.className = "ev-row";
-      d.innerHTML = `<div class="h">#${c.id} ${c.title} <span class="dim">· ${c.client}</span></div><div style="margin:4px 0;color:var(--ink-mid);">${c.brief}</div><div style="display:flex;justify-content:space-between;align-items:center;"><span class="dim">PAYOUT ${fmtMoney(c.reward)} · TARGET #${c.targetId} · ${c.completed ? "PAID" : (c.accepted ? "ACTIVE" : "OPEN")}</span>${!c.completed ? `<button class="btn sm ${c.accepted ? "on" : ""}">${c.accepted ? "CLAIM PAYOUT" : "ACCEPT"}</button>` : ""}</div>`;
-      const b = d.querySelector("button");
-      if (b) b.onclick = () => {
-        if (!c.accepted) { c.accepted = true; ui.selectedObjId = c.targetId; setMsg(`Accepted contract #${c.id}: ${c.title}.`); }
-        else { c.completed = true; ui.st.agency.funds += c.reward; E.pushEvent(ui.st, ui.st.nowS, "CONTRACT", c.targetId, `Contract paid: ${c.title} (+${fmtMoney(c.reward)})`, c.brief); E.refreshContracts(ui.st); setMsg(`Completed #${c.id} (+${fmtMoney(c.reward)}).`); }
-        saveState(); renderAll();
+      d.style.borderColor = ready ? "var(--ok)" : (c.accepted ? "var(--ivory)" : "var(--rule-soft)");
+      const statusLbl = ready ? "OBJECTIVE VERIFIED" : (c.accepted ? "IN PROGRESS" : "OPEN");
+      const btnLbl = !c.accepted ? "ACCEPT" : (ready ? "CLAIM PAYOUT" : "FOCUS TARGET");
+      d.innerHTML = `<div class="h">#${c.id} ${c.title} <span class="dim">· ${c.client}</span></div><div style="margin:4px 0;color:var(--ink-mid);">${c.brief}</div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;"><span class="${ready ? "ok" : "dim"}">PAYOUT ${fmtMoney(c.reward)} · TARGET #${c.targetId} · ${statusLbl}</span><button class="btn sm ${ready ? "on" : ""}">${btnLbl}</button></div>`;
+      d.querySelector("button").onclick = () => {
+        if (!c.accepted) {
+          c.accepted = true; ui.selectedObjId = c.targetId;
+          setMsg(`Accepted #${c.id}: ${c.title}. Complete the real orbital objective to claim.`);
+          saveState(); renderAll();
+        } else if (!ready) {
+          setMsg(`Objective incomplete for #${c.id} — focusing target #${c.targetId} in 3D.`);
+          focusSelectedInTrack(c.targetId);
+        } else {
+          c.completed = true; ui.st.agency.funds += c.reward;
+          E.pushEvent(ui.st, ui.st.nowS, "CONTRACT", c.targetId, `Contract verified & paid: ${c.title} (+${fmtMoney(c.reward)})`, c.brief);
+          E.refreshContracts(ui.st);
+          setMsg(`Contract #${c.id} verified and paid (+${fmtMoney(c.reward)}).`);
+          saveState(); renderAll();
+        }
       };
       cl.appendChild(d);
     }
   }
 
-  // ---- APP 9: ARCHIVE ----
+  // ---- APP 9: ARCHIVE (Forensic Filterable Log + Click-to-Focus + Save Export/Import) ----
   function renderArchive(ws) {
     ws.className = "workspace split-wide";
     const rivals = D.rival_agencies || [];
+    const filt = ui.archiveFilter;
+    const evs = ui.st.events.slice().reverse().filter(ev => filt === "ALL" || ev.kind === filt);
     ws.innerHTML = `
       <section class="pane">
-        <div class="pane-head"><span class="title">ARCHIVE // STATION LOG & ANOMALY RECORDS</span><span class="meta">${ui.st.events.length} ENTRIES</span></div>
+        <div class="pane-head"><span class="title">ARCHIVE // FORENSIC STATION LOG</span><span class="meta">${evs.length} / ${ui.st.events.length} ENTRIES</span></div>
         <div class="pane-body">
-          ${ui.st.events.length === 0
-            ? `<div class="dim">No unscripted events logged yet. Click Step forward ▸ (+12h) or +90d ▸▸ in the tape bar below to observe overnight collisions, gravity perturbations, and deep-space arrivals.</div>`
-            : ui.st.events.slice().reverse().map(ev =>
-              `<div class="ev-row"><div class="h ${ev.kind === "COLLISION" ? "crit" : (ev.kind === "GRAVITY" ? "sig" : "")}">EV#${String(ev.seq).padStart(3, "0")} · T+${Math.floor((ev.occurredS - ui.st.epoch) / 86400)}d · [${ev.kind}] ${ev.headline}</div><div class="d">${ev.detail}</div></div>`
-            ).join("")}
+          <div class="toolbar" id="arc-bar">
+            <button class="btn sm on" id="arc-export">EXPORT SAVE (.JSON)</button>
+            <button class="btn sm" id="arc-import">IMPORT SAVE</button>
+            <input type="file" id="arc-file" accept=".json,application/json" style="display:none;">
+          </div>
+          <div class="toolbar" id="arc-filters"></div>
+          <div id="arc-list">
+            ${evs.length === 0
+              ? `<div class="dim">No matching events logged yet. Click Step forward ▸ (+12h) or +90d ▸▸ below to observe collisions, interstellar visitors, gravity encounters, and arrivals.</div>`
+              : evs.map(ev =>
+                `<div class="ev-row" ${ev.objId ? `style="cursor:pointer;" data-focus="${ev.objId}"` : ""}><div class="h ${ev.kind === "COLLISION" ? "crit" : (ev.kind === "GRAVITY" || ev.kind === "INTERSTELLAR" ? "sig" : "")}">EV#${String(ev.seq).padStart(3, "0")} · T+${Math.floor((ev.occurredS - ui.st.epoch) / 86400)}d · [${ev.kind}] ${ev.headline}${ev.objId ? ` <span class="dim">[3D ▸]</span>` : ""}</div><div class="d">${ev.detail}</div></div>`
+              ).join("")}
+          </div>
         </div>
       </section>
       <aside class="pane">
         <div class="pane-head"><span class="title">RIVAL AGENCIES</span><span class="meta">${rivals.length}</span></div>
         <div class="pane-body">${rivals.map(r => `<div class="ev-row"><div class="h">${r.callsign} · <span class="dim">${r.full_name}</span></div><div class="d">${r.specialty} · ${r.relay_policy}</div></div>`).join("")}</div>
       </aside>`;
+
+    const fbar = document.getElementById("arc-filters");
+    for (const k of ["ALL", "COLLISION", "GRAVITY", "ARRIVAL", "INTERSTELLAR", "DISCOVERY", "CONTRACT", "FINANCE", "SIGNAL", "RELAY"]) {
+      const b = document.createElement("button");
+      b.className = "btn sm" + (filt === k ? " on" : ""); b.textContent = k;
+      b.onclick = () => { ui.archiveFilter = k; renderArchive(ws); };
+      fbar.appendChild(b);
+    }
+    document.getElementById("arc-list").querySelectorAll("[data-focus]").forEach(el => {
+      el.onclick = () => focusSelectedInTrack(Number(el.getAttribute("data-focus")));
+    });
+    document.getElementById("arc-export").onclick = () => {
+      saveStateNow();
+      const blob = new Blob([JSON.stringify(ui.st)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `0rb1t_save_T+${Math.floor((ui.st.nowS - ui.st.epoch) / 86400)}d.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMsg(`Exported save snapshot (${(blob.size / 1024).toFixed(1)} KB).`);
+    };
+    const fileInp = document.getElementById("arc-file");
+    document.getElementById("arc-import").onclick = () => fileInp.click();
+    fileInp.onchange = () => {
+      const f = fileInp.files && fileInp.files[0];
+      if (!f) return;
+      const rd = new FileReader();
+      rd.onload = () => {
+        try {
+          const parsed = JSON.parse(String(rd.result || ""));
+          if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.objects) || parsed.objects.length < 50) {
+            return setMsg("Invalid 0RB1T save file.");
+          }
+          ui.st = parsed;
+          saveStateNow();
+          setMsg(`Imported save file (${parsed.objects.length} objects, ${parsed.events?.length || 0} events).`);
+          renderAll();
+        } catch (_) { setMsg("Failed to parse imported save JSON."); }
+      };
+      rd.readAsText(f);
+    };
   }
 
   function renderAll() {
@@ -1157,6 +1327,18 @@
 
     if (ui.timeRate > 0) {
       ui.st.nowS += dt * ui.timeRate;
+      // Deliver any speed-of-light commands that just arrived during continuous real-time playback!
+      if (ui.st.cmdQueue && ui.st.cmdQueue.length > 0) {
+        let delivered = false;
+        for (const cmd of ui.st.cmdQueue) {
+          if (!cmd.executed && ui.st.nowS >= cmd.deliverAtS) {
+            E.advanceUniverse(ui.st, ui.st.nowS);
+            delivered = true;
+            break;
+          }
+        }
+        if (delivered && ui.app === "flight") renderAll();
+      }
     }
 
     if (nowMs - lastChromeTick >= 160) {

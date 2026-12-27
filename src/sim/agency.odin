@@ -74,15 +74,16 @@ Contract_Category :: enum {
 }
 
 Contract :: struct {
-    id:          u64,
-    category:    Contract_Category,
-    client:      string,
-    title:       string,
-    brief:       string,
-    target_id:   u64,
-    reward_usd:  i64,
-    accepted:    bool,
-    completed:   bool,
+    id:           u64,
+    category:     Contract_Category,
+    client:       string,
+    title:        string,
+    brief:        string,
+    target_id:    u64,
+    baseline_pct: f64,
+    reward_usd:   i64,
+    accepted:     bool,
+    completed:    bool,
 }
 
 Staff_Role :: enum {
@@ -101,17 +102,22 @@ Ground_Station :: struct {
 }
 
 Agency :: struct {
-    id:               string,
-    name:             string,
-    funds_usd:        i64,
-    daily_burn_usd:   i64,
-    science_sold_usd: i64,
-    ore_revenue_usd:  i64,
-    discoveries:      int,
-    staff:            [Staff_Role]int,
-    ground_stations:  [dynamic]Ground_Station,
-    contracts:        [dynamic]Contract,
-    next_contract_id: u64,
+    id:                   string,
+    name:                 string,
+    funds_usd:            i64,
+    daily_burn_usd:       i64,
+    science_sold_usd:     i64,
+    ore_revenue_usd:      i64,
+    passive_revenue_usd:  i64,
+    total_burn_paid_usd:  i64,
+    deep_dishes_built:    int,
+    shipyards_built:      int,
+    asteroids_captured:   int,
+    discoveries:          int,
+    staff:                [Staff_Role]int,
+    ground_stations:      [dynamic]Ground_Station,
+    contracts:            [dynamic]Contract,
+    next_contract_id:     u64,
 }
 
 agency_init :: proc(id, name: string, starting_funds: i64 = 12_000_000) -> Agency {
@@ -240,6 +246,16 @@ evaluate_blueprint :: proc(u: ^Universe, agency_id: string, bp: Spacecraft_Bluep
     case .Heavy_Interplanetary: launch_cap = 18_000; launch_cost = 6_800_000
     }
 
+    // Orbital Shipyard owned by this agency cuts rocket/fairing launch cost by 50%!
+    has_shipyard := false
+    for obj in u.objects {
+        if obj.alive && obj.kind == .Space_Station && obj.owner_agency == agency_id && obj.modules.shipyard > 0 {
+            has_shipyard = true
+            break
+        }
+    }
+    if has_shipyard { launch_cost *= 0.50 }
+
     dry := bus_mass + eng_mass + inst_mass
     wet := dry + max(0.0, bp.propellant_kg)
     dv := tsiolkovsky_dv_ms(isp, wet, dry)
@@ -350,7 +366,7 @@ agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
     }
     if open_cnt >= 6 { return }
 
-    add_c :: proc(ag: ^Agency, open_cnt: ^int, has_cat: ^[Contract_Category]bool, used_targets: ^map[u64]bool, cat: Contract_Category, client, title, brief: string, target_id: u64, reward: i64) {
+    add_c :: proc(ag: ^Agency, open_cnt: ^int, has_cat: ^[Contract_Category]bool, used_targets: ^map[u64]bool, cat: Contract_Category, client, title, brief: string, target_id: u64, reward: i64, baseline: f64 = 0.0) {
         if has_cat[cat] || open_cnt^ >= 6 { return }
         has_cat[cat] = true
         open_cnt^ += 1
@@ -360,7 +376,7 @@ agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
         append(&ag.contracts, Contract{
             id = cid, category = cat, client = strings.clone(client),
             title = strings.clone(title), brief = strings.clone(brief),
-            target_id = target_id, reward_usd = reward,
+            target_id = target_id, baseline_pct = baseline, reward_usd = reward,
         })
     }
 
@@ -390,9 +406,130 @@ agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
         } else if obj.kind == .Natural_Moon && obj.surface_mapped_pct < 100.0 && !has_cat[.Moon_Mapping] {
             add_c(ag, &open_cnt, &has_cat, &used_targets, .Moon_Mapping, "Jovian Exploration Office",
                 fmt.tprintf("MAP %s SURFACE", obj.designation),
-                "Increase orbital radar surface mapping coverage of target moon.", obj.id, 1_900_000)
+                "Increase orbital radar surface mapping coverage of target moon.", obj.id, 1_900_000, obj.surface_mapped_pct)
         }
     }
+}
+
+// Verifies whether a contract's real in-universe objective has actually been completed!
+contract_is_fulfilled :: proc(u: ^Universe, ag: ^Agency, c: Contract) -> bool {
+    obj, found := universe_find_object(u, c.target_id)
+    switch c.category {
+    case .Debris_Clearance:
+        return !found || !obj.alive
+    case .Asteroid_Survey:
+        if !found || !obj.alive { return false }
+        know := universe_get_knowledge(u, ag.id, c.target_id)
+        return know.level >= .Spectral_Assayed
+    case .Satellite_Servicing:
+        return found && obj.alive && obj.health_pct >= 98.0
+    case .UNID_Classification:
+        return found && obj.alive && obj.kind != .Unidentified_Object
+    case .Comet_Sample:
+        return found && obj.alive && obj.sample_collected
+    case .Moon_Mapping:
+        return found && obj.alive && (obj.surface_mapped_pct >= min(100.0, c.baseline_pct + 20.0))
+    case .Relay_Deployment:
+        for o in u.objects {
+            if o.alive && o.owner_agency == ag.id && o.is_relay { return true }
+        }
+        return false
+    }
+    return false
+}
+
+// Claims contract payout ONLY when the real simulation objective is fulfilled.
+agency_claim_contract :: proc(u: ^Universe, ag: ^Agency, idx: int, now_s: i64) -> (ok: bool, msg: string) {
+    if idx < 0 || idx >= len(ag.contracts) { return false, "Invalid contract index." }
+    c := &ag.contracts[idx]
+    if c.completed { return false, "Contract already completed." }
+    if !c.accepted {
+        c.accepted = true
+        return true, fmt.tprintf("Accepted contract #%d: %s.", c.id, c.title)
+    }
+    if !contract_is_fulfilled(u, ag, c^) {
+        return false, fmt.tprintf("Objective incomplete for #%d (%s). Complete target #%d first.", c.id, c.title, c.target_id)
+    }
+    c.completed = true
+    ag.funds_usd += c.reward_usd
+    universe_push_event(u, now_s, .Contract_Completed, ag.id, c.target_id,
+        fmt.tprintf("Contract verified & paid: %s (+$%d)", c.title, c.reward_usd), c.brief)
+    agency_refresh_contracts(u, ag)
+    return true, fmt.tprintf("Contract #%d verified and paid (+$%d).", c.id, c.reward_usd)
+}
+
+// Automatically bills daily agency/fleet/station upkeep and credits passive refinery & public relay toll revenue!
+agency_advance_economy :: proc(u: ^Universe, ag: ^Agency, start_s, target_s: i64) -> (net_usd: i64, burn_usd: i64, passive_usd: i64) {
+    if target_s <= start_s { return 0, 0, 0 }
+    days := f64(target_s - start_s) / DAY_S
+    owned_probes := 0
+    owned_stations := 0
+    refineries := 0
+    public_relays := 0
+    for obj in u.objects {
+        if !obj.alive || obj.owner_agency != ag.id { continue }
+        if obj.kind == .Player_Probe { owned_probes += 1 }
+        if obj.kind == .Space_Station {
+            owned_stations += 1
+            if obj.modules.supply_pct > 10.0 { refineries += obj.modules.refinery }
+        }
+        if obj.is_relay { public_relays += 1 }
+    }
+    daily_cost := ag.daily_burn_usd + i64(owned_probes) * 15_000 + i64(owned_stations) * 45_000
+    daily_income := i64(refineries) * 65_000 + i64(public_relays) * 18_000
+    burn_usd = i64(math.round(f64(daily_cost) * days))
+    passive_usd = i64(math.round(f64(daily_income) * days))
+    net_usd = passive_usd - burn_usd
+    ag.funds_usd += net_usd
+    ag.total_burn_paid_usd += burn_usd
+    ag.passive_revenue_usd += passive_usd
+    return net_usd, burn_usd, passive_usd
+}
+
+// Late-game capital sink #1: 70 m Deep Space Ground Dish ($18M -> +25% science payout & deep-space sensitivity).
+agency_build_deep_dish :: proc(ag: ^Agency, name: string, lon_deg: f64) -> (ok: bool, msg: string) {
+    cost :: i64(18_000_000)
+    if ag.funds_usd < cost { return false, "Need $18.0M to construct a 70m Deep Space Network dish." }
+    ag.funds_usd -= cost
+    ag.deep_dishes_built += 1
+    ag.daily_burn_usd += 25_000
+    append(&ag.ground_stations, Ground_Station{
+        name = strings.clone(name), longitude_deg = lon_deg, dish_m = 70.0, radar_range_km = 500_000_000.0,
+    })
+    return true, fmt.tprintf("Commissioned 70m DSN dish %s (-$18M, +25%% science yield).", name)
+}
+
+// Late-game capital sink #2: Orbital Shipyard module ($28M -> cuts spacecraft launch costs by 50%!).
+agency_build_shipyard :: proc(u: ^Universe, ag: ^Agency, stn_id: u64, now_s: i64) -> (ok: bool, msg: string) {
+    cost :: i64(28_000_000)
+    if ag.funds_usd < cost { return false, "Need $28.0M to install an Orbital Shipyard module." }
+    stn, found := universe_find_object(u, stn_id)
+    if !found || !stn.alive || stn.kind != .Space_Station || stn.owner_agency != ag.id {
+        return false, "Select an agency-owned space station to install the Orbital Shipyard."
+    }
+    ag.funds_usd -= cost
+    ag.shipyards_built += 1
+    _ = act_supply_and_expand_station(u, ag.id, stn_id, "shipyard", now_s)
+    universe_push_event(u, now_s, .Station_Expanded, ag.id, stn_id,
+        fmt.tprintf("Orbital Shipyard commissioned at %s (-$28M)", stn.designation),
+        "In-orbit assembly active: spacecraft rocket launch costs cut by 50%.")
+    return true, fmt.tprintf("Installed Orbital Shipyard at %s (-$28M; rocket launch costs -50%%).", stn.designation)
+}
+
+// Late-game capital sink #3: Asteroid Capture Megaproject ($35M -> hauls surveyed NEA into high Earth orbit!).
+agency_capture_asteroid :: proc(u: ^Universe, ag: ^Agency, ast_id: u64, now_s: i64) -> (ok: bool, msg: string) {
+    cost :: i64(35_000_000)
+    if ag.funds_usd < cost { return false, "Need $35.0M for an Asteroid Capture & Tow megaproject." }
+    ast, found := universe_find_object(u, ast_id)
+    if !found || !ast.alive || ast.kind != .Asteroid { return false, "Target must be an intact asteroid." }
+    ag.funds_usd -= cost
+    ag.asteroids_captured += 1
+    ast.orbit = Kepler_Elements{.Earth, 185_000.0 + f64(ag.asteroids_captured) * 14_000.0, 0.04, 14.0 * DEG2RAD, 0.6, 0.0, 0.0, now_s}
+    ast.ore_remaining_kg += 120_000.0
+    universe_push_event(u, now_s, .Autonomous_Action, ag.id, ast_id,
+        fmt.tprintf("Megaproject complete: %s captured into high Earth orbit (-$35M)", ast.designation),
+        "Accessible metallic core stabilized in cislunar space for permanent refinery ops.")
+    return true, fmt.tprintf("Captured %s into Earth orbit (-$35M, +120,000 kg ore access).", ast.designation)
 }
 
 agency_hire_staff :: proc(ag: ^Agency, role: Staff_Role) -> bool {
@@ -406,6 +543,8 @@ agency_hire_staff :: proc(ag: ^Agency, role: Staff_Role) -> bool {
 
 agency_sell_science :: proc(ag: ^Agency, amount_usd: i64) {
     if amount_usd <= 0 { return }
-    ag.funds_usd += amount_usd
-    ag.science_sold_usd += amount_usd
+    bonus := 1.0 + f64(ag.deep_dishes_built) * 0.25
+    final_amt := i64(f64(amount_usd) * bonus)
+    ag.funds_usd += final_amt
+    ag.science_sold_usd += final_amt
 }

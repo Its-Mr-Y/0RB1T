@@ -86,6 +86,7 @@ Space_Object :: struct {
     derelict_state:         Derelict_State,
     sample_collected:       bool,
     mined_ore_kg:           f64,
+    ore_remaining_kg:       f64,
     transponder_sig:        string,
     discovered_by:          string,
     discovered_at:          i64,
@@ -114,6 +115,10 @@ Emergent_Event_Kind :: enum {
     Autonomous_Action,
     Contract_Completed,
     Station_Expanded,
+    Interstellar_Visitor,
+    Conjunction_Alert,
+    Command_Delivered,
+    Financial_Report,
 }
 
 Emergent_Event :: struct {
@@ -473,8 +478,9 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
                 rare_earth_ppm    = rng_range(&rng, 5.0, 110.0),
                 salvage_value_usd = i64(pt_ppm * 8_500.0 + ice_pct * 4_000.0),
             },
-            health_pct = 100.0,
-            alive      = true,
+            health_pct       = 100.0,
+            ore_remaining_kg = clamp(rad_m * 14.0, 12_000.0, 160_000.0),
+            alive            = true,
         }
         append(&u.objects, obj)
         if i < 40 {
@@ -837,15 +843,49 @@ act_survey_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, now_s:
     }
 }
 
+// Returns true if the agency operates an active probe or station in the target's orbital zone.
+agency_has_local_craft :: proc(u: ^Universe, agency_id: string, parent: Body_ID) -> bool {
+    for obj in u.objects {
+        if !obj.alive || obj.owner_agency != agency_id { continue }
+        if obj.kind != .Player_Probe && obj.kind != .Space_Station { continue }
+        if obj.orbit.parent == parent { return true }
+    }
+    return false
+}
+
+// Contractor dispatch fee when performing physical operations without an agency vehicle already on-station.
+agency_dispatch_fee_usd :: proc(u: ^Universe, agency_id: string, parent: Body_ID) -> i64 {
+    if agency_has_local_craft(u, agency_id, parent) { return 0 }
+    #partial switch parent {
+    case .Earth:   return 140_000
+    case .Moon:    return 260_000
+    case .Mars:    return 360_000
+    case .Ceres:   return 480_000
+    case .Sun:     return 520_000
+    case:          return 650_000
+    }
+}
+
 act_mine_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, hours: f64, now_s: i64) -> Action_Result {
     obj, found := universe_find_object(u, ast_id)
     if !found || !obj.alive || obj.kind != .Asteroid {
         return {ok = false, summary = "Target is not an asteroid."}
     }
-    extracted_kg := max(10.0, hours * 125.0)
+    if obj.ore_remaining_kg <= 0.5 {
+        return {ok = false, summary = fmt.tprintf("Accessible surface ore vein on %s is depleted.", obj.designation)}
+    }
+    want_kg := max(10.0, hours * 125.0)
+    extracted_kg := min(want_kg, obj.ore_remaining_kg)
+    obj.ore_remaining_kg -= extracted_kg
     obj.mined_ore_kg += extracted_kg
-    value := i64(extracted_kg * (45.0 + obj.assay.platinum_ppm * 3.2 + obj.assay.water_ice_pct * 4.0))
-    return Action_Result{ok = true, reward_usd = value, summary = fmt.tprintf("Mined %.0f kg from %s (ore valuation $%d).", extracted_kg, obj.designation, value)}
+    // Balanced real-economy ore valuation (rich 185 ppm Pt vein yields ~$240/kg, depleted over multi-month ops)
+    value := i64(extracted_kg * (14.0 + obj.assay.platinum_ppm * 1.2 + obj.assay.water_ice_pct * 1.8))
+    return Action_Result{
+        ok = true,
+        reward_usd = value,
+        summary = fmt.tprintf("Mined %.0f kg from %s (ore valuation $%d, %.0f kg remaining).",
+            extracted_kg, obj.designation, value, obj.ore_remaining_kg),
+    }
 }
 
 act_redirect_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, dv_ms: f64, now_s: i64) -> Action_Result {

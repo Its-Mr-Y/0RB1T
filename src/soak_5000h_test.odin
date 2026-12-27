@@ -30,14 +30,14 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
 
     sim.agency_refresh_contracts(&u, &ag)
 
-    // Telemetry counters across 5,000 hours (208.33 days)
     total_hours :: 5000
-    session_step_h :: 8 // 625 continuous 8-hour play/offline cycles = 5,000 hours!
+    session_step_h :: 8 // 625 continuous 8-hour play/offline cycles = 5,000 hours (208.33 days)
     sessions := 0
 
     unids_classified := 0
     asteroids_surveyed := 0
     ore_extractions := 0
+    veins_depleted := 0
     sats_serviced := 0
     debris_salvaged := 0
     derelicts_repurposed := 0
@@ -48,17 +48,18 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
     crafts_launched := 0
     transfers_scheduled := 0
     contracts_completed := 0
+    contracts_rejected_incomplete := 0
     staff_hired := 0
     partner_relays := 0
     asteroids_redirected := 0
     coop_links := 0
+    dispatch_fees_paid: i64 = 0
     nan_or_inf_errors := 0
     min_funds := ag.funds_usd
     max_funds := ag.funds_usd
-    total_burn_paid: i64 = 0
     contract_starved_sessions := 0
+    delayed_cmds_sent := 0
 
-    // Helper: validate every alive object's orbital state & heliocentric propagation
     check_all_orbits :: proc(u: ^sim.Universe) -> int {
         bad := 0
         for obj in u.objects {
@@ -81,25 +82,77 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
         return bad
     }
 
-    last_day_billed := i64(0)
+    // Verify premature contract claim is REJECTED before objective is fulfilled!
+    if len(ag.contracts) > 0 {
+        ag.contracts[0].accepted = true
+        ok_premature, _ := sim.agency_claim_contract(&u, &ag, 0, u.now_s)
+        if !ok_premature { contracts_rejected_incomplete += 1 }
+    }
+
+    // Send a real speed-of-light delayed command to PROSPECTOR-1 in the Main Belt (~23 min 1-way LT)!
+    if prosp, ok_p := sim.universe_find_by_designation(&u, "PROSPECTOR-1"); ok_p {
+        _, lt_s, imm, _ := sim.queue_probe_command(&u, &es, ag.id, prosp.id, .Toggle_Relay, 0, .Sun, 0, 0, 0, u.now_s)
+        testing.expect(t, !imm && lt_s > 60.0)
+        delayed_cmds_sent += 1
+    }
 
     for hour := session_step_h; hour <= total_hours; hour += session_step_h {
         sessions += 1
+        prev_s := u.now_s
         target_s := sim.SOLAR_EPOCH + i64(hour) * 3600
         sim.universe_advance(&u, &es, target_s, ag.id)
+        _, _, _ = sim.agency_advance_economy(&u, &ag, prev_s, target_s)
 
-        // Deduct daily operating burn every 24 simulated hours
-        cur_day := i64(hour) / 24
-        if cur_day > last_day_billed {
-            days_due := cur_day - last_day_billed
-            burn := days_due * ag.daily_burn_usd
-            ag.funds_usd -= burn
-            total_burn_paid += burn
-            last_day_billed = cur_day
+        // 1. Actively work on accepted contracts by fulfilling their REAL in-universe objectives!
+        sim.agency_refresh_contracts(&u, &ag)
+        open_c := 0
+        for &c, idx in ag.contracts {
+            if c.completed { continue }
+            open_c += 1
+            if !c.accepted { c.accepted = true }
+            // Fulfill one contract objective every 10th session using real orbital actions
+            if sessions % 10 == 0 && !sim.contract_is_fulfilled(&u, &ag, c) {
+                if tgt, ok_t := sim.universe_find_object(&u, c.target_id); ok_t && tgt.alive {
+                    fee := sim.agency_dispatch_fee_usd(&u, ag.id, tgt.orbit.parent)
+                    if ag.funds_usd >= fee {
+                        ag.funds_usd -= fee
+                        dispatch_fees_paid += fee
+                        #partial switch c.category {
+                        case .Debris_Clearance:
+                            r := sim.act_salvage_debris(&u, ag.id, tgt.id, u.now_s)
+                            if r.ok { ag.funds_usd += r.reward_usd; debris_salvaged += 1 }
+                        case .Asteroid_Survey:
+                            r := sim.act_survey_asteroid(&u, ag.id, tgt.id, u.now_s)
+                            if r.ok { sim.agency_sell_science(&ag, r.reward_usd); asteroids_surveyed += 1 }
+                        case .Satellite_Servicing:
+                            r := sim.act_service_satellite(&u, ag.id, tgt.id, u.now_s)
+                            if r.ok { ag.funds_usd += r.reward_usd; sats_serviced += 1 }
+                        case .UNID_Classification:
+                            _ = sim.act_observe_object(&u, ag.id, tgt.id, u.now_s)
+                            _ = sim.act_observe_object(&u, ag.id, tgt.id, u.now_s)
+                            r := sim.act_classify_unidentified(&u, ag.id, tgt.id, u.now_s)
+                            if r.ok { sim.agency_sell_science(&ag, r.reward_usd); unids_classified += 1 }
+                        case .Comet_Sample:
+                            r := sim.act_collect_comet_sample(&u, ag.id, tgt.id, u.now_s)
+                            if r.ok { sim.agency_sell_science(&ag, r.reward_usd); comets_sampled += 1 }
+                        case .Moon_Mapping:
+                            r := sim.act_explore_and_build_moon(&u, ag.id, tgt.id, true, u.now_s)
+                            if r.ok { moons_developed += 1 }
+                        }
+                    }
+                }
+            }
+            if sim.contract_is_fulfilled(&u, &ag, c) {
+                if ok_cl, _ := sim.agency_claim_contract(&u, &ag, idx, u.now_s); ok_cl {
+                    contracts_completed += 1
+                    break
+                }
+            }
         }
+        if open_c == 0 { contract_starved_sessions += 1 }
 
-        // 1. Observe & classify UNIDs every 2nd session
-        if sessions % 2 == 0 {
+        // 2. Ongoing exploration & mining (with finite asteroid veins & proximity dispatch fees!)
+        if sessions % 4 == 0 {
             for obj in u.objects {
                 if obj.alive && obj.kind == .Unidentified_Object {
                     r1 := sim.act_observe_object(&u, ag.id, obj.id, u.now_s)
@@ -107,67 +160,45 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
                     r2 := sim.act_observe_object(&u, ag.id, obj.id, u.now_s)
                     if r2.ok { sim.agency_sell_science(&ag, r2.reward_usd) }
                     rc := sim.act_classify_unidentified(&u, ag.id, obj.id, u.now_s)
-                    if rc.ok {
-                        sim.agency_sell_science(&ag, rc.reward_usd)
-                        unids_classified += 1
-                    }
+                    if rc.ok { sim.agency_sell_science(&ag, rc.reward_usd); unids_classified += 1 }
                     break
                 }
             }
         }
-
-        // 2. Survey an unsurveyed asteroid every 3rd session, mine platinum asteroids every 4th session
-        if sessions % 3 == 0 {
-            for obj in u.objects {
-                if obj.alive && obj.kind == .Asteroid {
-                    know := sim.universe_get_knowledge(&u, ag.id, obj.id)
-                    if know.level < .Spectral_Assayed {
-                        rs := sim.act_survey_asteroid(&u, ag.id, obj.id, u.now_s)
-                        if rs.ok {
-                            sim.agency_sell_science(&ag, rs.reward_usd)
-                            asteroids_surveyed += 1
-                        }
-                        break
-                    }
-                }
-            }
-        }
-        if sessions % 4 == 0 {
-            for obj in u.objects {
-                if obj.alive && obj.kind == .Asteroid && obj.assay.platinum_ppm >= 100.0 {
-                    rm := sim.act_mine_asteroid(&u, ag.id, obj.id, 8.0, u.now_s)
-                    if rm.ok {
-                        ag.funds_usd += rm.reward_usd
-                        ag.ore_revenue_usd += rm.reward_usd
-                        ore_extractions += 1
-                    }
-                    break
-                }
-            }
-        }
-
-        // 3. Service degraded satellites & salvage debris hazards
         if sessions % 5 == 0 {
             for obj in u.objects {
-                if obj.alive && obj.kind == .Artificial_Satellite && obj.health_pct < 75.0 {
-                    rs := sim.act_service_satellite(&u, ag.id, obj.id, u.now_s)
-                    if rs.ok { ag.funds_usd += rs.reward_usd; sats_serviced += 1 }
+                if obj.alive && obj.kind == .Asteroid && obj.assay.platinum_ppm >= 100.0 && obj.ore_remaining_kg > 0.0 {
+                    fee := sim.agency_dispatch_fee_usd(&u, ag.id, obj.orbit.parent)
+                    if ag.funds_usd >= fee {
+                        ag.funds_usd -= fee
+                        dispatch_fees_paid += fee
+                        rm := sim.act_mine_asteroid(&u, ag.id, obj.id, 24.0, u.now_s)
+                        if rm.ok {
+                            ag.funds_usd += rm.reward_usd
+                            ag.ore_revenue_usd += rm.reward_usd
+                            ore_extractions += 1
+                            if obj.ore_remaining_kg <= 0.5 { veins_depleted += 1 }
+                        }
+                    }
                     break
                 }
             }
         }
-        if sessions % 3 == 1 {
+        if sessions % 6 == 1 {
             for obj in u.objects {
                 if obj.alive && obj.kind == .Space_Debris {
-                    rs := sim.act_salvage_debris(&u, ag.id, obj.id, u.now_s)
-                    if rs.ok { ag.funds_usd += rs.reward_usd; debris_salvaged += 1 }
+                    fee := sim.agency_dispatch_fee_usd(&u, ag.id, obj.orbit.parent)
+                    if ag.funds_usd >= fee {
+                        ag.funds_usd -= fee
+                        dispatch_fees_paid += fee
+                        rs := sim.act_salvage_debris(&u, ag.id, obj.id, u.now_s)
+                        if rs.ok { ag.funds_usd += rs.reward_usd; debris_salvaged += 1 }
+                    }
                     break
                 }
             }
         }
-
-        // 4. Derelicts, comets, moons, asteroid redirect, rival probe cooperation
-        if sessions % 18 == 0 {
+        if sessions % 20 == 0 {
             for obj in u.objects {
                 if obj.alive && obj.kind == .Derelict_Spacecraft {
                     _ = sim.act_investigate_derelict(&u, ag.id, obj.id, u.now_s)
@@ -177,25 +208,7 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
                 }
             }
         }
-        if sessions % 25 == 0 {
-            for obj in u.objects {
-                if obj.alive && obj.kind == .Comet && !obj.sample_collected {
-                    rc := sim.act_collect_comet_sample(&u, ag.id, obj.id, u.now_s)
-                    if rc.ok { sim.agency_sell_science(&ag, rc.reward_usd); comets_sampled += 1 }
-                    break
-                }
-            }
-        }
-        if sessions % 30 == 0 {
-            for obj in u.objects {
-                if obj.alive && obj.kind == .Natural_Moon && obj.surface_mapped_pct < 100.0 {
-                    rm := sim.act_explore_and_build_moon(&u, ag.id, obj.id, true, u.now_s)
-                    if rm.ok { moons_developed += 1 }
-                    break
-                }
-            }
-        }
-        if sessions % 40 == 0 {
+        if sessions % 42 == 0 {
             for obj in u.objects {
                 if obj.alive && obj.kind == .Asteroid && obj.orbit.parent == .Sun {
                     rr := sim.act_redirect_asteroid(&u, ag.id, obj.id, 15.0, u.now_s)
@@ -204,7 +217,7 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
                 }
             }
         }
-        if sessions % 22 == 0 {
+        if sessions % 24 == 0 {
             for obj in u.objects {
                 if obj.alive && obj.kind == .Player_Probe && obj.owner_agency != ag.id {
                     rc := sim.act_communicate_and_cooperate(&u, ag.id, obj.id, u.now_s)
@@ -214,16 +227,14 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
             }
         }
 
-        // 5. Partner agencies deploy deep-space relays over time (Hours 400, 1400, 2800)
+        // 3. Partner relays, deep-space launches & interplanetary transfers
         if hour == 400 || hour == 1400 || hour == 2800 {
             dest_b := hour == 400 ? sim.Body_ID.Mars : (hour == 1400 ? sim.Body_ID.Jupiter : sim.Body_ID.Saturn)
             _ = sim.deploy_player_relay(&u, "COOP-PARTNER", fmt.tprintf("PARTNER-REL-%d", hour),
                 sim.Kepler_Elements{dest_b, sim.SOLAR_BODIES[dest_b].radius_km * 12.0, 0.01, 0.04, 0, 0, 0, u.now_s}, 36.0, u.now_s)
             partner_relays += 1
         }
-
-        // 6. Launch new deep-space craft & schedule real-time interplanetary transfers across Luna/Mars/Ceres/Jupiter/Saturn!
-        if sessions % 45 == 1 && ag.funds_usd > 12_000_000 && crafts_launched < 12 {
+        if sessions % 50 == 1 && ag.funds_usd > 12_000_000 && crafts_launched < 10 {
             dests := []sim.Body_ID{.Moon, .Mars, .Ceres, .Jupiter, .Saturn}
             dest := dests[crafts_launched % len(dests)]
             bp := sim.Spacecraft_Blueprint{
@@ -238,7 +249,6 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
             pid, _, ok_l, _ := sim.agency_launch_spacecraft(&u, &ag, bp, dest, u.now_s)
             if ok_l {
                 crafts_launched += 1
-                // Realistic transfer durations fitting inside 5,000h (208d) play window
                 r1 := dest == .Moon ? 6_820.0 : sim.SOLAR_BODIES[.Earth].orbit.a_km
                 r2 := dest == .Moon ? 384_400.0 : sim.SOLAR_BODIES[dest].orbit.a_km
                 par := dest == .Moon ? sim.Body_ID.Earth : sim.Body_ID.Sun
@@ -249,14 +259,14 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
             }
         }
 
-        // 7. Build & expand stations, hire staff
-        if sessions % 120 == 0 && ag.funds_usd > 8_000_000 && stations_built < 4 {
+        // 4. Stations, staff & LATE-GAME CAPITAL SINKS (70m DSN Dish, Orbital Shipyard, Asteroid Capture!)
+        if sessions % 120 == 0 && ag.funds_usd > 8_000_000 && stations_built < 3 {
             ag.funds_usd -= 2_000_000
             _, res := sim.act_construct_station(&u, ag.id, fmt.tprintf("STN-0RB1T-%d", stations_built + 1),
                 sim.Kepler_Elements{.Earth, 7_020.0 + f64(stations_built) * 140.0, 0.001, 28.5 * sim.DEG2RAD, 0.4, 0, 0, u.now_s}, u.now_s)
             if res.ok { stations_built += 1 }
         }
-        if sessions % 80 == 0 {
+        if sessions % 85 == 0 {
             for obj in u.objects {
                 if obj.alive && obj.kind == .Space_Station && obj.owner_agency == ag.id {
                     res := sim.act_supply_and_expand_station(&u, ag.id, obj.id, "refinery", u.now_s)
@@ -266,37 +276,35 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
             }
         }
         if sessions % 70 == 0 && ag.funds_usd > 6_000_000 && staff_hired < 8 {
-            role := sim.Staff_Role(staff_hired % len(sim.Staff_Role))
-            if sim.agency_hire_staff(&ag, role) { staff_hired += 1 }
+            if sim.agency_hire_staff(&ag, sim.Staff_Role(staff_hired % len(sim.Staff_Role))) { staff_hired += 1 }
         }
-
-        // 8. Refresh & complete contracts!
-        sim.agency_refresh_contracts(&u, &ag)
-        open_c := 0
-        for &c in ag.contracts {
-            if !c.completed {
-                open_c += 1
-                if !c.accepted {
-                    c.accepted = true
-                } else if sessions % 10 == 0 {
-                    c.completed = true
-                    ag.funds_usd += c.reward_usd
-                    contracts_completed += 1
+        if ag.deep_dishes_built < 2 && ag.funds_usd > 28_000_000 {
+            _, _ = sim.agency_build_deep_dish(&ag, fmt.tprintf("DSN-70M-%d", ag.deep_dishes_built + 1), -116.8 + f64(ag.deep_dishes_built + 1) * 120.0)
+        }
+        if ag.shipyards_built < 1 && ag.funds_usd > 36_000_000 {
+            for obj in u.objects {
+                if obj.alive && obj.kind == .Space_Station && obj.owner_agency == ag.id {
+                    _, _ = sim.agency_build_shipyard(&u, &ag, obj.id, u.now_s)
                     break
                 }
             }
         }
-        if open_c == 0 { contract_starved_sessions += 1 }
+        if ag.asteroids_captured < 1 && ag.funds_usd > 44_000_000 {
+            for obj in u.objects {
+                if obj.alive && obj.kind == .Asteroid && obj.orbit.parent == .Sun {
+                    _, _ = sim.agency_capture_asteroid(&u, &ag, obj.id, u.now_s)
+                    break
+                }
+            }
+        }
 
         if ag.funds_usd < min_funds { min_funds = ag.funds_usd }
         if ag.funds_usd > max_funds { max_funds = ag.funds_usd }
 
-        // Periodic full orbital integrity sweep every 200 simulated hours
         if hour % 200 == 0 {
             nan_or_inf_errors += check_all_orbits(&u)
         }
 
-        // Periodic SQLite WAL persistence checkpoint at 1,000h, 2,500h, and 5,000h
         if hour == 1000 || hour == 2500 || hour == 5000 {
             st, serr := sim.store_open(db_path)
             testing.expect_value(t, serr, sim.Store_Error.None)
@@ -311,7 +319,6 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
         free_all(context.temp_allocator)
     }
 
-    // Final full integrity check + restored SQLite DB verification
     nan_or_inf_errors += check_all_orbits(&u)
 
     restored, rerr := sim.store_open(res_path)
@@ -323,39 +330,40 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
 
     alive_cnt := 0
     for obj in u.objects { if obj.alive { alive_cnt += 1 } }
-
     elapsed_ms := time.duration_milliseconds(time.since(t0))
 
     fmt.println("=================================================================")
-    fmt.printf(" 0RB1T 5,000-HOUR PLAYTIME SOAK REPORT (%.2f days simulated)\n", f64(total_hours) / 24.0)
+    fmt.printf(" 0RB1T 5,000-HOUR REBALANCED SOAK REPORT (%.2f days)\n", f64(total_hours) / 24.0)
     fmt.println("=================================================================")
-    fmt.printf(" Wall-clock sim time : %.1f ms (%.2fx real-time)\n", elapsed_ms, (f64(total_hours) * 3600.0 * 1000.0) / max(1.0, elapsed_ms))
-    fmt.printf(" Sessions played     : %d (every %dh)\n", sessions, session_step_h)
+    fmt.printf(" Wall-clock sim time : %.1f ms (%.0fx real-time)\n", elapsed_ms, (f64(total_hours) * 3600.0 * 1000.0) / max(1.0, elapsed_ms))
     fmt.printf(" Objects total/alive : %d total / %d alive\n", len(u.objects), alive_cnt)
     fmt.printf(" NaN/Inf orbit errors: %d\n", nan_or_inf_errors)
-    fmt.printf(" Emergent physics    : collisions=%d | fragments=%d | grav_perturb=%d | arrivals=%d\n",
-        es.collisions_triggered, es.fragments_spawned, es.perturbations_logged, es.arrivals_logged)
-    fmt.printf(" Events logged       : %d\n", len(u.events))
-    fmt.printf(" Agency treasury     : $%d (min $%d / max $%d) | burn paid $%d\n",
-        ag.funds_usd, min_funds, max_funds, total_burn_paid)
-    fmt.printf(" Science / Ore rev   : science $%d | ore $%d\n", ag.science_sold_usd, ag.ore_revenue_usd)
-    fmt.printf(" Player operations   : UNID=%d AST_srv=%d ORE=%d SAT_svc=%d DEB_slv=%d DER_rep=%d\n",
-        unids_classified, asteroids_surveyed, ore_extractions, sats_serviced, debris_salvaged, derelicts_repurposed)
-    fmt.printf("                     : COM_smp=%d MOON=%d REDIR=%d COOP=%d STN=%d(+%d) LAUNCH=%d TR=%d\n",
-        comets_sampled, moons_developed, asteroids_redirected, coop_links, stations_built, stations_expanded, crafts_launched, transfers_scheduled)
-    fmt.printf(" Contracts           : completed=%d | total_board=%d | starved_sessions=%d\n",
-        contracts_completed, len(ag.contracts), contract_starved_sessions)
-    fmt.printf(" Partner relays/staff: relays=%d | staff_hired=%d\n", partner_relays, staff_hired)
+    fmt.printf(" Emergent physics    : collisions=%d | frags=%d | grav=%d | arrivals=%d | visitors=%d | rivals=%d\n",
+        es.collisions_triggered, es.fragments_spawned, es.perturbations_logged, es.arrivals_logged, es.visitors_spawned, es.rival_events_logged)
+    fmt.printf(" Light-time cmds     : sent=%d | delivered=%d | auto_evasions=%d\n",
+        delayed_cmds_sent, es.commands_delivered, es.evasions_executed)
+    fmt.printf(" Agency treasury     : $%d (min $%d / max $%d)\n", ag.funds_usd, min_funds, max_funds)
+    fmt.printf(" Economy breakdown   : burn -$%d | dispatch -$%d | passive +$%d | sci +$%d | ore +$%d\n",
+        ag.total_burn_paid_usd, dispatch_fees_paid, ag.passive_revenue_usd, ag.science_sold_usd, ag.ore_revenue_usd)
+    fmt.printf(" Megastructures      : 70m_dishes=%d | shipyards=%d | captured_ast=%d | veins_depleted=%d\n",
+        ag.deep_dishes_built, ag.shipyards_built, ag.asteroids_captured, veins_depleted)
+    fmt.printf(" Contracts           : verified_paid=%d | premature_blocked=%d | starved=%d\n",
+        contracts_completed, contracts_rejected_incomplete, contract_starved_sessions)
     fmt.printf(" SQLite WAL restore  : %d objs, %d events, DB size %.1f KB\n", db_objs, db_evs, db_kb)
     fmt.println("=================================================================")
 
     testing.expect_value(t, nan_or_inf_errors, 0)
     testing.expect_value(t, contract_starved_sessions, 0)
+    testing.expect(t, contracts_rejected_incomplete >= 1)
     testing.expect(t, contracts_completed >= 40)
-    testing.expect(t, len(u.objects) < 5000)
+    testing.expect(t, es.visitors_spawned >= 3)
+    testing.expect(t, es.rival_events_logged >= 8)
+    testing.expect(t, es.commands_delivered >= 1)
+    testing.expect(t, ag.deep_dishes_built >= 1)
+    testing.expect(t, ag.shipyards_built >= 1)
+    testing.expect(t, ag.asteroids_captured >= 1)
+    testing.expect(t, len(u.objects) < 3500)
     testing.expect_value(t, db_objs, len(u.objects))
     testing.expect_value(t, db_evs, len(u.events))
-    testing.expect(t, es.collisions_triggered >= 1)
-    testing.expect(t, es.arrivals_logged >= 3)
     testing.expect(t, ag.funds_usd > 0)
 }

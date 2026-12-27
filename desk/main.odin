@@ -21,6 +21,7 @@ workstation_init :: proc() -> Workstation {
         grid_on       = true,
         orbits_on     = true,
         catlog_filter = -1,
+        archive_filter = -1,
         traject_dest  = .Jupiter,
         launch_target = .Jupiter,
         launch_bp     = sim.Spacecraft_Blueprint{
@@ -177,19 +178,28 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
         }
         return
     }
+    if id == "af_all" { ws.archive_filter = -1; return }
+    if strings.has_prefix(id, "af_") {
+        if v, ok := strconv.parse_int(id[3:], 10); ok { ws.archive_filter = v }
+        return
+    }
+    if strings.has_prefix(id, "foc_") {
+        if v, ok := strconv.parse_u64_of_base(id[4:], 10); ok {
+            ws.active_app = .TRACK
+            ws_focus_object(ws, v)
+        }
+        return
+    }
     if strings.has_prefix(id, "ctr_") {
         if idx, ok := strconv.parse_int(id[4:], 10); ok && idx >= 0 && idx < len(ws.ag.contracts) {
-            c := &ws.ag.contracts[idx]
-            if !c.accepted {
-                c.accepted = true
-                ws.selected_obj_id = c.target_id
-                ws.last_message = fmt.tprintf("Accepted contract #%d: %s.", c.id, c.title)
-            } else if !c.completed {
-                c.completed = true
-                ws.ag.funds_usd += c.reward_usd
-                sim.universe_push_event(&ws.u, ws.u.now_s, .Contract_Completed, ws.ag.id, c.target_id,
-                    fmt.tprintf("Contract paid: %s (+%s)", c.title, fmt_money(c.reward_usd)), c.brief)
-                ws.last_message = fmt.tprintf("Contract completed! Paid +%s.", fmt_money(c.reward_usd))
+            c := ws.ag.contracts[idx]
+            if c.accepted && !sim.contract_is_fulfilled(&ws.u, &ws.ag, c) {
+                ws.active_app = .TRACK
+                ws_focus_object(ws, c.target_id)
+                ws.last_message = fmt.tprintf("Focused contract target #%d -- complete objective before claiming.", c.target_id)
+            } else {
+                _, msg := sim.agency_claim_contract(&ws.u, &ws.ag, idx, ws.u.now_s)
+                ws.last_message = msg
             }
         }
         return
@@ -216,14 +226,23 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
             ws_focus_object(ws, ws.selected_obj_id)
         }
     case "step_1h":
-        sim.universe_advance(&ws.u, &ws.es, ws.u.now_s + 3600, ws.ag.id)
+        prev := ws.u.now_s
+        sim.universe_advance(&ws.u, &ws.es, prev + 3600, ws.ag.id)
+        _, _, _ = sim.agency_advance_economy(&ws.u, &ws.ag, prev, ws.u.now_s)
+        sim.agency_refresh_contracts(&ws.u, &ws.ag)
         ws.last_message = "Advanced Solar System +1 hour."
     case "step_12h":
-        sim.universe_advance(&ws.u, &ws.es, ws.u.now_s + 12 * 3600, ws.ag.id)
-        ws.last_message = fmt.tprintf("Advanced +12h overnight. Total emergent events: %d.", len(ws.u.events))
+        prev := ws.u.now_s
+        sim.universe_advance(&ws.u, &ws.es, prev + 12 * 3600, ws.ag.id)
+        net, _, _ := sim.agency_advance_economy(&ws.u, &ws.ag, prev, ws.u.now_s)
+        sim.agency_refresh_contracts(&ws.u, &ws.ag)
+        ws.last_message = fmt.tprintf("Advanced +12h overnight (net %s, events %d).", fmt_money(net), len(ws.u.events))
     case "step_90d":
-        sim.universe_advance(&ws.u, &ws.es, ws.u.now_s + 90 * 86400, ws.ag.id)
-        ws.last_message = fmt.tprintf("Advanced +90 days (3 months). Active tracks: %d.", len(ws.u.objects))
+        prev := ws.u.now_s
+        sim.universe_advance(&ws.u, &ws.es, prev + 90 * 86400, ws.ag.id)
+        net, _, _ := sim.agency_advance_economy(&ws.u, &ws.ag, prev, ws.u.now_s)
+        sim.agency_refresh_contracts(&ws.u, &ws.ag)
+        ws.last_message = fmt.tprintf("Advanced +90 days (net %s, tracks %d).", fmt_money(net), len(ws.u.objects))
     case "cat_prev": ws.catlog_page = max(0, ws.catlog_page - 1)
     case "cat_next": ws.catlog_page += 1
     case "jump_track":   ws.active_app = .TRACK
@@ -362,6 +381,25 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
             if obj.alive && obj.kind == .Space_Station && obj.owner_agency == ws.ag.id {
                 res := sim.act_supply_and_expand_station(&ws.u, ws.ag.id, obj.id, "refinery", ws.u.now_s)
                 ws.last_message = res.summary
+                break
+            }
+        }
+    case "act_build_dish":
+        _, msg := sim.agency_build_deep_dish(&ws.ag, fmt.tprintf("DSN-70M-%d", ws.ag.deep_dishes_built + 1), -116.8 + f64(ws.ag.deep_dishes_built + 1) * 120.0)
+        ws.last_message = msg
+    case "act_build_yard":
+        for obj in ws.u.objects {
+            if obj.alive && obj.kind == .Space_Station && obj.owner_agency == ws.ag.id {
+                _, msg := sim.agency_build_shipyard(&ws.u, &ws.ag, obj.id, ws.u.now_s)
+                ws.last_message = msg
+                break
+            }
+        }
+    case "act_capture_ast":
+        for obj in ws.u.objects {
+            if obj.alive && obj.kind == .Asteroid && obj.orbit.parent == .Sun {
+                _, msg := sim.agency_capture_asteroid(&ws.u, &ws.ag, obj.id, ws.u.now_s)
+                ws.last_message = msg
                 break
             }
         }

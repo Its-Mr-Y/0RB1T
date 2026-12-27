@@ -61,6 +61,7 @@ Workstation :: struct {
     last_my:           f32,
     catlog_filter:     int, // -1 = ALL, 0..8 = Object_Kind
     catlog_page:       int,
+    archive_filter:    int, // -1 = ALL, else Emergent_Event_Kind
     traject_dest:      sim.Body_ID,
     launch_bp:         sim.Spacecraft_Blueprint,
     launch_target:     sim.Body_ID,
@@ -653,11 +654,21 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         add_btn(btns, 1012, 360, 240, 32, "PING OTHER PLAYER PROBE", "act_coop",     false, COL_CYAN)
     }
 
-    draw_panel(r, 488, 440, 856, 290, "ACTIVE INTERPLANETARY & ORBITAL TRANSFERS (REAL-TIME OFFLINE QUEUE)", COL_AMBER)
-    if len(ws.es.transfers) == 0 {
-        draw_text(r, 504, 478, "No transfers scheduled yet. Open 4:TRAJECT to plot a Lunar, Mars, Belt, or Jupiter transfer.", COL_DIM)
+    draw_panel(r, 488, 440, 856, 290, "ACTIVE TRANSFERS & SPEED-OF-LIGHT COMMAND QUEUE", COL_AMBER)
+    pending_cmds := 0
+    for cmd in ws.es.cmd_queue { if !cmd.executed { pending_cmds += 1 } }
+    if len(ws.es.transfers) == 0 && pending_cmds == 0 {
+        draw_text(r, 504, 478, "No transfers or in-flight signals. Open TRAJECT to plot a flight or send a deep-space command.", COL_DIM)
     } else {
-        ty := f32(476)
+        ty := f32(474)
+        for cmd in ws.es.cmd_queue {
+            if cmd.executed { continue }
+            rem_s := max(0, cmd.deliver_at_s - ws.u.now_s)
+            draw_text(r, 504, ty, fmt.tprintf("[SIGNAL #%d -> Probe #%d] %v  (ETA %ds / 1-way LT %.1fs)",
+                cmd.id, cmd.probe_id, cmd.kind, rem_s, cmd.light_time_s), COL_AMBER)
+            ty += 20
+            if ty > 560 { break }
+        }
         for tr in ws.es.transfers {
             rem_d := max(0.0, f64(tr.arrive_s - ws.u.now_s) / sim.DAY_S)
             tot_d := max(0.01, f64(tr.arrive_s - tr.depart_s) / sim.DAY_S)
@@ -666,7 +677,7 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
                 tr.id, tr.probe_id, sim.SOLAR_BODIES[tr.dest_body].name,
                 tr.completed ? "ARRIVED" : "IN TRANSIT", rem_d, tr.dv_depart_ms, tr.dv_capture_ms)
             draw_bar(r, 504, ty, 824, 24, prog, tr.completed ? COL_GREEN : COL_AMBER, lbl)
-            ty += 32
+            ty += 30
             if ty > 690 { break }
         }
     }
@@ -961,9 +972,10 @@ render_network :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
     }
 
     disc, prov := sim.best_relay_discount_pct(&ws.u, ws.ag.id, .Jupiter)
-    draw_text(r, 30, 480, fmt.tprintf("BEST ACTIVE DEEP-SPACE RELAY DISCOUNT: %.0f%% (VIA %s)", disc, len(prov) > 0 ? prov : "NONE"), COL_GREEN)
-    add_btn(btns, 30, 512, 300, 34, "DEPLOY PUBLIC RELAY (+$0 / RIVAL SIM)", "act_deploy_relay", false, COL_AMBER)
-    draw_wrapped(r, 30, 560, "Deploying or linking into shared player relays cuts mission launch & telemetry costs across the Solar System.", COL_DIM, 72, 15.0, 3)
+    draw_text(r, 30, 476, fmt.tprintf("BEST ACTIVE DEEP-SPACE RELAY DISCOUNT: %.0f%% (VIA %s)", disc, len(prov) > 0 ? prov : "NONE"), COL_GREEN)
+    add_btn(btns, 30, 506, 296, 32, "DEPLOY PARTNER RELAY (SIM 38%)", "act_deploy_relay", false, COL_AMBER)
+    add_btn(btns, 338, 506, 304, 32, "BUILD 70m DSN DISH ($18M)", "act_build_dish", ws.ag.funds_usd >= 18_000_000, COL_TEXT)
+    draw_wrapped(r, 30, 552, fmt.tprintf("70m DSN Dishes commissioned: %d (+%d%% science yield). Shared relays reduce launch costs across the Solar System.", ws.ag.deep_dishes_built, ws.ag.deep_dishes_built * 25), COL_DIM, 72, 15.0, 3)
 
     // Right Pane: Active Relay Directory (Player + NPC + Stations)
     draw_panel(r, 678, 78, 666, 652, "ACTIVE PUBLIC & AGENCY RELAY DIRECTORY", COL_GREEN)
@@ -1024,52 +1036,63 @@ render_agency :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         sy += 18
         if sy > 666 { break }
     }
-    add_btn(btns, 28, 686, 240, 30, "BUILD LEO STATION ($2M)", "act_build_stn", ws.ag.funds_usd >= 2_000_000, COL_CYAN)
-    add_btn(btns, 280, 686, 240, 30, "EXPAND STATION REFINERY", "act_expand_stn", false, COL_AMBER)
+    add_btn(btns, 28,  652, 240, 26, "BUILD LEO STATION ($2M)",   "act_build_stn",   ws.ag.funds_usd >= 2_000_000, COL_CYAN)
+    add_btn(btns, 280, 652, 240, 26, "EXPAND REFINERY (+$65k/d)", "act_expand_stn",  false, COL_AMBER)
+    add_btn(btns, 28,  686, 240, 28, "INSTALL SHIPYARD ($28M)",   "act_build_yard",  ws.ag.funds_usd >= 28_000_000, COL_TEXT)
+    add_btn(btns, 280, 686, 240, 28, "CAPTURE ASTEROID ($35M)",   "act_capture_ast", ws.ag.funds_usd >= 35_000_000, COL_TEXT)
 
-    // Right Pane: Government & Commercial Contract Board
-    draw_panel(r, 548, 78, 796, 652, "GOVERNMENT & COMMERCIAL CONTRACT BOARD", COL_AMBER)
+    // Right Pane: Government & Commercial Contract Board (Real Objective Verification!)
+    draw_panel(r, 548, 78, 796, 652, "CONTRACT BOARD (REAL SIMULATION OBJECTIVE VERIFICATION)", COL_AMBER)
     cy := f32(114)
     for c, idx in ws.ag.contracts {
+        if c.completed { continue }
+        ready := sim.contract_is_fulfilled(&ws.u, &ws.ag, c)
         fill_rect(r, 562, cy, 768, 90, COL_BG)
-        stroke_rect(r, 562, cy, 768, 90, c.completed ? COL_GREEN : (c.accepted ? COL_TEXT : COL_BORDER))
+        stroke_rect(r, 562, cy, 768, 90, ready ? COL_GREEN : (c.accepted ? COL_TEXT : COL_BORDER))
         draw_text(r, 574, cy + 10, fmt.tprintf("#%d  %s   [%s]", c.id, c.title, c.client), COL_TEXT)
         draw_text(r, 574, cy + 30, c.brief[:min(len(c.brief), 88)], COL_DIM)
-        draw_text(r, 574, cy + 52, fmt.tprintf("REWARD: %s   |   TARGET OBJ #%d   |   STATUS: %s",
-            fmt_money(c.reward_usd), c.target_id, c.completed ? "PAID" : (c.accepted ? "ACTIVE" : "OPEN")), COL_GREEN)
-        if !c.completed {
-            add_btn(btns, 1140, cy + 48, 176, 28, c.accepted ? "COMPLETE & CLAIM" : "ACCEPT CONTRACT",
-                fmt.tprintf("ctr_%d", idx), c.accepted, c.accepted ? COL_GREEN : COL_CYAN)
-        }
+        st_txt := ready ? "OBJECTIVE VERIFIED" : (c.accepted ? "IN PROGRESS" : "OPEN")
+        draw_text(r, 574, cy + 52, fmt.tprintf("REWARD: %s   |   TARGET #%d   |   %s",
+            fmt_money(c.reward_usd), c.target_id, st_txt), ready ? COL_GREEN : COL_DIM)
+        btn_lbl := c.accepted ? (ready ? "CLAIM PAYOUT" : "FOCUS TARGET") : "ACCEPT CONTRACT"
+        add_btn(btns, 1140, cy + 48, 176, 28, btn_lbl, fmt.tprintf("ctr_%d", idx), ready, ready ? COL_GREEN : COL_BORDER)
         cy += 98
         if cy > 650 { break }
     }
 }
 
 // =========================================================================
-// APP 9: ARCHIVE -- Unscripted Overnight Events, Discoveries & Rival Agencies
+// APP 9: ARCHIVE -- Filterable Forensic Log, Click-to-Focus & Rival Agencies
 // =========================================================================
 render_archive :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
-    draw_panel(r, 16, 78, 820, 652, "ARCHIVE // UNSCRIPTED UNIVERSE EVENT LOG & MISSION RECORDS", COL_AMBER)
-    add_btn(btns, 30, 110, 190, 24, "SAVE UNIVERSE TO SQLITE", "act_save_db", false, COL_GREEN)
-    add_btn(btns, 232, 110, 180, 24, "SIMULATE +12H OVERNIGHT", "step_12h", false, COL_AMBER)
-    add_btn(btns, 424, 110, 180, 24, "SIMULATE +90D TRANSIT",   "step_90d", false, COL_RED)
+    draw_panel(r, 16, 78, 820, 652, "ARCHIVE // FORENSIC EVENT LOG (CLICK ENTRY TO JUMP 3D CAMERA)", COL_AMBER)
+    add_btn(btns, 28,  108, 76, 22, "ALL",        "af_all", ws.archive_filter == -1)
+    add_btn(btns, 108, 108, 92, 22, "COLLISION",  "af_0",   ws.archive_filter == int(sim.Emergent_Event_Kind.Satellite_Collision))
+    add_btn(btns, 204, 108, 82, 22, "GRAVITY",    "af_3",   ws.archive_filter == int(sim.Emergent_Event_Kind.Gravity_Perturbation))
+    add_btn(btns, 290, 108, 82, 22, "ARRIVAL",    "af_4",   ws.archive_filter == int(sim.Emergent_Event_Kind.Deep_Space_Arrival))
+    add_btn(btns, 376, 108, 106, 22, "INTERSTEL", "af_10",  ws.archive_filter == int(sim.Emergent_Event_Kind.Interstellar_Visitor))
+    add_btn(btns, 486, 108, 86, 22, "CONTRACT",   "af_8",   ws.archive_filter == int(sim.Emergent_Event_Kind.Contract_Completed))
+    add_btn(btns, 646, 108, 176, 22, "SAVE SQLITE WAL", "act_save_db", false)
 
-    ey := f32(146)
-    if len(ws.u.events) == 0 {
-        draw_text(r, 32, ey, "No emergent events logged yet. Advance simulation time or perform operations.", COL_DIM)
-    } else {
-        start := max(0, len(ws.u.events) - 11)
-        for i := len(ws.u.events) - 1; i >= start; i -= 1 {
-            ev := ws.u.events[i]
-            ec := ev.kind == .Satellite_Collision ? COL_RED : (ev.kind == .Gravity_Perturbation ? COL_AMBER : COL_TEXT)
-            fill_rect(r, 28, ey, 796, 44, COL_BG)
-            stroke_rect(r, 28, ey, 796, 44, COL_BORDER)
-            draw_text(r, 38, ey + 6, fmt.tprintf("EV#%03d T+%dd [%v] %s",
-                ev.seq, (ev.occurred_s - ws.u.epoch_s) / 86400, ev.kind, ev.headline[:min(len(ev.headline), 54)]), ec)
-            draw_text(r, 38, ey + 24, ev.detail[:min(len(ev.detail), 90)], COL_DIM)
-            ey += 50
+    ey := f32(142)
+    shown := 0
+    for i := len(ws.u.events) - 1; i >= 0 && shown < 11; i -= 1 {
+        ev := ws.u.events[i]
+        if ws.archive_filter >= 0 && int(ev.kind) != ws.archive_filter { continue }
+        ec := ev.kind == .Satellite_Collision ? COL_RED : (ev.kind == .Gravity_Perturbation || ev.kind == .Interstellar_Visitor ? COL_AMBER : COL_TEXT)
+        fill_rect(r, 28, ey, 796, 44, COL_BG)
+        stroke_rect(r, 28, ey, 796, 44, COL_BORDER)
+        draw_text(r, 38, ey + 6, fmt.tprintf("EV#%03d T+%dd [%v] %s",
+            ev.seq, (ev.occurred_s - ws.u.epoch_s) / 86400, ev.kind, ev.headline[:min(len(ev.headline), 46)]), ec)
+        draw_text(r, 38, ey + 24, ev.detail[:min(len(ev.detail), 78)], COL_DIM)
+        if ev.object_id != 0 {
+            add_btn(btns, 726, ey + 10, 88, 22, "3D FOCUS", fmt.tprintf("foc_%d", ev.object_id), false)
         }
+        ey += 50
+        shown += 1
+    }
+    if shown == 0 {
+        draw_text(r, 32, ey, "No matching events logged yet. Advance simulation time or perform operations.", COL_DIM)
     }
 
     // Right Pane: Rival & Cooperative Space Agencies (from Astra 6.3 dossiers!)
