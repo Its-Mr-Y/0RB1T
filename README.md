@@ -36,6 +36,8 @@ This version stores the launch epoch and first instrument locally. Each report r
 
 ## Development
 
+[Roadmap](ROADMAP.md) | [Gemini handoff and first task](GEMINI.md)
+
     odin test src
 
 On Linux try **odin build src -out:telemetry** and **./telemetry**. Linux builds have yet to be verified.
