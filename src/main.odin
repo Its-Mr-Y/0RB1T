@@ -129,6 +129,7 @@ main :: proc() {
         fmt.println("  telemetry remote HOST CMD ...    (snapshot|events|plan|create)")
         fmt.println("  telemetry geometry [ST_DEG SUN]  (line-of-sight & sunlight windows)")
         fmt.println("  telemetry maneuver DV_MS [WH]    (before/after bounded burn forecast)")
+        fmt.println("  telemetry sim [DAYS] [SEED]      (run persistent Solar System simulation)")
         fmt.println("  Optional: --at UNIX or TELEMETRY_CLOCK=UNIX for controlled-clock replay.")
         return
     }
@@ -381,6 +382,33 @@ main :: proc() {
         fmt.printf("  After:  r=%.1f km   T=%.2f s (%+.2f s/orbit)   Blackout=%.1f s   Projected=%d Wh\n",
             mf.after_radius_km, mf.after_period_s, mf.phase_shift_per_orbit_s, mf.after_blackout_s, mf.projected_charge_wh)
         fmt.printf("  Recovery: %s (trim %+.1f m/s)\n", mf.recovery_note, mf.recovery_dv_ms)
+    case "sim":
+        days := len(a) >= 3 ? number(a[2]) : 1
+        seed := len(a) >= 4 ? u64(number(a[3])) : u64(2026)
+        u := sim.universe_seed(seed, sim.SOLAR_EPOCH, "POS-ALPHA")
+        defer sim.universe_destroy(&u)
+        es := sim.emergent_init()
+        defer sim.emergent_destroy(&es)
+        sim.universe_advance(&u, &es, sim.SOLAR_EPOCH + i64(days) * 86400, "POS-ALPHA")
+        counts: [sim.Object_Kind]int
+        alive := 0
+        for obj in u.objects {
+            if obj.alive {
+                counts[obj.kind] += 1
+                alive += 1
+            }
+        }
+        fmt.printf("SOLAR SYSTEM NETWORK   Seed %d   Elapsed %d day(s)   %d active objects (%d total)\n",
+            seed, days, alive, len(u.objects))
+        fmt.printf("  SAT:%d  AST:%d  COM:%d  DEB:%d  DER:%d  STN:%d  UNID:%d  PRB:%d  MOON:%d\n",
+            counts[.Artificial_Satellite], counts[.Asteroid], counts[.Comet], counts[.Space_Debris],
+            counts[.Derelict_Spacecraft], counts[.Space_Station], counts[.Unidentified_Object],
+            counts[.Player_Probe], counts[.Natural_Moon])
+        fmt.printf("  Emergent events (%d): collisions=%d (+%d debris), gravity_perturbations=%d, arrivals=%d\n",
+            len(u.events), es.collisions_triggered, es.fragments_spawned, es.perturbations_logged, es.arrivals_logged)
+        for ev in u.events {
+            fmt.printf("  [EV #%d] %s -- %s\n", ev.seq, ev.headline, ev.detail)
+        }
     case: fail("Run telemetry without arguments for help.")
     }
 }
