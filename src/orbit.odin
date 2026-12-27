@@ -1,166 +1,37 @@
 package telemetry
 
-import "core:math"
+import "sim"
 
-Instrument :: enum { Camera, Radio, Burst }
-Phase :: enum { Waiting, Transit, Armed, Blackout, Contact, Receiving, Delivered, Missed, Reserve }
-Order_Result :: enum { Viable, Missed, Reserve }
+Instrument     :: sim.Instrument
+Phase          :: sim.Phase
+Order_Result   :: sim.Order_Result
+Pass           :: sim.Pass
+Forecast       :: sim.Forecast
+Orbit_Override :: sim.Orbit_Override
+Orbit_Order    :: sim.Orbit_Order
+Flight         :: sim.Flight
+Flight_Summary :: sim.Flight_Summary
 
-INITIAL_CHARGE :: 68
-RESERVE_CHARGE :: 20
-UPLINK_DELAY   :: 2
-ACK_DELAY      :: 4
-BLACKOUT_START :: 90
-CAPTURE_TIME   :: 180
-BLACKOUT_END   :: 330
-HEADER_TIME    :: 332
-LATEST_SEND    :: BLACKOUT_START - UPLINK_DELAY - 1
-MAX_SEND       :: 100
+INITIAL_CHARGE :: sim.INITIAL_CHARGE
+RESERVE_CHARGE :: sim.RESERVE_CHARGE
+UPLINK_DELAY   :: sim.UPLINK_DELAY
+ACK_DELAY      :: sim.ACK_DELAY
+BLACKOUT_START :: sim.BLACKOUT_START
+CAPTURE_TIME   :: sim.CAPTURE_TIME
+BLACKOUT_END   :: sim.BLACKOUT_END
+HEADER_TIME    :: sim.HEADER_TIME
+LATEST_SEND    :: sim.LATEST_SEND
+MAX_SEND       :: sim.MAX_SEND
 
-Pass :: struct {
-    phase: Phase,
-    charge, complete, received, size: int,
-}
-
-Forecast :: struct {
-    sensor:           Instrument,
-    sent:             int,
-    result:           Order_Result,
-    arrival:          int,
-    ack:              int,
-    ack_pending:      bool,
-    cost:             int,
-    projected_charge: int,
-    would_leave:      int,
-    reserve_deficit:  int,
-    latest_send:      int,
-    capture:          int,
-    header:           int,
-    complete:         int,
-    size:             int,
-}
-
-instrument_cost :: proc(sensor: Instrument) -> int {
-    switch sensor {
-    case .Camera: return 32
-    case .Radio:  return 12
-    case .Burst:  return 54
-    }
-    return 0
-}
-
-instrument_size :: proc(sensor: Instrument) -> int {
-    switch sensor {
-    case .Radio:  return 4
-    case .Camera: return 12
-    case .Burst:  return 12
-    }
-    return 0
-}
-
-order_result :: proc(sensor: Instrument, sent: int) -> Order_Result {
-    if INITIAL_CHARGE - instrument_cost(sensor) < RESERVE_CHARGE {
-        return .Reserve
-    }
-    if sent + UPLINK_DELAY >= BLACKOUT_START {
-        return .Missed
-    }
-    return .Viable
-}
-
-period :: proc() -> f64 {
-    r :: 1840.0
-    return 2 * math.PI * math.sqrt(r*r*r / 4900.0)
-}
-
-position :: proc(seconds: f64) -> (x, y: f64) {
-    theta := 2 * math.PI * seconds / period()
-    return 1840 * math.cos(theta), 1840 * math.sin(theta)
-}
-
-// Predict timing, energy and rejection for one order without disclosing outcomes.
-forecast :: proc(sensor: Instrument, sent: int) -> Forecast {
-    cost := instrument_cost(sensor)
-    would_leave := INITIAL_CHARGE - cost
-    result := order_result(sensor, sent)
-    f := Forecast{
-        sensor           = sensor,
-        sent             = sent,
-        result           = result,
-        cost             = cost,
-        projected_charge = INITIAL_CHARGE,
-        would_leave      = would_leave,
-        reserve_deficit  = max(0, RESERVE_CHARGE - would_leave),
-        latest_send      = LATEST_SEND,
-    }
-    switch result {
-    case .Reserve:
-        return f
-    case .Missed:
-        f.arrival = sent + UPLINK_DELAY
-        return f
-    case .Viable:
-        size := instrument_size(sensor)
-        f.arrival = sent + UPLINK_DELAY
-        f.ack_pending = sent + ACK_DELAY >= BLACKOUT_START
-        if !f.ack_pending {
-            f.ack = sent + ACK_DELAY
-        }
-        f.projected_charge = would_leave
-        f.capture = CAPTURE_TIME
-        f.header = HEADER_TIME
-        f.size = size
-        f.complete = HEADER_TIME + size
-        return f
-    }
-    return f
-}
-
-// Only report what could have reached the station by this second.
-observe :: proc(sensor: Instrument, sent, now: int) -> Pass {
-    size := instrument_size(sensor)
-    p := Pass{charge = INITIAL_CHARGE, size = size, complete = HEADER_TIME + size}
-    if now < sent {
-        p.phase = .Waiting
-        return p
-    }
-    switch order_result(sensor, sent) {
-    case .Reserve:
-        p.phase = .Reserve
-        return p
-    case .Missed:
-        p.phase = .Missed
-        return p
-    case .Viable:
-    }
-    switch {
-    case now < BLACKOUT_START:
-        p.phase = now < sent + ACK_DELAY ? .Transit : .Armed
-    case now < BLACKOUT_END:
-        p.phase = .Blackout
-    case now < HEADER_TIME:
-        p.phase = .Contact
-    case:
-        p.charge -= instrument_cost(sensor)
-        p.received = min(now - HEADER_TIME, size)
-        p.phase = p.received == size ? .Delivered : .Receiving
-    }
-    return p
-}
-
-Flight :: struct {
-    orbit, elapsed, reports: int,
-    sensor: Instrument,
-}
-
-// Each pass starts with a recharged instrument budget. Derive the current
-// pass from launch time so a closed console never has to replay every second.
-flight :: proc(first: Instrument, age: int) -> Flight {
-    n := int(f64(age) / period())
-    offset := age - int(math.ceil(f64(n) * period()))
-    sensor := first
-    if n % 2 == 1 {
-        sensor = first == .Camera ? .Radio : .Camera
-    }
-    return {n+1, offset, n + int(observe(sensor, 0, offset).phase == .Delivered), sensor}
-}
+instrument_cost :: sim.instrument_cost
+instrument_size :: sim.instrument_size
+order_result    :: sim.order_result
+period          :: sim.period
+position        :: sim.position
+orbit_start     :: sim.orbit_start
+orbit_at_age    :: sim.orbit_at_age
+scheduled_order :: sim.scheduled_order
+forecast        :: sim.forecast
+observe         :: sim.observe
+evaluate_flight :: sim.evaluate_flight
+flight          :: sim.flight

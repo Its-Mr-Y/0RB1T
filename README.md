@@ -32,9 +32,10 @@ Previews check uplink timing, energy reserve and expected return before you comm
 ## Leave a probe in orbit
 
     .\telemetry.exe launch camera
+    .\telemetry.exe plan radio 60
     .\telemetry.exe status
 
-Close the console. Run status from the same folder after six minutes, then again after about two hours and five minutes. Wren alternates camera and radio automatically. A second launch will refuse to overwrite wren.flight. Use a separate working directory for another flight.
+Close the console. Run status from the same folder after six minutes, then again after about two hours and five minutes. Wren alternates camera and radio automatically unless you save a next-orbit override with `telemetry plan`, which upgrades `wren.flight` atomically from `v1` to `v2` while preserving `wren.flight.v1.bak`. A second launch will refuse to overwrite wren.flight. Use a separate working directory for another flight.
 
 This version stores the launch epoch and first instrument locally. Each report reconstructs the flight from the system clock. No background process runs. The circular orbit uses a radius of 1,840 km and a gravitational parameter of 4,900 km^3/s^2. Contact times, image, pulse and restored energy budget are scripted per pass. The archive summarizes the first pair of observations. Changing the system clock changes the report.
 

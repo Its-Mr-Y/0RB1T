@@ -1,6 +1,12 @@
 *.exe
 *.pdb
 *.flight
+*.flight.v1.bak
+*.flight.tmp
+*.db
+*.db-wal
+*.db-shm
 /telemetry
+/telemetry-desk
 /tests
 .DS_Store

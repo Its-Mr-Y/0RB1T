@@ -1,13 +1,13 @@
 package telemetry
 
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:strconv"
-import "core:time"
 import "core:strings"
+import "core:time"
+import "sim"
 
-SAVE :: "wren.flight"
+SAVE :: sim.SAVE_FILE
 
 fail :: proc(message: string) -> ! {
     fmt.eprintln(message)
@@ -94,6 +94,7 @@ main :: proc() {
         fmt.println("  telemetry rehearse camera 60     (instrument, send second)")
         fmt.println("  telemetry rehearse radio 87 180  (optional stop second)")
         fmt.println("  telemetry launch camera          (or radio, one flight per folder)")
+        fmt.println("  telemetry plan [camera|radio]    (view or override next orbit)")
         fmt.println("  telemetry status                 (return after 6 minutes)")
         return
     }
@@ -120,38 +121,85 @@ main :: proc() {
         if len(a) != 3 { fail("Usage: telemetry launch camera|radio") }
         sensor := instrument(a[2])
         if sensor == .Burst { fail("Burst exceeds the flight energy budget.") }
-        now := int(time.time_to_unix(time.now()))
-        f, err := os.open(SAVE, {.Write, .Create, .Excl})
-        if err != nil { fail("Cannot create wren.flight. If already launched, use status.") }
-        data := fmt.tprintf("v1 %d %s", now, a[2])
-        n, write_err := os.write(f, transmute([]byte)data)
-        os.close(f)
-        if write_err != nil || n != len(data) { fail("Incomplete launch record. Inspect wren.flight.") }
+        now := i64(time.time_to_unix(time.now()))
+        err := sim.create_launch_record_v1(SAVE, now, sensor)
+        if err == .Already_Exists { fail("Cannot create wren.flight. If already launched, use status.") }
+        if err != .None { fail("Incomplete launch record. Inspect wren.flight.") }
         fmt.println("Wren deployed. Alternating instruments each orbit. You may close the console.")
         report(sensor, 0, 0)
+    case "plan":
+        if len(a) != 2 && len(a) != 3 && len(a) != 4 {
+            fail("Usage: telemetry plan [camera|radio|burst [SEND]]")
+        }
+        now := i64(time.time_to_unix(time.now()))
+        rec, load_err := sim.load_flight_record(SAVE)
+        if load_err == .Not_Found { fail("No readable wren.flight here. Launch first.") }
+        if load_err != .None { fail("Unrecognized flight record.") }
+        defer sim.destroy_flight_record(&rec)
+        if now < rec.epoch { fail("Invalid flight or system clock before launch.") }
+        age := int(now - rec.epoch)
+        summary := evaluate_flight(rec.first, rec.overrides[:], age)
+        if len(a) == 2 {
+            fmt.printf("SCHEDULE   Current Orbit %d (%v)   Next Orbit %d: %v (%s, send %d s)\n",
+                summary.orbit, summary.current.sensor,
+                summary.next_orbit.orbit, summary.next_orbit.sensor,
+                summary.next_orbit.overridden ? "override" : "auto",
+                summary.next_orbit.sent)
+            fmt.printf("Following Orbit %d: %v (%s)\n",
+                summary.following_orbit.orbit, summary.following_orbit.sensor,
+                summary.following_orbit.overridden ? "override" : "auto")
+            return
+        }
+        sensor := instrument(a[2])
+        sent := 0
+        if len(a) == 4 {
+            sent = number(a[3])
+            if sent > MAX_SEND { fail("Send within the first 100 seconds.") }
+        }
+        target_orbit := summary.orbit + 1
+        fc, plan_err := sim.plan_orbit_override(&rec, now, target_orbit, sensor, sent)
+        if plan_err != .None {
+            fmt.eprint(format_forecast(fc, context.temp_allocator))
+            fail("Plan rejected. Existing schedule in wren.flight unchanged.")
+        }
+        if save_err := sim.save_flight_record_atomic(SAVE, &rec); save_err != .None {
+            fail("Failed to update wren.flight. Existing schedule preserved.")
+        }
+        updated := evaluate_flight(rec.first, rec.overrides[:], age)
+        fmt.printf("PLAN SAVED   Orbit %d override: %v (send %d s)\n", target_orbit, sensor, sent)
+        fmt.print(format_forecast(fc, context.temp_allocator))
+        fmt.printf("Orbit %d returns to scheduled %v (%s).\n",
+            updated.following_orbit.orbit, updated.following_orbit.sensor,
+            updated.following_orbit.overridden ? "override" : "auto")
     case "status":
         if len(a) != 2 { fail("Usage: telemetry status") }
-        now := int(time.time_to_unix(time.now()))
-        data, err := os.read_entire_file(SAVE, context.temp_allocator)
-        if err != nil { fail("No readable wren.flight here. Launch first.") }
-        fields := strings.split(string(data), " ", context.temp_allocator)
-        if len(fields) != 3 || fields[0] != "v1" { fail("Unrecognized flight record.") }
-        first, epoch := instrument(fields[2]), number(fields[1])
-        if first == .Burst || epoch > now { fail("Invalid flight or system clock before launch.") }
-        age := now - epoch
-        x,y := position(f64(age))
-        f := flight(first, age)
-        fmt.printf("Orbit %d   Predicted (%.1f, %.1f) km   Reports %d\n", f.orbit, x, y, f.reports)
-        report(f.sensor, 0, f.elapsed)
-        if f.orbit > 1 {
+        now := i64(time.time_to_unix(time.now()))
+        rec, load_err := sim.load_flight_record(SAVE)
+        if load_err == .Not_Found { fail("No readable wren.flight here. Launch first.") }
+        if load_err != .None { fail("Unrecognized flight record.") }
+        defer sim.destroy_flight_record(&rec)
+        if now < rec.epoch { fail("Invalid flight or system clock before launch.") }
+        age := int(now - rec.epoch)
+        x, y := position(f64(age))
+        s := evaluate_flight(rec.first, rec.overrides[:], age)
+        fmt.printf("Orbit %d   Predicted (%.1f, %.1f) km   Reports %d\n", s.orbit, x, y, s.reports)
+        report(s.current.sensor, s.current.sent, s.elapsed)
+        if s.prior_delivered_camera > 0 || s.prior_delivered_radio > 0 {
             fmt.println("ARCHIVE / First observations")
-            evidence(first)
-            if f.orbit > 2 { evidence(first == .Camera ? .Radio : .Camera) }
+            if rec.first == .Camera {
+                if s.prior_delivered_camera > 0 { evidence(.Camera) }
+                if s.prior_delivered_radio > 0  { evidence(.Radio) }
+            } else {
+                if s.prior_delivered_radio > 0  { evidence(.Radio) }
+                if s.prior_delivered_camera > 0 { evidence(.Camera) }
+            }
         }
-        if f.reports >= 2 {
+        if s.delivered_camera > 0 && s.delivered_radio > 0 {
             fmt.println("ATLAS / North Notch: the glint and the 17-second beacon coincide.")
         }
-        fmt.printf("Next pass in %d s.\n", int(math.ceil(f64(f.orbit)*period())) - age)
+        fmt.printf("Next pass in %d s.   Orbit %d: %v (%s).\n",
+            s.next_pass_in, s.next_orbit.orbit, s.next_orbit.sensor,
+            s.next_orbit.overridden ? "override" : "auto")
     case: fail("Run telemetry without arguments for help.")
     }
 }

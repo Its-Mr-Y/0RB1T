@@ -15,7 +15,7 @@ Milestones below are proposed release targets. Check a box only after its demons
 | Order | Player benefit | Acceptance test |
 | --- | --- | --- |
 | [T01 · Preview an order](GEMINI.md#t01-preview-an-order) *(done)* | Know why a transmission will succeed or fail before committing | Compare 87 s with 88 s. Show the cutoff, energy and expected return without disclosing any evidence. No save access. |
-| T02 · Plan the next orbit | Choose the next instrument instead of accepting automatic alternation | Save one override for the next numbered orbit. Restart, verify the new instrument once, then return to the original schedule. A rejected edit leaves the current plan intact. |
+| T02 · Plan the next orbit *(done)* | Choose the next instrument instead of accepting automatic alternation | Save one override for the next numbered orbit. Restart, verify the new instrument once, then return to the original schedule. A rejected edit leaves the current plan intact. |
 | T03 · Keep a flight journal | See what arrived while the console was closed | After eight simulated hours, open the same journal twice. Each completed observation appears once with its orbit, instrument, acquisition and receipt times. |
 
 T02 needs a versioned save contract before the first write. T03 needs stable observation identifiers before any rewards. Both changes must keep old flights readable.
