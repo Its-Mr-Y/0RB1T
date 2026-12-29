@@ -1,6 +1,6 @@
-# 0RB1T (`0RB1T.MR-Y.DEV`)
+# 0RB1T `v2` (`0RB1T.MR-Y.DEV`)
 
-**A persistent Solar System orbital simulator and space-agency workstation written in Odin.**
+**A persistent Solar System orbital simulator and space-agency workstation written in Odin & WebGL.**
 
 You have acquired access to a restricted-access Precision Orbital Systems tracking network spanning the Solar System. Thousands of artificial satellites, asteroids, comets, debris clouds, derelict spacecraft, space stations, natural moons, unidentified tracks, and other agencies' probes move under continuous 3D Keplerian physics — whether anyone is watching or not.
 
@@ -50,6 +50,10 @@ Tested on Windows with Odin `dev-2026-12` (cross-typechecked for `linux_amd64`).
     .\0rb1t.exe geometry 0 102
     .\0rb1t.exe maneuver 20
     .\0rb1t.exe serve 0rb1t.db 8080
+
+## Versioning (`v1` → `v2` → `v3` ...)
+
+0RB1T uses a monotonic integer version scheme — `v1`, `v2`, `v3`, ... ad infinitum — tracked in [`VERSION`](VERSION). Run `.\tools\bump-version.ps1` to advance all web, OpenGame, service-worker, Android, and Odin build surfaces to the next integer release.
 
 ## Development
 

@@ -22,6 +22,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Generate Android OTA manifest
+        run: |
+          git rev-parse HEAD > web/terminal/commit.txt
+          bash tools/web-manifest.sh web/terminal "$(cat web/terminal/commit.txt)" 1 > web/terminal/ota-manifest.json
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload web artifact

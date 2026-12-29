@@ -14,7 +14,7 @@ workstation_init :: proc() -> Workstation {
         track_view          = .Earth_LEO,
         u                   = sim.universe_seed(2026, sim.SOLAR_EPOCH, "POS-ALPHA"),
         es                  = sim.emergent_init(),
-        ag                  = sim.agency_init("POS-ALPHA", "Meridian Orbital Dynamics", 18_000_000),
+        ag                  = sim.agency_init("POS-ALPHA", "Meridian Orbital Dynamics", 4_500_000),
         cam_yaw             = 0.72,
         cam_pitch           = 0.44,
         cam_dist_km         = 24_000.0,
@@ -39,7 +39,7 @@ workstation_init :: proc() -> Workstation {
             launcher       = .Medium_GTO_Rocket,
             autonomy       = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Mine_And_Flag_Platinum, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
         },
-        last_message = "0RB1T.MR-Y.DEV // RESTRICTED ACCESS GRANTED. 1,540+ Solar System tracks live. Select any app [1-9].",
+        last_message = "0RB1T // RESTRICTED ACCESS GRANTED. 1,540+ Solar System tracks live. Select any app [1-9].",
         map_hits     = make([dynamic]struct{ x, y: f32, obj_id: u64 }),
     }
     sim.agency_refresh_contracts(&ws.u, &ws.ag)
@@ -66,7 +66,7 @@ render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]B
     fill_rect(r, 1, 1, WIN_W - 2, 21, COL_HEADER)
     set_col(r, COL_GRID)
     sdl.RenderLine(r, 0, 22, WIN_W, 22)
-    draw_text(r, 14, 7, "0RB1T DEEP SPACE NETWORK  //  OPERATIONS", COL_DIM)
+    draw_text(r, 14, 7, fmt.tprintf("0RB1T %s DEEP SPACE NETWORK  //  OPERATIONS", sim.ORBIT_VERSION), COL_DIM)
     draw_text(r, 804, 7, fmt.tprintf("TRACKS %d  .  FUNDS %s  .  INTERNAL DISTRIBUTION  .  COPY 03",
         len(ws.u.objects), fmt_money(ws.ag.funds_usd)), COL_DIM)
 
@@ -291,8 +291,12 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
             } else {
                 res = sim.act_observe_object_with_agency(&ws.u, &ws.ag, obj.id, ws.u.now_s)
             }
-            if res.ok { sim.agency_sell_science(&ws.ag, res.reward_usd) }
-            ws.last_message = res.summary
+            if res.ok && res.reward_usd > 0 {
+                queued := sim.agency_queue_science(&ws.ag, res.reward_usd)
+                ws.last_message = fmt.tprintf("%s (Queued +%s science for brokering).", res.summary, fmt_money(queued))
+            } else {
+                ws.last_message = res.summary
+            }
         }
     case "act_service", "act_mine":
         if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
@@ -427,8 +431,8 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
             }
         }
     case "act_sell_sci":
-        sim.agency_sell_science(&ws.ag, 120_000)
-        ws.last_message = "Sold calibrated spectral science package (+$120k)."
+        _, _, msg := sim.agency_broker_science(&ws.ag)
+        ws.last_message = msg
     case "td_geo":   ws.traject_dest = .Earth
     case "td_moon":  ws.traject_dest = .Moon
     case "td_mars":  ws.traject_dest = .Mars
@@ -515,11 +519,19 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
             ws.selected_obj_id = sid
             ws.last_message = res.summary
         }
+    case "act_add_solar":
+        for obj in ws.u.objects {
+            if obj.alive && obj.kind == .Space_Station && obj.owner_agency == ws.ag.id {
+                _, msg := sim.agency_add_solar_array(&ws.u, &ws.ag, obj.id, ws.u.now_s)
+                ws.last_message = msg
+                break
+            }
+        }
     case "act_expand_stn":
         for obj in ws.u.objects {
             if obj.alive && obj.kind == .Space_Station && obj.owner_agency == ws.ag.id {
-                res := sim.act_supply_and_expand_station(&ws.u, ws.ag.id, obj.id, "refinery", ws.u.now_s)
-                ws.last_message = res.summary
+                _, msg := sim.agency_add_refinery(&ws.u, &ws.ag, obj.id, ws.u.now_s)
+                ws.last_message = msg
                 break
             }
         }
@@ -626,7 +638,8 @@ main :: proc() {
 
     win: ^sdl.Window
     rend: ^sdl.Renderer
-    if !sdl.CreateWindowAndRenderer("0RB1T // Orbital Tracking Workstation (0RB1T.MR-Y.DEV)", WIN_W, WIN_H, {}, &win, &rend) {
+    win_title := strings.clone_to_cstring(fmt.tprintf("0RB1T %s // Orbital Tracking Workstation (0RB1T.MR-Y.DEV)", sim.ORBIT_VERSION), context.temp_allocator)
+    if !sdl.CreateWindowAndRenderer(win_title, WIN_W, WIN_H, {}, &win, &rend) {
         fmt.eprintln("CreateWindowAndRenderer failed:", sdl.GetError())
         os.exit(1)
     }

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://opengame.io/schema/opengame.json",
+  "title": "0RB1T",
+  "description": "auto",
+  "tagline": "Command a real-time Solar System tracking network and space agency — 1,540+ orbits that keep moving while you're offline.",
+  "genre": "auto",
+  "kind": "game",
+  "build": {
+    "output": "opengame_dist"
+  },
+  "controls": [
+    "keyboard",
+    "mouse"
+  ],
+  "players": {
+    "mode": "single"
+  }
+}

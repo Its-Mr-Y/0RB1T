@@ -3,6 +3,7 @@
 (function (global) {
   "use strict";
 
+  const VERSION = "v2"; const VERSION_NUM = 2;
   const AU_KM = 149597870.7;
   const C_KM_S = 299792.458;
   const G0 = 9.80665;
@@ -10,6 +11,12 @@
   const DEG2RAD = Math.PI / 180;
   const RAD2DEG = 180 / Math.PI;
   const SOLAR_EPOCH = 1700000000;
+  const STARTING_FUNDS_USD = 4500000;
+  const LOCAL_HELIO_REACH_AU = 0.45;
+  const REFINERY_COST_USD = 1500000;
+  const SOLAR_ARRAY_COST_USD = 600000;
+  const RESUPPLY_COST_USD = 180000;
+  const OFFLINE_GRACE_FLOOR_USD = 500000;
 
   const BODIES = {
     Sun:       { id:"Sun", name:"Sun", parent:"Sun", mu:1.3271244e11, r:696340, soi:1e13, isMoon:false, j2:2e-7, atmoTop:0, atmoScale:0, atmoRho0:0, radPeakKradDay:0 },
@@ -486,7 +493,7 @@
     const agency = {
       id: AGENCY_ID,
       name: "Meridian Orbital Dynamics",
-      funds: 18000000,
+      funds: STARTING_FUNDS_USD,
       dailyBurn: 45000,
       scienceSold: 0,
       oreRevenue: 0,
@@ -505,6 +512,7 @@
 
     const st = {
       version: 1,
+      appVersion: VERSION,
       seed,
       epoch,
       nowS: epoch,
@@ -515,6 +523,9 @@
       nextTransferId: 1,
       nextCmdId: 1,
       nextShuttleId: 1,
+      nextOpId: 1,
+      nextDecisionId: 1,
+      nextScienceId: 1,
       collisions: 0,
       fragments: 0,
       perturbations: 0,
@@ -529,6 +540,11 @@
       weather: { f107: 115, kp: 2.4, stormLevel: "QUIET", dragMult: 1.0, radStorm: false, lastStormBucket: -1 },
       microDebrisFlux: new Array(40).fill(0),
       perturbed: {},
+      scienceClaimed: {},
+      scienceQueue: [],
+      operations: [],
+      decisions: [],
+      lastOpResults: [],
       objects,
       knowledge,
       events: [],
@@ -542,18 +558,46 @@
     hydratePhysicsState(st);
 
     // Progress the newly seeded Solar System forward across Year 0 (365 days) in realistic 7-day physics windows
-    // so Shift B opens with an authentic lived-in Station Log and full $18.0M starting agency treasury!
+    // so Shift B opens with a labeled historical Station Log and balanced $4.50M starting agency treasury!
     if (warmupDays > 0) {
       const stepS = 7 * DAY_S;
       while (st.nowS < nowUnix) {
         const nxt = Math.min(nowUnix, st.nowS + stepS);
         advanceUniverse(st, nxt, true);
       }
-      st.agency.funds = 18000000;
+      for (const ev of st.events) ev.historical = true;
+      st.decisions = [];
+      st.agency.funds = STARTING_FUNDS_USD;
       st.agency.totalBurnPaid = 0;
       st.agency.passiveRevenue = 0;
       st.agency.relayTollRev = 0;
       st.lastWallMs = Date.now();
+    }
+    refreshContracts(st);
+    return st;
+  }
+
+  function migrateState(st) {
+    if (!st || typeof st !== "object") return seedState(2026, 365);
+    st.appVersion = VERSION;
+    if (!Array.isArray(st.operations)) st.operations = [];
+    if (!Array.isArray(st.decisions)) st.decisions = [];
+    if (!Array.isArray(st.scienceQueue)) st.scienceQueue = [];
+    if (!Array.isArray(st.lastOpResults)) st.lastOpResults = [];
+    if (!Array.isArray(st.cmdQueue)) st.cmdQueue = [];
+    if (!Array.isArray(st.shuttleLoops)) st.shuttleLoops = [];
+    if (!Array.isArray(st.warnings)) st.warnings = [];
+    if (!st.scienceClaimed || typeof st.scienceClaimed !== "object") st.scienceClaimed = {};
+    if (!st.nextOpId) st.nextOpId = 1;
+    if (!st.nextDecisionId) st.nextDecisionId = 1;
+    if (!st.nextScienceId) st.nextScienceId = 1;
+    if (!st.agency.staff) st.agency.staff = { flight:2, comms:2, spectra:1, prop:1, autonomy:1 };
+    hydratePhysicsState(st);
+    for (const o of st.objects) {
+      if (o.kind === "STN" && o.modules) {
+        if (o.modules.solar == null) o.modules.solar = Math.max(1, o.modules.refinery || 1);
+        if (o.modules.supply == null) o.modules.supply = 100;
+      }
     }
     refreshContracts(st);
     return st;
@@ -609,11 +653,95 @@
     return st;
   }
 
-  function pushEvent(st, occurredS, kind, objId, headline, detail) {
+  function pushEvent(st, occurredS, kind, objId, headline, detail, historical = false) {
     st.nextEventSeq += 1;
-    st.events.push({ seq: st.nextEventSeq, occurredS, kind, objId, headline, detail });
+    st.events.push({ seq: st.nextEventSeq, occurredS, kind, objId, headline, detail, historical: Boolean(historical) });
     // Keep browser event log bounded to latest 350 entries so localStorage stays compact across 10,000+ hours!
     if (st.events.length > 350) st.events.splice(0, st.events.length - 350);
+  }
+
+  function staffBonuses(st) {
+    const s = (st && st.agency && st.agency.staff) || { flight:2, comms:2, spectra:1, prop:1, autonomy:1 };
+    return {
+      opTimeMult:      clamp(1 - Math.max(0, (s.flight || 1) - 1) * 0.08, 0.55, 1.0),
+      dispatchMult:    clamp(1 - Math.max(0, (s.flight || 1) - 1) * 0.06, 0.70, 1.0),
+      scanTimeMult:    clamp(1 - Math.max(0, (s.comms || 1) - 1) * 0.10, 0.50, 1.0),
+      scienceMult:     (1 + (st.agency.deepDishes || 0) * 0.25) * (1 + Math.min(7, (s.spectra || 0)) * 0.12),
+      sigmaMult:       clamp(1 - Math.max(0, (s.spectra || 1) - 1) * 0.12, 0.45, 1.0),
+      launchDvMult:    1 + Math.min(6, Math.max(0, (s.prop || 1) - 1)) * 0.05,
+      mineYieldMult:   1 + Math.min(6, Math.max(0, (s.prop || 1) - 1)) * 0.10,
+      shuttleMult:     1 + Math.min(6, Math.max(0, (s.autonomy || 1) - 1)) * 0.10,
+      pushWearDmg:     Math.max(1, 4 - Math.floor((s.autonomy || 1) / 2)),
+    };
+  }
+
+  function checkVisibility(st, obj, nowS) {
+    const t = nowS != null ? nowS : st.nowS;
+    const P = global.OrbitPhysics;
+    const earthPos = bodyHelio("Earth", t).p;
+    const oHelio = P ? P.resolveObjectHelio(obj, t) : objHelio(obj.orbit, t).p;
+    const lt = vDist(earthPos, oHelio) / C_KM_S;
+    if (P) {
+      const rt = P.findBestCommRoute(st, obj, t);
+      const visInfo = P.evaluateObservationVisibility(st, obj, t);
+      return {
+        directOk: rt.ok && !rt.viaRelay,
+        linkOk: rt.ok,
+        viaRelay: rt.viaRelay ? st.objects.find(o => o.designation === rt.viaRelay) : null,
+        reason: visInfo.canObserve ? (rt.viaRelay ? `RELAY (${rt.viaRelay}) · ${visInfo.mode}` : `${rt.stationName || "DIRECT"} · ${visInfo.mode}`) : visInfo.reason,
+        lt: Math.max(lt, rt.totalLightTimeS || lt),
+        visInfo,
+        route: rt,
+      };
+    }
+    return { directOk: true, linkOk: true, viaRelay: null, reason: "DIRECT PASS", lt, visInfo: { canObserve: true, mode: "OPTICAL" }, route: null };
+  }
+
+  function findSupportingCraft(st, obj, nowS) {
+    const t = nowS != null ? nowS : st.nowS;
+    const P = global.OrbitPhysics;
+    if (!obj) return { craft: null, distKm: Infinity, distAu: Infinity, inReach: false };
+    const par = obj.orbit.parent;
+    const oPos = P ? P.resolveObjectHelio(obj, t) : objHelio(obj.orbit, t).p;
+    let bestCraft = null, bestDistKm = Infinity;
+    for (const c of st.objects) {
+      if (!c.alive || c.owner !== st.agency.id || (c.kind !== "PRB" && c.kind !== "STN") || c.id === obj.id) continue;
+      if (par !== "Sun" && c.orbit.parent === par) {
+        const d = vDist(P ? P.resolveObjectHelio(c, t) : objHelio(c.orbit, t).p, oPos);
+        if (d < bestDistKm) { bestDistKm = d; bestCraft = c; }
+      } else if (par === "Sun" && c.orbit.parent === "Sun") {
+        const d = vDist(P ? P.resolveObjectHelio(c, t) : objHelio(c.orbit, t).p, oPos);
+        if (d < bestDistKm) { bestDistKm = d; bestCraft = c; }
+      }
+    }
+    const distAu = bestDistKm / AU_KM;
+    const inReach = Boolean(bestCraft) && (par !== "Sun" || distAu <= LOCAL_HELIO_REACH_AU);
+    return { craft: bestCraft, distKm: bestDistKm, distAu, inReach };
+  }
+
+  function dispatchInfo(st, obj, nowS) {
+    const t = nowS != null ? nowS : st.nowS;
+    const bon = staffBonuses(st);
+    const par = obj ? obj.orbit.parent : "Earth";
+    const sup = obj ? findSupportingCraft(st, obj, t) : { craft: null, distAu: Infinity, inReach: hasLocalCraft(st, par) };
+    if (sup.inReach && sup.craft) {
+      const note = par === "Sun"
+        ? `${sup.craft.designation} in range (${sup.distAu.toFixed(2)} AU) · $0`
+        : `${sup.craft.designation} on-station · $0`;
+      return { fee: 0, craft: sup.craft, inReach: true, distAu: sup.distAu, note };
+    }
+    const rel = bestRelayDiscount(st, par);
+    let rawFee;
+    if (par === "Sun" && Number.isFinite(sup.distAu)) {
+      rawFee = clamp(Math.round(140000 + (sup.distAu - LOCAL_HELIO_REACH_AU) * 190000), 160000, 580000);
+    } else {
+      rawFee = ({ Earth: 140000, Moon: 240000, Mars: 340000, Ceres: 440000, Sun: 480000 })[par] || 600000;
+    }
+    const fee = Math.round(rawFee * bon.dispatchMult * (1 - rel.pct / 200));
+    const note = par === "Sun" && sup.craft
+      ? `Deep-space dispatch (${sup.distAu.toFixed(2)} AU from ${sup.craft.designation})`
+      : `Contractor dispatch in ${BODIES[par].name}`;
+    return { fee, craft: sup.craft, inReach: false, distAu: sup.distAu, note };
   }
 
   function visibleName(st, obj) {
@@ -827,7 +955,7 @@
     return true;
   }
 
-  function refreshContracts(st) {
+  function refreshContracts(st, forceRotate = false) {
     const P = global.OrbitPhysics;
     // Prune oldest completed contracts beyond 24 history items
     let comp = 0;
@@ -839,8 +967,11 @@
         return true;
       });
     }
+    if (forceRotate) {
+      st.agency.contracts = st.agency.contracts.filter(c => c.completed || c.accepted);
+    }
     // Seed approachable Tier-1 Earth LEO mission arc BEFORE filling deeper tiers (strictly capped at 6 open!)
-    if (P) P.ensureFirstWeekMissionArc(st);
+    if (P && !forceRotate) P.ensureFirstWeekMissionArc(st);
 
     let openCnt = 0;
     const have = new Set();
@@ -851,31 +982,508 @@
     }
     if (openCnt >= 6) return;
 
-    const add = (cat, client, title, brief, obj, reward, baselinePct = 0) => {
+    const rivals = ["KRONOS-OPS", "COM-AETHER", "HELIOS-GROUP", "ARES-NET"];
+    const add = (cat, client, title, brief, obj, reward, baselinePct = 0, withRival = false) => {
       if (have.has(cat) || openCnt >= 6) return;
       have.add(cat); openCnt++; used.add(obj.id);
+      const cid = st.agency.nextContractId++;
       const tier = P ? P.classifyMissionTier(obj) : 1;
-      st.agency.contracts.push({ id: st.agency.nextContractId++, cat, tier, client, title, brief, targetId: obj.id, baselinePct, reward, accepted:false, completed:false });
+      const rival = withRival ? rivals[cid % rivals.length] : "";
+      const rivalDeadlineS = withRival ? st.nowS + (14 + (cid % 10)) * DAY_S : 0;
+      st.agency.contracts.push({
+        id: cid, cat, tier, client, title, brief, targetId: obj.id, baselinePct, reward,
+        rival, rivalBonusPct: withRival ? 25 : 0, rivalDeadlineS,
+        accepted: false, completed: false,
+      });
     };
-    for (const o of st.objects) {
+    const startIdx = forceRotate ? (st.nextEventSeq * 7 + st.agency.nextContractId * 13) % Math.max(1, st.objects.length) : 0;
+    for (let step = 0; step < st.objects.length; step++) {
+      const o = st.objects[(startIdx + step) % st.objects.length];
       if (!o.alive || used.has(o.id)) continue;
       if (openCnt >= 6) break;
-      if (o.kind==="DEB" && !have.has("DEB")) add("DEB","Orbital Traffic Authority",`CLEAR HAZARD ${o.designation}`,"Catalogue and salvage LEO debris hazard before conjunction.",o,420000);
-      else if (o.kind==="AST" && o.assay.pt>=100 && !have.has("AST")) add("AST","Helios Metals Consortium",`ASSAY METALLIC ${o.designation}`,"Deliver full mass-spectrometer assay for platinum-group valuation.",o,1150000);
-      else if (o.kind==="SAT" && o.health<75 && !have.has("SAT")) add("SAT","Aether SatCom Corp",`SERVICE ${o.designation}`,"Rendezvous and restore degraded station-keeping thrusters to 100%.",o,780000);
-      else if (o.kind==="UNID" && !have.has("UNID")) add("UNID","Deep Space Surveillance Desk",`CLASSIFY ${o.unid}`,"Obtain multi-epoch trajectory fit and spectral classification.",o,650000);
-      else if (o.kind==="COM" && !o.sampleCollected && !have.has("COM")) add("COM","Planetary Science Directorate",`COMA SAMPLE ${o.designation}`,"Predict perihelion window and collect volatile coma sample.",o,1650000);
+      if (o.kind==="DEB" && !have.has("DEB")) add("DEB","Orbital Traffic Authority",`CLEAR HAZARD ${o.designation}`,"Salvage Earth-orbit debris hazard before conjunction.",o,420000);
+      else if (o.kind==="AST" && o.assay.pt>=100 && !have.has("AST")) add("AST","Helios Metals Consortium",`ASSAY METALLIC ${o.designation}`,"Deliver calibrated spectral assay for platinum-group valuation.",o,1150000,0,true);
+      else if (o.kind==="SAT" && o.health<75 && !have.has("SAT")) add("SAT","Aether SatCom Corp",`SERVICE ${o.designation}`,"Restore degraded satellite station-keeping thrusters to 100%.",o,780000);
+      else if (o.kind==="UNID" && !have.has("UNID")) add("UNID","Deep Space Surveillance Desk",`CLASSIFY ${o.unid}`,"Track and spectrally classify unidentified orbital contact.",o,650000,0,true);
+      else if (o.kind==="COM" && !o.sampleCollected && !have.has("COM")) add("COM","Planetary Science Directorate",`COMA SAMPLE ${o.designation}`,"Collect volatile coma sample from target comet.",o,1650000,0,true);
       else if (o.kind==="MOON" && (o.mapped || 0) < 100 && !have.has("MOON")) add("MOON","Jovian Exploration Office",`MAP ${o.designation.toUpperCase()} SURFACE`,"Increase orbital radar surface mapping coverage of target moon.",o,1900000, o.mapped || 0);
     }
   }
 
+  function pushDecision(st, kind, objId, title, detail, primaryLabel, secondaryLabel, meta) {
+    if (!Array.isArray(st.decisions)) st.decisions = [];
+    const active = st.decisions.filter(d => !d.resolved);
+    if (active.length >= 3) return null;
+    if (active.some(d => d.kind === kind && d.objId === objId)) return null;
+    const dec = {
+      id: (st.nextDecisionId = (st.nextDecisionId || 1) + 1) - 1,
+      kind, objId, title, detail, primaryLabel, secondaryLabel,
+      createdS: st.nowS, resolved: false, meta: meta || {},
+    };
+    st.decisions.push(dec);
+    if (st.decisions.length > 24) st.decisions = st.decisions.filter(d => !d.resolved).concat(st.decisions.filter(d => d.resolved).slice(-8));
+    return dec;
+  }
+
+  function resolveDecision(st, decId, choice) {
+    const dec = (st.decisions || []).find(d => d.id === decId && !d.resolved);
+    if (!dec) return { ok: false, msg: "Decision already resolved." };
+    dec.resolved = true;
+    dec.choice = choice;
+    if (choice === "dismiss") return { ok: true, msg: `Logged & dismissed: ${dec.title}.` };
+    if (dec.kind === "CONJUNCTION") {
+      const prb = st.objects.find(o => o.id === (dec.meta.probeId || dec.objId) && o.alive && o.owner === st.agency.id);
+      if (choice === "primary" && prb) {
+        const res = queueCommand(st, prb.id, "EVADE", { dv1: 12 });
+        pushEvent(st, st.nowS, "SIGNAL", prb.id, `Evasion burn ordered for ${prb.designation}`, res.msg);
+        return { ok: true, msg: res.msg, focusId: prb.id };
+      }
+      return { ok: true, msg: `Holding current orbit on ${dec.meta.nameA || "contact"} — monitoring TCA.` };
+    }
+    if (dec.kind === "VISITOR") {
+      if (choice === "primary") {
+        return { ok: true, msg: `Locked interstellar visitor ${dec.meta.name || ""} — open TRAJECT to plot intercept.`, focusId: dec.objId, openApp: "traject", visitorId: dec.objId };
+      }
+      return { ok: true, msg: `Archived interstellar sighting ${dec.meta.name || ""}.` };
+    }
+    return { ok: true, msg: "Decision recorded." };
+  }
+
+  // ---- V2 OPERATIONS ENGINE (physics-aware: pass visibility, spin detumble, kinetic deflect, honest reach) ----
+  function planOperation(st, kind, objId, mode = "standard") {
+    const P = global.OrbitPhysics;
+    const obj = st.objects.find(o => o.id === objId && o.alive);
+    if (!obj) return { ok: false, msg: "Target no longer intact." };
+    const now = st.nowS;
+    const bon = staffBonuses(st);
+    const vis = checkVisibility(st, obj, now);
+    const dp = dispatchInfo(st, obj, now);
+    const know = st.knowledge[obj.id] || { level: 0, sigma: 1e6, obsCnt: 0, cat: false, lastObs: now };
+    const isDeep = mode === "deep";
+    const par = obj.orbit.parent;
+    const isLocal = par === "Earth" || par === "Moon";
+    const spinOk = P ? P.canDockOrMineSpin(obj) : { ok: true, reason: "" };
+
+    if ((st.operations || []).some(op => !op.completed && op.objId === obj.id)) {
+      return { ok: false, msg: `An operation is already active on ${visibleName(st, obj)}.` };
+    }
+
+    let fee = 0, durationS = 18, title = "", actorName = "P.O.S. Station Alpha", actorId = 0, estPayout = 0, note = "";
+
+    if (kind === "observe") {
+      const baseDur = isLocal ? 14 : Math.min(420, Math.max(45, Math.round(vis.lt * 0.45)));
+      const occMult = vis.directOk ? 1.0 : (vis.viaRelay ? 1.35 : 1.75);
+      durationS = Math.max(8, Math.round(baseDur * occMult * bon.scanTimeMult * (isDeep ? 1.7 : 1.0)));
+      const baseRew = know.level === 0 ? 20000 : (know.level === 1 ? 45000 : (know.level === 2 ? 85000 : 12000));
+      const discBonus = (!obj.discoveredBy && obj.kind !== "MOON" && obj.kind !== "STN") ? 100000 : 0;
+      const bounty = P ? P.reacquisitionBountyUsd(obj, know) : 0;
+      estPayout = Math.round((baseRew + discBonus + bounty) * (isDeep ? 1.3 : 1.0));
+      title = isDeep ? "DEEP OBSERVATION PASS" : "QUICK TRACKING FIX";
+      actorName = vis.viaRelay ? vis.viaRelay.designation : "P.O.S. Station Alpha";
+      actorId = vis.viaRelay ? vis.viaRelay.id : 0;
+      note = `${vis.reason} · raises Knowledge to LVL ${Math.min(3, know.level + 1)}/4${bounty > 0 ? ` (+$${Math.round(bounty / 1000)}k reacquisition bounty)` : ""}`;
+    } else if (kind === "triangulate") {
+      durationS = Math.max(12, Math.round((isLocal ? 18 : 120) * bon.scanTimeMult));
+      title = "COOP TRIANGULATION FIX";
+      actorName = "DSN Multi-Station Net";
+      estPayout = 75000;
+      note = `${vis.reason} · sharpens cross-track & along-track ephemeris sigma`;
+    } else if (kind === "survey") {
+      const baseDur = isLocal ? 22 : Math.min(600, Math.max(60, Math.round(vis.lt * 0.6)));
+      const occMult = vis.directOk ? 1.0 : (vis.viaRelay ? 1.35 : 1.75);
+      durationS = Math.max(12, Math.round(baseDur * occMult * bon.scanTimeMult * (isDeep ? 1.7 : 1.0)));
+      const alreadySold = Boolean(st.scienceClaimed && st.scienceClaimed[obj.id]);
+      estPayout = alreadySold ? 0 : Math.round((110000 + obj.assay.pt * 1800 + obj.assay.h2o * 1400 + obj.assay.ree * 600) * bon.scienceMult * (isDeep ? 1.35 : 1.0));
+      title = obj.kind === "UNID" ? (isDeep ? "DEEP UNID CLASSIFICATION" : "CLASSIFY UNID CONTACT") : (isDeep ? "DEEP SPECTRAL ASSAY" : "SPECTRAL ASSAY");
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : (vis.viaRelay ? vis.viaRelay.designation : "P.O.S. Station Alpha");
+      actorId = dp.inReach && dp.craft ? dp.craft.id : (vis.viaRelay ? vis.viaRelay.id : 0);
+      note = alreadySold
+        ? `${vis.reason} · refines orbit sigma (science package already sold for this body)`
+        : `${vis.reason} · yields one-time Calibrated Science Package`;
+    } else if (kind === "detumble") {
+      fee = dp.fee;
+      durationS = Math.max(16, Math.round((isLocal ? 32 : 180) * bon.opTimeMult));
+      title = "DETUMBLE TARGET";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Contract Servicer";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · stabilizes spin rate for safe docking, mining, or repurposing`;
+    } else if (kind === "service") {
+      if (obj.kind !== "SAT") return { ok: false, msg: "Select an Artificial Satellite to service." };
+      fee = dp.fee;
+      durationS = Math.max(18, Math.round((isLocal ? 45 : 300) * bon.opTimeMult * (isDeep ? 1.55 : 1.0)));
+      estPayout = Math.round((180000 + (100 - obj.health) * 6000) * (isDeep ? 1.3 : 1.0));
+      title = isDeep ? "OVERHAUL SATELLITE" : "SERVICE THRUSTERS";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Contract Servicer";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · restores bus health to 100%`;
+    } else if (kind === "mine") {
+      if (obj.kind !== "AST") return { ok: false, msg: "Select an Asteroid to mine." };
+      if (!spinOk.ok) return { ok: false, msg: spinOk.reason + " Run DETUMBLE first." };
+      const rem = obj.oreRemKg != null ? obj.oreRemKg : 40000;
+      if (rem <= 0) return { ok: false, msg: `Surface ore vein on ${obj.designation} is depleted.` };
+      fee = dp.fee;
+      durationS = Math.max(24, Math.round((isLocal ? 60 : 480) * bon.opTimeMult * (isDeep ? 1.65 : 1.0)));
+      const kg = Math.min(Math.round(3000 * bon.mineYieldMult * (isDeep ? 1.4 : 1.0)), rem);
+      estPayout = Math.round(kg * (14 + obj.assay.pt * 1.2 + obj.assay.h2o * 1.8));
+      title = isDeep ? "HIGH-YIELD ORE EXTRACTION" : "STANDARD ORE EXTRACTION";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Contract Mining Tug";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · extracts ~${kg.toLocaleString()} kg`;
+    } else if (kind === "salvage") {
+      if (obj.kind !== "DEB") return { ok: false, msg: "Select Space Debris to salvage." };
+      fee = dp.fee;
+      durationS = Math.max(15, Math.round(35 * bon.opTimeMult * (isDeep ? 1.5 : 1.0)));
+      estPayout = Math.round(Math.max(45000, obj.assay.salvage) * (isDeep ? 1.35 : 1.0));
+      title = isDeep ? "FULL ALLOY RECOVERY" : "SALVAGE DEBRIS HAZARD";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Contract Recovery Tug";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · clears orbital hazard`;
+    } else if (kind === "sample") {
+      if (obj.kind !== "COM") return { ok: false, msg: "Select a Comet to sample." };
+      fee = dp.fee;
+      durationS = Math.max(30, Math.round(420 * bon.opTimeMult * (isDeep ? 1.6 : 1.0)));
+      estPayout = Math.round(620000 * bon.scienceMult * (isDeep ? 1.3 : 1.0));
+      title = isDeep ? "DEEP COMA CORE SAMPLE" : "COLLECT COMA SAMPLE";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Contract Sample Return";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · volatile ice science return`;
+    } else if (kind === "repurpose") {
+      if (obj.kind !== "DER") return { ok: false, msg: "Select a Derelict Spacecraft to repurpose." };
+      if (!spinOk.ok) return { ok: false, msg: spinOk.reason + " Run DETUMBLE first." };
+      fee = dp.fee;
+      durationS = Math.max(25, Math.round((isLocal ? 65 : 360) * bon.opTimeMult));
+      title = "REPURPOSE DERELICT RELAY";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Contract Salvage Crew";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · converts hulk into owned 15% relay probe`;
+    } else if (kind === "map_moon") {
+      if (obj.kind !== "MOON") return { ok: false, msg: "Select a Natural Moon to map." };
+      fee = dp.fee;
+      durationS = Math.max(25, Math.round((isLocal ? 60 : 360) * bon.opTimeMult * (isDeep ? 1.5 : 1.0)));
+      title = isDeep ? "HIGH-RES RADAR MAPPING" : "MAP SURFACE & OUTPOST";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Orbital Radar Contractor";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · +${isDeep ? 30 : 20}% surface map & outpost relay`;
+    } else if (kind === "redirect" || kind === "deflect") {
+      if (obj.kind !== "AST") return { ok: false, msg: "Select an Asteroid to deflect." };
+      fee = dp.fee;
+      durationS = Math.max(25, Math.round(240 * bon.opTimeMult));
+      title = kind === "deflect" ? "KINETIC IMPACTOR DEFLECT" : "ORBITAL REDIRECT (+15 m/s)";
+      actorName = dp.inReach && dp.craft ? dp.craft.designation : "Kinetic Deflector";
+      actorId = dp.inReach && dp.craft ? dp.craft.id : 0;
+      note = `${dp.note} · applies physical momentum transfer impulse`;
+    } else if (kind === "resupply") {
+      if (obj.kind !== "STN" || obj.owner !== st.agency.id) return { ok: false, msg: "Select an owned station to resupply." };
+      fee = RESUPPLY_COST_USD;
+      durationS = Math.max(15, Math.round(40 * bon.opTimeMult));
+      title = "RESUPPLY ORBITAL STATION";
+      actorName = "Cargo Ferry";
+      note = `Restores ${obj.designation} consumables to 100%`;
+    } else {
+      return { ok: false, msg: "Unsupported operation." };
+    }
+
+    return {
+      ok: true, kind, mode: isDeep ? "deep" : "standard", objId: obj.id, objName: visibleName(st, obj),
+      title, fee, durationS, estPayout, actorName, actorId, vis, dp, note,
+      canAfford: st.agency.funds >= fee,
+    };
+  }
+
+  function startOperation(st, kind, objId, mode = "standard") {
+    const plan = planOperation(st, kind, objId, mode);
+    if (!plan.ok) return plan;
+    if (!plan.canAfford) {
+      return { ok: false, msg: `Need $${Math.round(plan.fee / 1000)}k for ${plan.title} (agency has $${Math.round(st.agency.funds / 1000)}k).` };
+    }
+    if (plan.fee > 0) st.agency.funds -= plan.fee;
+    if (!Array.isArray(st.operations)) st.operations = [];
+    const op = {
+      id: (st.nextOpId = (st.nextOpId || 1) + 1) - 1,
+      kind: plan.kind, mode: plan.mode, objId: plan.objId, objName: plan.objName,
+      title: plan.title, actorName: plan.actorName, actorId: plan.actorId,
+      fee: plan.fee, startS: st.nowS, endS: st.nowS + plan.durationS,
+      durationS: plan.durationS, estPayout: plan.estPayout, completed: false,
+    };
+    st.operations.push(op);
+    return { ok: true, op, msg: `Started ${op.title} on ${op.objName} via ${op.actorName} (ETA ${op.durationS < 120 ? op.durationS + "s" : (op.durationS / 60).toFixed(1) + "m"}).` };
+  }
+
+  function completeOperation(st, op, execS) {
+    const P = global.OrbitPhysics;
+    op.completed = true;
+    const obj = st.objects.find(o => o.id === op.objId && o.alive);
+    if (!obj) return { op, headline: `${op.title} aborted`, detail: "Target no longer intact.", deltaUsd: 0, objId: op.objId };
+    const bon = staffBonuses(st);
+    const isDeep = op.mode === "deep";
+    let deltaUsd = 0, headline = "", detail = "", unlockDossier = false, sciencePkg = null;
+
+    if (op.kind === "observe") {
+      const cur = st.knowledge[obj.id] || { level: 0, sigma: 1e6, alongSigmaKm: 1e6, crossSigmaKm: 250000, obsCnt: 0, cat: false, lastObs: execS };
+      const bounty = P ? P.reacquisitionBountyUsd(obj, cur) : 0;
+      cur.obsCnt += 1; cur.lastObs = execS;
+      const dishDiv = Math.pow(0.5, st.agency.deepDishes || 0) * bon.sigmaMult * (isDeep ? 0.65 : 1.0);
+      let rew = 12000;
+      if (cur.level === 0) { cur.level = 1; cur.sigma = 60 * dishDiv; rew = 20000; }
+      else if (cur.level === 1) { cur.level = 2; cur.sigma = 8 * dishDiv; rew = 45000; }
+      else if (cur.level === 2) { cur.level = 3; cur.sigma = 1 * dishDiv; cur.cat = true; rew = 85000; unlockDossier = true; }
+      else cur.sigma = Math.max(0.05, cur.sigma * 0.55);
+      cur.alongSigmaKm = cur.sigma; cur.crossSigmaKm = Math.max(0.02, cur.sigma * 0.25);
+      if (!obj.discoveredBy && obj.kind !== "MOON" && obj.kind !== "STN") {
+        obj.discoveredBy = st.agency.id; rew += 100000; unlockDossier = true;
+        pushEvent(st, execS, "DISCOVERY", obj.id, `First discovery logged: ${obj.unid}`, `${st.agency.id} locked initial ephemeris via ${op.actorName}.`);
+      }
+      rew = Math.round((rew + bounty) * (isDeep ? 1.3 : 1.0));
+      st.knowledge[obj.id] = cur;
+      st.agency.funds += rew; st.agency.scienceSold += rew; deltaUsd = rew;
+      headline = `Fix acquired: ${visibleName(st, obj)} (LVL ${cur.level}/4)`;
+      detail = `Sigma ${cur.sigma.toFixed(1)} km · tracking stipend +$${Math.round(rew / 1000)}k${bounty > 0 ? " (incl. reacquisition bounty)" : ""}.`;
+    } else if (op.kind === "triangulate") {
+      if (P) {
+        const r = P.applyCooperativeTriangulation(st, obj, execS);
+        st.triangulations = (st.triangulations || 0) + 1;
+        deltaUsd = r.ok ? 75000 : 0;
+        if (deltaUsd > 0) { st.agency.funds += deltaUsd; st.agency.scienceSold += deltaUsd; }
+        headline = `Triangulated ${visibleName(st, obj)}`;
+        detail = r.msg || "Multi-station ephemeris sharpened.";
+      } else {
+        headline = `Triangulated ${visibleName(st, obj)}`;
+        detail = "Multi-station ephemeris sharpened.";
+      }
+    } else if (op.kind === "detumble") {
+      if (P) {
+        const r = P.detumbleObject(st, obj, execS);
+        headline = `Detumbled ${visibleName(st, obj)}`;
+        detail = r.msg || "Spin stabilized for docking/mining.";
+      } else {
+        obj.isTumbling = false; obj.spinPeriodS = 0;
+        headline = `Detumbled ${visibleName(st, obj)}`;
+        detail = "Spin stabilized for docking/mining.";
+      }
+    } else if (op.kind === "survey") {
+      unlockDossier = true;
+      const wasUnid = obj.kind === "UNID";
+      if (wasUnid) {
+        obj.kind = obj.trueKind;
+        obj.spectral = obj.kind === "AST" ? "M-Type (Metallic / Pt-Group)" : "A-Type (Al-Ti Spacecraft Alloy)";
+        pushEvent(st, execS, "CLASSIFIED", obj.id, `${obj.unid} classified as ${obj.kind} (${obj.designation})`, `Trajectory fit & spectral return verified via ${op.actorName}.`);
+      }
+      const sig = 0.35 * bon.sigmaMult;
+      st.knowledge[obj.id] = { level: 4, sigma: sig, alongSigmaKm: sig, crossSigmaKm: sig * 0.25, obsCnt: 4, cat: true, lastObs: execS };
+      if (obj.kind === "AST" && obj.assay.pt >= 100) {
+        pushEvent(st, execS, "PLATINUM", obj.id, `Platinum-rich asteroid surveyed: ${obj.designation} (${obj.assay.pt.toFixed(1)} ppm Pt)`, `M-type metallic assay confirmed (${obj.assay.fe.toFixed(1)}% Fe).`);
+      }
+      if (!st.scienceClaimed[obj.id]) {
+        st.scienceClaimed[obj.id] = true;
+        const pkgVal = Math.round((110000 + obj.assay.pt * 1800 + obj.assay.h2o * 1400 + obj.assay.ree * 600) * bon.scienceMult * (isDeep ? 1.35 : 1.0));
+        sciencePkg = {
+          id: (st.nextScienceId = (st.nextScienceId || 1) + 1) - 1,
+          objId: obj.id, name: obj.designation, spectral: obj.spectral, amount: pkgVal,
+        };
+        st.scienceQueue.push(sciencePkg);
+        headline = wasUnid ? `Classified ${obj.unid} → ${obj.designation}` : `Assay complete: ${obj.designation}`;
+        detail = `Calibrated science package ready (+$${Math.round(pkgVal / 1000)}k) — broker once in SPECTRA/RECORDS.`;
+      } else {
+        headline = `Re-calibrated ${obj.designation}`;
+        detail = `Orbit precision refined (science package already claimed for this object).`;
+      }
+    } else if (op.kind === "service") {
+      const pay = Math.round((180000 + (100 - obj.health) * 6000) * (isDeep ? 1.3 : 1.0));
+      obj.health = 100; obj.inSafeMode = false; obj.radFault = false;
+      st.agency.funds += pay; deltaUsd = pay;
+      if (isDeep && op.actorId) {
+        const actor = st.objects.find(o => o.id === op.actorId && o.alive);
+        if (actor) actor.health = Math.max(40, actor.health - bon.pushWearDmg);
+      }
+      headline = `Serviced ${obj.designation} to 100%`;
+      detail = `Thrusters & bus restored via ${op.actorName} (+$${Math.round(pay / 1000)}k).`;
+      pushEvent(st, execS, "CONTRACT", obj.id, headline, detail);
+    } else if (op.kind === "mine") {
+      const rem = obj.oreRemKg != null ? obj.oreRemKg : 40000;
+      const kg = Math.min(Math.round(3000 * bon.mineYieldMult * (isDeep ? 1.4 : 1.0)), Math.max(0, rem));
+      obj.oreRemKg = Math.max(0, rem - kg);
+      obj.minedKg = (obj.minedKg || 0) + kg;
+      const val = Math.round(kg * (14 + obj.assay.pt * 1.2 + obj.assay.h2o * 1.8));
+      st.agency.funds += val; st.agency.oreRevenue += val; deltaUsd = val;
+      if (isDeep && op.actorId) {
+        const actor = st.objects.find(o => o.id === op.actorId && o.alive);
+        if (actor) actor.health = Math.max(40, actor.health - bon.pushWearDmg);
+      }
+      headline = `Mined ${kg.toLocaleString()} kg from ${obj.designation}`;
+      detail = `Revenue +$${Math.round(val / 1000)}k · ${Math.round(obj.oreRemKg).toLocaleString()} kg ore remaining.`;
+    } else if (op.kind === "salvage") {
+      obj.alive = false;
+      const val = Math.round(Math.max(45000, obj.assay.salvage) * (isDeep ? 1.35 : 1.0));
+      st.agency.funds += val; deltaUsd = val;
+      headline = `Salvaged hazard ${obj.designation}`;
+      detail = `Debris removed from orbit (+$${Math.round(val / 1000)}k).`;
+      pushEvent(st, execS, "DISCOVERY", obj.id, headline, detail);
+    } else if (op.kind === "sample") {
+      obj.sampleCollected = true;
+      const rew = Math.round(620000 * bon.scienceMult * (isDeep ? 1.3 : 1.0));
+      st.agency.funds += rew; st.agency.scienceSold += rew; deltaUsd = rew; unlockDossier = true;
+      headline = `Coma sample returned: ${obj.designation}`;
+      detail = `Volatile analysis credited +$${Math.round(rew / 1000)}k.`;
+      pushEvent(st, execS, "DISCOVERY", obj.id, headline, detail);
+    } else if (op.kind === "repurpose") {
+      obj.kind = "PRB"; obj.owner = st.agency.id; obj.health = 78; obj.isRelay = true; obj.relayDisc = 15; obj.relayRange = 5e8; obj.dv = 1800;
+      obj.inSafeMode = false; obj.radFault = false; obj.isTumbling = false; obj.spinPeriodS = 0;
+      unlockDossier = true;
+      headline = `Repurposed ${obj.designation} into active relay`;
+      detail = `Now part of your fleet with 15% relay discount & 1,800 m/s dv.`;
+      pushEvent(st, execS, "RELAY", obj.id, headline, detail);
+    } else if (op.kind === "map_moon") {
+      obj.mapped = Math.min(100, (obj.mapped || 0) + (isDeep ? 30 : 20));
+      obj.outposts = (obj.outposts || 0) + 1;
+      obj.isRelay = true; obj.relayDisc = Math.min(40, obj.outposts * 10);
+      unlockDossier = true;
+      headline = `${obj.designation} mapped to ${obj.mapped}%`;
+      detail = `Outpost #${obj.outposts} online (${obj.relayDisc}% local relay discount).`;
+      pushEvent(st, execS, "STATION", obj.id, headline, detail);
+    } else if (op.kind === "deflect" && P) {
+      const r = P.applyKineticDeflection(st, obj, 1800, 11.5, execS);
+      st.deflections = (st.deflections || 0) + 1;
+      headline = `Kinetic Deflection on ${obj.designation}`;
+      detail = r.msg || "Asteroid trajectory physically deflected.";
+    } else if (op.kind === "redirect" || op.kind === "deflect") {
+      const sv = keplerToState(obj.orbit, execS);
+      const vL = vLen(sv.v);
+      const dir = [sv.v[0] / vL, sv.v[1] / vL, sv.v[2] / vL];
+      const oldA = obj.orbit.a;
+      obj.orbit = stateToKepler(obj.orbit.parent, sv.p, [sv.v[0] + dir[0] * 0.015, sv.v[1] + dir[1] * 0.015, sv.v[2] + dir[2] * 0.015], execS);
+      headline = `Redirected ${obj.designation} (+15 m/s)`;
+      detail = `Semi-major axis shifted ${Math.round(oldA).toLocaleString()} → ${Math.round(obj.orbit.a).toLocaleString()} km.`;
+    } else if (op.kind === "resupply") {
+      if (obj.modules) obj.modules.supply = 100;
+      obj.health = Math.min(100, (obj.health || 90) + 10);
+      headline = `Resupplied ${obj.designation}`;
+      detail = `Station consumables restored to 100% for continuous refinery ops.`;
+    }
+
+    const res = {
+      id: op.id, kind: op.kind, objId: obj.id, objName: visibleName(st, obj), actorId: op.actorId,
+      headline, detail, deltaUsd, sciencePkg, unlockDossier, completedS: execS, atMs: Date.now(),
+    };
+    if (!Array.isArray(st.lastOpResults)) st.lastOpResults = [];
+    st.lastOpResults.push(res);
+    if (st.lastOpResults.length > 10) st.lastOpResults.splice(0, st.lastOpResults.length - 10);
+    return res;
+  }
+
+  function advanceOperations(st, targetS) {
+    const done = [];
+    if (!Array.isArray(st.operations)) return done;
+    for (const op of st.operations) {
+      if (op.completed || targetS < op.endS) continue;
+      done.push(completeOperation(st, op, op.endS));
+    }
+    if (st.operations.length > 24) {
+      st.operations = st.operations.filter(o => !o.completed).concat(st.operations.filter(o => o.completed).slice(-8));
+    }
+    return done;
+  }
+
+  function nextOperationEtaS(st) {
+    let soonest = Infinity;
+    for (const op of (st.operations || [])) {
+      if (!op.completed && op.endS > st.nowS && op.endS < soonest) soonest = op.endS;
+    }
+    for (const cmd of (st.cmdQueue || [])) {
+      if (!cmd.executed && cmd.deliverAtS > st.nowS && cmd.deliverAtS < soonest) soonest = cmd.deliverAtS;
+    }
+    return Number.isFinite(soonest) ? soonest : null;
+  }
+
+  function sellScienceQueue(st) {
+    const q = Array.isArray(st.scienceQueue) ? st.scienceQueue : [];
+    if (q.length === 0) return { ok: false, count: 0, total: 0, msg: "No calibrated science packages queued. Complete a Level-4 Spectral Assay first." };
+    let total = 0;
+    for (const p of q) total += (p.amount || 0);
+    const count = q.length;
+    st.scienceQueue = [];
+    st.agency.funds += total;
+    st.agency.scienceSold += total;
+    pushEvent(st, st.nowS, "DISCOVERY", 0, `Sold ${count} calibrated science package${count === 1 ? "" : "s"} (+$${Math.round(total / 1000)}k)`, "Verified Level-4 spectral assay data brokered to research consortia.");
+    return { ok: true, count, total, msg: `Sold ${count} calibrated science package${count === 1 ? "" : "s"} for +$${Math.round(total / 1000)}k.` };
+  }
+
+  function addSolarArray(st, stnId) {
+    const stn = st.objects.find(o => o.alive && o.kind === "STN" && o.owner === st.agency.id && (!stnId || o.id === stnId));
+    if (!stn) return { ok: false, msg: "No owned station available." };
+    if (st.agency.funds < SOLAR_ARRAY_COST_USD) return { ok: false, msg: `Need $${Math.round(SOLAR_ARRAY_COST_USD / 1000)}k to expand solar power.` };
+    st.agency.funds -= SOLAR_ARRAY_COST_USD;
+    stn.modules.solar = (stn.modules.solar || 1) + 1;
+    pushEvent(st, st.nowS, "STATION", stn.id, `Expanded solar array on ${stn.designation} (-$600k)`, `Power capacity now supports up to ${stn.modules.solar} ore refineries.`);
+    return { ok: true, msg: `Added Solar Array #${stn.modules.solar} to ${stn.designation} (-$600k).` };
+  }
+
+  function addRefinery(st, stnId) {
+    const stn = st.objects.find(o => o.alive && o.kind === "STN" && o.owner === st.agency.id && (!stnId || o.id === stnId));
+    if (!stn) return { ok: false, msg: "No owned station available." };
+    const curRef = stn.modules.refinery || 0;
+    const cap = stn.modules.solar || 1;
+    if (curRef >= cap) return { ok: false, msg: `${stn.designation} power grid full (${curRef}/${cap} refineries). Add a Solar Array ($600k) first.` };
+    if (st.agency.funds < REFINERY_COST_USD) return { ok: false, msg: `Need $1.50M to install an Ore Refinery module.` };
+    st.agency.funds -= REFINERY_COST_USD;
+    stn.modules.refinery = curRef + 1;
+    pushEvent(st, st.nowS, "STATION", stn.id, `Installed Ore Refinery #${stn.modules.refinery} on ${stn.designation} (-$1.5M)`, `Generates +$65k/day while station supply > 10% (uses 2.5% supply/day).`);
+    return { ok: true, msg: `Installed Ore Refinery #${stn.modules.refinery} on ${stn.designation} (-$1.50M · +$65k/day).` };
+  }
+
+  function getWatchlist(st) {
+    const items = [];
+    const unid = st.objects.find(o => o.alive && o.kind === "UNID" && o.orbit.parent === "Earth")
+      || st.objects.find(o => o.alive && o.kind === "UNID");
+    if (unid) {
+      items.push({
+        kind: "UNID", objId: unid.id, title: `Identify ${visibleName(st, unid)}`,
+        sub: `${BODIES[unid.orbit.parent].name} orbit · Quick scan + spectral assay`,
+        payout: "+$180k–$450k", action: "observe",
+      });
+    }
+    const sat = st.objects.find(o => o.alive && o.kind === "SAT" && o.orbit.parent === "Earth" && o.health < 80);
+    if (sat) {
+      const estPay = Math.round(180000 + (100 - sat.health) * 6000);
+      items.push({
+        kind: "SAT", objId: sat.id, title: `Service ${sat.designation} (${Math.round(sat.health)}% health)`,
+        sub: `Earth orbit · WREN-01 on-station ($0 dispatch)`,
+        payout: `+$${Math.round(estPay / 1000)}k`, action: "service",
+      });
+    } else {
+      const deb = st.objects.find(o => o.alive && o.kind === "DEB" && o.orbit.parent === "Earth");
+      if (deb) {
+        items.push({
+          kind: "DEB", objId: deb.id, title: `Salvage ${deb.designation}`,
+          sub: `Earth LEO hazard · $0 local dispatch`,
+          payout: `+$${Math.round(Math.max(45000, deb.assay.salvage) / 1000)}k`, action: "salvage",
+        });
+      }
+    }
+    const ctr = (st.agency.contracts || []).find(c => !c.completed);
+    if (ctr) {
+      items.push({
+        kind: "CONTRACT", objId: ctr.targetId, contractId: ctr.id,
+        title: `Contract: ${ctr.title}`,
+        sub: `${ctr.client}${ctr.rival ? ` · Rival ${ctr.rival} (+25% race)` : ""}`,
+        payout: `+$${Math.round(ctr.reward / 1000)}k`, action: "contract",
+      });
+    }
+    return items;
+  }
+
   function advanceUniverse(st, targetS, isWarmup = false) {
-    if (targetS <= st.nowS) return;
+    if (targetS <= st.nowS) {
+      return { elapsedS: 0, netFunds: 0, burn: 0, passive: 0, completedOps: [], newEvents: [], newDecisions: [] };
+    }
     hydratePhysicsState(st);
     const P = global.OrbitPhysics;
     const startS = st.nowS;
     const span = targetS - startS;
     const daysSpan = span / DAY_S;
+    const prevEventSeq = st.nextEventSeq || 0;
+    const prevDecCount = (st.decisions || []).length;
+    const fundsBefore = st.agency.funds;
+    let burnTotal = 0, passiveTotal = 0;
 
     // 0. Space Weather & 11-Year Solar Cycle (updates thermospheric dragMult & radiation storms)
     const weather = P ? P.advanceSpaceWeather(st, targetS, isWarmup) : { dragMult: 1.0, radStorm: false };
@@ -884,6 +1492,17 @@
     // 1. Fast Sweep-and-Prune Continuous CPA Conjunction Screening + Foster Pc + Auto-Evade + Kessler Breakup
     if (P) {
       P.screenEarthConjunctions(st, startS, targetS);
+      if (!isWarmup && Array.isArray(st.warnings) && st.warnings.length > 0) {
+        const w = st.warnings[0];
+        const wren = st.objects.find(o => o.alive && o.owner === st.agency.id && o.kind === "PRB" && o.orbit.parent === "Earth");
+        if (wren && w.missKm <= 30) {
+          pushDecision(st, "CONJUNCTION", w.objA,
+            `LEO Conjunction Alert: ${w.nameA} / ${w.nameB} (${w.missKm.toFixed(1)} km miss)`,
+            `Close pass in congested Earth shell near ${wren.designation}'s altitude band (Pc ${(w.pc || 0).toExponential(1)}). Burn +12 m/s safety trim or hold?`,
+            `BURN +12 m/s (${wren.designation})`, "HOLD & MONITOR",
+            { probeId: wren.id, nameA: w.nameA, nameB: w.nameB, missKm: w.missKm });
+        }
+      }
     }
 
     // 1b. J2 Precession, Atmospheric Drag, Power/Battery/Eclipse, Radiation, Cryo Boil-Off, Micro-Debris Wear & ISRU
@@ -1052,15 +1671,30 @@
         });
         st.knowledge[nid] = { level:3, sigma:250, alongSigmaKm:250, crossSigmaKm:60, obsCnt:2, cat:true, lastObs:targetS };
         pushEvent(st, targetS, "INTERSTELLAR", nid, `Hyperbolic interstellar visitor detected: ${vname} (e=${exc.toFixed(2)})`, `Inbound perihelion ${periAu.toFixed(2)} AU in ~35 days. Narrow intercept window before escape.`);
+        if (!isWarmup) {
+          pushDecision(st, "VISITOR", nid,
+            `Interstellar Visitor Inbound: ${vname} (e=${exc.toFixed(2)})`,
+            `Hyperbolic trajectory passing ${periAu.toFixed(2)} AU in ~35 days before leaving the Solar System forever.`,
+            "PLOT INTERCEPT IN TRAJECT", "LOG TO ARCHIVE", { name: vname });
+        }
       }
 
-      // Automatic offline economy tick (skipped during Year-0 pre-handover warmup so Shift B starts solvent at $18M!)
+      // Automatic offline economy tick (skipped during Year-0 warmup; protected by offline grace floor!)
       if (!isWarmup) {
         let probes = 0, stations = 0, refineries = 0, relays = 0;
         for (const o of st.objects) {
           if (!o.alive || o.owner !== st.agency.id) continue;
           if (o.kind === "PRB") probes++;
-          if (o.kind === "STN") { stations++; if (!o.modules || o.modules.supply > 10) refineries += (o.modules?.refinery || 0); }
+          if (o.kind === "STN") {
+            stations++;
+            const refCnt = o.modules?.refinery || 0;
+            if (refCnt > 0 && o.modules) {
+              if ((o.modules.supply == null ? 100 : o.modules.supply) > 10) {
+                refineries += refCnt;
+                o.modules.supply = Math.max(0, (o.modules.supply == null ? 100 : o.modules.supply) - daysSpan * 2.5 * refCnt);
+              }
+            }
+          }
           if (o.isRelay && !o.inSafeMode) relays++;
         }
         const dailyCost = (st.agency.dailyBurn || 45000) + probes * 15000 + stations * 45000;
@@ -1070,19 +1704,28 @@
         const refInc = Math.round(dailyRef * daysSpan);
         const tollInc = Math.round(dailyTolls * daysSpan);
         const passive = refInc + tollInc;
-        st.agency.funds += (passive - burn);
+        let net = passive - burn;
+        if (net < 0 && st.agency.funds > OFFLINE_GRACE_FLOOR_USD && (st.agency.funds + net) < OFFLINE_GRACE_FLOOR_USD) {
+          net = OFFLINE_GRACE_FLOOR_USD - st.agency.funds;
+        }
+        st.agency.funds += net;
+        burnTotal += burn;
+        passiveTotal += passive;
         st.agency.totalBurnPaid = (st.agency.totalBurnPaid || 0) + burn;
         st.agency.passiveRevenue = (st.agency.passiveRevenue || 0) + passive;
         st.agency.relayTollRev = (st.agency.relayTollRev || 0) + tollInc;
         if (daysSpan >= 1.0) {
           pushEvent(st, targetS, "FINANCE", 0,
-            `Offline ledger (${daysSpan.toFixed(1)}d): net ${passive - burn >= 0 ? "+" : "-"}$${Math.round(Math.abs(passive - burn) / 1000)}k`,
+            `Offline ledger (${daysSpan.toFixed(1)}d): net ${net >= 0 ? "+" : "-"}$${Math.round(Math.abs(net) / 1000)}k`,
             `Upkeep -$${Math.round(burn / 1000)}k (${probes} probes, ${stations} stns) | Refineries +$${Math.round(refInc / 1000)}k | Relay tolls +$${Math.round(tollInc / 1000)}k.`);
         }
       }
     }
 
-    // 2c. Deliver speed-of-light delayed commands whose signals have arrived!
+    // 2c. Complete active orbital operations whose timers elapsed!
+    const completedOps = isWarmup ? [] : advanceOperations(st, targetS);
+
+    // 2d. Deliver speed-of-light delayed commands whose signals have arrived!
     if (Array.isArray(st.cmdQueue)) {
       for (const cmd of st.cmdQueue) {
         if (cmd.executed || targetS < cmd.deliverAtS) continue;
@@ -1122,7 +1765,8 @@
         if (trips <= 0) continue;
         sh.lastHaulS += trips * sh.intervalS;
         const rem = ast.oreRemKg != null ? ast.oreRemKg : 40000;
-        const hauled = Math.min(trips * sh.kgPerTrip, Math.max(0, rem));
+        const bon = staffBonuses(st);
+        const hauled = Math.min(Math.round(trips * sh.kgPerTrip * bon.shuttleMult), Math.max(0, rem));
         if (hauled <= 0) {
           sh.active = false;
           pushEvent(st, targetS, "SHUTTLE", ast.id,
@@ -1160,6 +1804,17 @@
     st.nowS = targetS;
     st.lastWallMs = Date.now();
     refreshContracts(st);
+    const newEvents = st.events.filter(e => e.seq > prevEventSeq && !e.historical);
+    const newDecisions = (st.decisions || []).slice(prevDecCount).filter(d => !d.resolved);
+    return {
+      elapsedS: span,
+      netFunds: st.agency.funds - fundsBefore,
+      burn: burnTotal,
+      passive: passiveTotal,
+      completedOps,
+      newEvents,
+      newDecisions,
+    };
   }
 
   // Strictly enforces A4: Relays reduce DSN ground-ops & telemetry contract costs, NEVER Earth rocket steel!
@@ -1185,7 +1840,8 @@
 
     const dry = b[0] + p[1] + iMass + pw[0] + tpsKg + radMass;
     const wet = dry + Math.max(0, bp.propKg);
-    const dv = tsiolkovsky(p[0], wet, dry);
+    const bon = staffBonuses(st);
+    const dv = tsiolkovsky(p[0], wet, dry) * bon.launchDvMult;
     const yard = hasShipyard(st);
     const rocketCost = yard ? Math.round(l[1] * 0.5) : l[1];
     const hardwareCost = b[1] + p[2] + iCost + pw[1] + tpsCost + radCost + rocketCost;
@@ -1202,16 +1858,21 @@
       dry, wet, isp: p[0], dv, baseCost, hardwareCost, dsnBase, dsnSavings,
       relayPct: rel.pct, relayProv: rel.provider, finalCost,
       maxCap: l[0], fits: wet <= l[0], yard, thrustN, power1AuW: pw[2],
+      propBonusPct: Math.round((bon.launchDvMult - 1) * 100),
     };
   }
 
   global.OrbitEngine = {
+    VERSION, VERSION_NUM, STARTING_FUNDS_USD, LOCAL_HELIO_REACH_AU, REFINERY_COST_USD, SOLAR_ARRAY_COST_USD, RESUPPLY_COST_USD,
     AU_KM, C_KM_S, G0, DAY_S, DEG2RAD, RAD2DEG, SOLAR_EPOCH, BODIES, KINDS, KIND_NAMES,
     vAdd, vSub, vScale, vDot, vCross, vLen, vDist, vNorm, clamp, wrap2Pi, makeRng, rngRange,
     keplerPeriod, periapsis, apoapsis, keplerPosInto, computeAllBodyHelio, keplerToState,
-    stateToKepler, bodyHelio, objHelio, hohmann, tsiolkovsky, seedState, hydratePhysicsState,
+    stateToKepler, bodyHelio, objHelio, hohmann, tsiolkovsky, seedState, hydratePhysicsState, migrateState,
     advanceUniverse, pushEvent, visibleName, bestRelayDiscount, refreshContracts,
-    evalBlueprint, hasLocalCraft, dispatchFee, hasShipyard, contractFulfilled, queueCommand,
+    evalBlueprint, hasLocalCraft, dispatchFee, dispatchInfo, findSupportingCraft,
+    checkVisibility, staffBonuses, hasShipyard, contractFulfilled, queueCommand,
+    planOperation, startOperation, advanceOperations, nextOperationEtaS,
+    sellScienceQueue, addSolarArray, addRefinery, pushDecision, resolveDecision, getWatchlist,
     computeBreakupFragments, createShuttleLoop, cancelShuttleLoop,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = global.OrbitEngine;

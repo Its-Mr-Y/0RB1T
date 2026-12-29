@@ -167,3 +167,38 @@ phase2_audit_hardening_nan_duplicate_and_flyby :: proc(t: ^testing.T) {
     _, ok_dup, _ := sim.schedule_probe_transfer(&u, &es, "POS-ALPHA", wren.id, .Mars, 0, u.now_s, 30*86400, 100.0, 100.0, {})
     testing.expect(t, !ok_dup)
 }
+
+@(test)
+v2_version_and_economy_integrity :: proc(t: ^testing.T) {
+    testing.expect_value(t, sim.ORBIT_VERSION, "v2")
+    testing.expect_value(t, sim.ORBIT_VERSION_NUM, 2)
+
+    u := sim.universe_seed(2026, sim.SOLAR_EPOCH, "POS-ALPHA")
+    defer sim.universe_destroy(&u)
+    ag := sim.agency_init("POS-ALPHA", "Meridian Orbital Dynamics", 4_500_000)
+    defer sim.agency_destroy(&ag)
+
+    _, ok_empty, _ := sim.agency_broker_science(&ag)
+    testing.expect(t, !ok_empty)
+    queued := sim.agency_queue_science(&ag, 200_000)
+    testing.expect(t, queued >= 200_000)
+    sold, ok_sold, _ := sim.agency_broker_science(&ag)
+    testing.expect(t, ok_sold && sold == queued)
+    _, ok_second, _ := sim.agency_broker_science(&ag)
+    testing.expect(t, !ok_second)
+
+    stn, ok_s := sim.universe_find_by_designation(&u, "STN-ORBITAL-1")
+    testing.expect(t, ok_s)
+    stn.modules.solar_array = 1
+    stn.modules.refinery = 0
+    funds_before := ag.funds_usd
+    ok_r1, _ := sim.agency_add_refinery(&u, &ag, stn.id, u.now_s)
+    testing.expect(t, ok_r1)
+    testing.expect_value(t, ag.funds_usd, funds_before - 1_500_000)
+    ok_r2, _ := sim.agency_add_refinery(&u, &ag, stn.id, u.now_s)
+    testing.expect(t, !ok_r2)
+    ok_sol, _ := sim.agency_add_solar_array(&u, &ag, stn.id, u.now_s)
+    testing.expect(t, ok_sol)
+    ok_r3, _ := sim.agency_add_refinery(&u, &ag, stn.id, u.now_s)
+    testing.expect(t, ok_r3)
+}

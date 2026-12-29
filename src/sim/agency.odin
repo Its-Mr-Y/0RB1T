@@ -129,6 +129,7 @@ Agency :: struct {
     shipyards_built:       int,
     asteroids_captured:    int,
     discoveries:           int,
+    unsold_science_usd:    i64,
     staff:                 [Staff_Role]int,
     ground_stations:       [dynamic]Ground_Station,
     contracts:             [dynamic]Contract,
@@ -671,4 +672,57 @@ agency_sell_science :: proc(ag: ^Agency, amount_usd: i64) {
     final_amt := i64(f64(amount_usd) * bonus)
     ag.funds_usd += final_amt
     ag.science_sold_usd += final_amt
+}
+
+// v2: Queues calibrated assay science (scaled by Spectroscopy specialists) so science can only be brokered once per assay!
+agency_queue_science :: proc(ag: ^Agency, base_usd: i64) -> i64 {
+    if base_usd <= 0 { return 0 }
+    spec_bonus := 1.0 + f64(min(7, max(0, ag.staff[.Spectroscopy]))) * 0.12
+    dish_bonus := 1.0 + f64(ag.deep_dishes_built) * 0.25
+    amt := i64(math.round(f64(base_usd) * spec_bonus * dish_bonus))
+    ag.unsold_science_usd += amt
+    return amt
+}
+
+agency_broker_science :: proc(ag: ^Agency) -> (sold_usd: i64, ok: bool, msg: string) {
+    if ag.unsold_science_usd <= 0 {
+        return 0, false, "No calibrated science packages queued. Complete a Spectral Assay first."
+    }
+    sold_usd = ag.unsold_science_usd
+    ag.unsold_science_usd = 0
+    ag.funds_usd += sold_usd
+    ag.science_sold_usd += sold_usd
+    return sold_usd, true, fmt.tprintf("Brokered calibrated science packages (+$%d).", sold_usd)
+}
+
+// v2: Paid Solar Array ($600k) and power-capped paid Ore Refinery ($1.5M) -- eliminates unlimited free refinery exploit.
+agency_add_solar_array :: proc(u: ^Universe, ag: ^Agency, stn_id: u64, now_s: i64) -> (ok: bool, msg: string) {
+    cost :: i64(600_000)
+    if ag.funds_usd < cost { return false, "Need $600k to expand station solar power." }
+    stn, found := universe_find_object(u, stn_id)
+    if !found || !stn.alive || stn.kind != .Space_Station || stn.owner_agency != ag.id {
+        return false, "No agency-owned station available."
+    }
+    ag.funds_usd -= cost
+    stn.modules.solar_array += 1
+    universe_push_event(u, now_s, .Station_Expanded, ag.id, stn_id,
+        fmt.tprintf("Expanded solar array on %s (-$600k)", stn.designation),
+        fmt.tprintf("Station power capacity now supports up to %d ore refineries.", stn.modules.solar_array))
+    return true, fmt.tprintf("Added Solar Array #%d to %s (-$600k).", stn.modules.solar_array, stn.designation)
+}
+
+agency_add_refinery :: proc(u: ^Universe, ag: ^Agency, stn_id: u64, now_s: i64) -> (ok: bool, msg: string) {
+    cost :: i64(1_500_000)
+    stn, found := universe_find_object(u, stn_id)
+    if !found || !stn.alive || stn.kind != .Space_Station || stn.owner_agency != ag.id {
+        return false, "No agency-owned station available."
+    }
+    cap := max(1, stn.modules.solar_array)
+    if stn.modules.refinery >= cap {
+        return false, fmt.tprintf("%s power grid full (%d/%d refineries). Add a Solar Array ($600k) first.", stn.designation, stn.modules.refinery, cap)
+    }
+    if ag.funds_usd < cost { return false, "Need $1.50M to install an Ore Refinery module." }
+    ag.funds_usd -= cost
+    _ = act_supply_and_expand_station(u, ag.id, stn_id, "refinery", now_s)
+    return true, fmt.tprintf("Installed Ore Refinery #%d on %s (-$1.50M · +$65k/day).", stn.modules.refinery, stn.designation)
 }

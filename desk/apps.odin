@@ -1076,7 +1076,8 @@ render_spectra :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
         }
 
         add_btn(btns, 34,  682, 250, 32, "RUN SPECTRAL ASSAY / CLASSIFY", "act_survey", false, COL_GREEN)
-        add_btn(btns, 298, 682, 250, 32, "SELL SCIENCE PACKAGE (+$120k)", "act_sell_sci", false, COL_AMBER)
+        broker_lbl := ws.ag.unsold_science_usd > 0 ? fmt.tprintf("BROKER SCIENCE (+%s)", fmt_money(ws.ag.unsold_science_usd)) : "NO QUEUED SCIENCE"
+        add_btn(btns, 298, 682, 250, 32, broker_lbl, "act_sell_sci", ws.ag.unsold_science_usd > 0, COL_AMBER)
         add_btn(btns, 562, 682, 250, 32, "EXTRACT ORE (24h MINE)", "act_mine", false, COL_CYAN)
     }
 
@@ -1319,8 +1320,9 @@ render_agency :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         sy += 18
         if sy > 640 { break }
     }
-    add_btn(btns, 28,  652, 240, 26, "BUILD LEO STATION ($2M)",   "act_build_stn",   ws.ag.funds_usd >= 2_000_000, COL_CYAN)
-    add_btn(btns, 280, 652, 240, 26, "EXPAND REFINERY (+$65k/d)", "act_expand_stn",  false, COL_AMBER)
+    add_btn(btns, 28,  652, 160, 26, "BUILD STATION ($2M)",   "act_build_stn",   ws.ag.funds_usd >= 2_000_000, COL_CYAN)
+    add_btn(btns, 194, 652, 152, 26, "SOLAR ($600k)",         "act_add_solar",   ws.ag.funds_usd >= 600_000, COL_GREEN)
+    add_btn(btns, 352, 652, 168, 26, "REFINERY ($1.5M)",      "act_expand_stn",  ws.ag.funds_usd >= 1_500_000, COL_AMBER)
     add_btn(btns, 28,  686, 240, 28, "INSTALL SHIPYARD ($28M)",   "act_build_yard",  ws.ag.funds_usd >= 28_000_000, COL_TEXT)
     add_btn(btns, 280, 686, 240, 28, "CAPTURE ASTEROID ($35M)",   "act_capture_ast", ws.ag.funds_usd >= 35_000_000, COL_TEXT)
 

@@ -13,3 +13,6 @@
 /0rb1t-desk
 /tests
 .DS_Store
+.opengame/
+/opengame_dist/
+/bin/

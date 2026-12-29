@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- only the test app may talk without https, and only to local dev servers or an emulator's own computer -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain>192.168.40.200</domain>
+        <domain>10.0.2.2</domain>
+        <domain>127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

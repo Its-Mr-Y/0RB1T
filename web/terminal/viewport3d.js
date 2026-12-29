@@ -729,7 +729,7 @@
     ctx.fillText(text, rx + 7, by + 3.5);
   }
 
-  function renderViewport3D(canvas, st, cam, selectedObjId) {
+  function renderViewport3D(canvas, st, cam, selectedObjId, previewOffsetS = 0) {
     if (!canvas) return;
     const cssW = canvas.clientWidth || 780;
     const cssH = canvas.clientHeight || 480;
@@ -750,7 +750,7 @@
     ctx.fillStyle = "#0a0c0d";
     ctx.fillRect(0, 0, w, h);
 
-    const nowS = st.nowS;
+    const nowS = st.nowS + (previewOffsetS || 0);
     // Compute all 19 Solar System body positions ONCE per frame!
     E.computeAllBodyHelio(nowS, BODY_POS_CACHE);
 
@@ -1279,6 +1279,135 @@
         cam.hitY[hi] = sy;
         cam.hitId[hi] = o.id;
       }
+    }
+
+    // 6b. V2 3D Operation Beams, Progress Rings, Completion Pulses & Contract/Alert Markers (Lagrange-aware!)
+    const wallNowMs = Date.now();
+    const projectObjId = (oid) => {
+      const ob = st.objects.find(x => x.id === oid && x.alive);
+      if (!ob) return null;
+      let ox, oy, oz;
+      if (P0 && ob.lagrangePoint) {
+        const lp = P0.computeLagrangeState(ob.lagrangePoint, nowS, BODY_POS_CACHE);
+        ox = lp[0]; oy = lp[1]; oz = lp[2];
+      } else {
+        const pp = BODY_POS_CACHE[ob.orbit.parent];
+        if (!pp) return null;
+        E.keplerPosInto(ob.orbit, nowS, SCRATCH_REL);
+        ox = pp[0] + SCRATCH_REL[0]; oy = pp[1] + SCRATCH_REL[1]; oz = pp[2] + SCRATCH_REL[2];
+      }
+      const pr = projectRel([ox - pivX, oy - pivY, oz - pivZ]);
+      return pr ? { x: pr.x, y: pr.y, obj: ob } : null;
+    };
+
+    if (st.agency && Array.isArray(st.agency.contracts)) {
+      for (const c of st.agency.contracts) {
+        if (!c.accepted || c.completed) continue;
+        const pt = projectObjId(c.targetId);
+        if (!pt || pt.x < 12 || pt.x > w - 12 || pt.y < 44 || pt.y > h - 12) continue;
+        ctx.strokeStyle = "#88b594"; ctx.lineWidth = 1.2;
+        ctx.strokeRect(pt.x - 9, pt.y - 9, 18, 18);
+        if (!isMobile) {
+          ctx.font = '9px ui-monospace, "Cascadia Mono", Consolas, monospace';
+          ctx.fillStyle = "#88b594";
+          ctx.fillText("CONTRACT", pt.x + 12, pt.y - 5);
+        }
+      }
+    }
+
+    if (Array.isArray(st.operations)) {
+      const earthP = BODY_POS_CACHE.Earth;
+      const stnLon = ((nowS * (2 * Math.PI / 86164)) - 116.8 * E.DEG2RAD);
+      const stnR = E.BODIES.Earth.r * 1.005;
+      const gndRel = [earthP[0] + stnR * Math.cos(stnLon) - pivX, earthP[1] + stnR * Math.sin(stnLon) - pivY, earthP[2] - pivZ];
+      for (const op of st.operations) {
+        if (op.completed) continue;
+        const tgt = projectObjId(op.objId);
+        if (!tgt) continue;
+        const pct = clamp((st.nowS - op.startS) / Math.max(1, op.durationS), 0.04, 1);
+        const actorPt = op.actorId ? projectObjId(op.actorId) : projectRel(gndRel);
+        if (actorPt) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(226,125,76,0.72)";
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([5, 5]);
+          ctx.lineDashOffset = -((wallNowMs * 0.03) % 20);
+          ctx.beginPath();
+          ctx.moveTo(actorPt.x, actorPt.y);
+          ctx.lineTo(tgt.x, tgt.y);
+          ctx.stroke();
+          ctx.restore();
+        }
+        if (tgt.x >= 10 && tgt.x <= w - 10 && tgt.y >= 44 && tgt.y <= h - 10) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(226,125,76,0.28)";
+          ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(tgt.x, tgt.y, 13, 0, Math.PI * 2); ctx.stroke();
+          ctx.strokeStyle = "#e27d4c";
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(tgt.x, tgt.y, 13, -Math.PI * 0.5, -Math.PI * 0.5 + pct * Math.PI * 2);
+          ctx.stroke();
+          const tag = `${op.kind.toUpperCase()} ${Math.round(pct * 100)}%`;
+          ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
+          const tw = ctx.measureText(tag).width + 10;
+          const tx = clamp(tgt.x + 17, 10, w - tw - 10);
+          const ty = clamp(tgt.y - 6, 56, h - 34);
+          ctx.fillStyle = "rgba(10,12,13,0.92)";
+          ctx.fillRect(tx, ty - 10, tw, 16);
+          ctx.strokeStyle = "#e27d4c"; ctx.lineWidth = 1;
+          ctx.strokeRect(tx, ty - 10, tw, 16);
+          ctx.fillStyle = "#e27d4c";
+          ctx.fillText(tag, tx + 5, ty + 1);
+          ctx.restore();
+        }
+      }
+    }
+
+    if (Array.isArray(st.lastOpResults)) {
+      for (const res of st.lastOpResults) {
+        const ageMs = wallNowMs - (res.atMs || 0);
+        if (ageMs < 0 || ageMs > 5500) continue;
+        const pt = projectObjId(res.objId);
+        if (!pt || pt.x < 10 || pt.x > w - 10 || pt.y < 44 || pt.y > h - 10) continue;
+        const frac = ageMs / 5500;
+        const alpha = clamp(1 - frac, 0, 1);
+        const rad = 10 + frac * 34;
+        ctx.save();
+        ctx.strokeStyle = `rgba(136,181,148,${(alpha * 0.9).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, rad, 0, Math.PI * 2); ctx.stroke();
+        const label = res.deltaUsd > 0
+          ? `+$${Math.round(res.deltaUsd / 1000)}k · ${res.objName}`
+          : (res.sciencePkg ? `PKG READY +$${Math.round(res.sciencePkg.amount / 1000)}k` : `DONE · ${res.objName}`);
+        ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
+        const tw = ctx.measureText(label).width + 12;
+        const lx = clamp(pt.x - tw * 0.5, 10, w - tw - 10);
+        const ly = clamp(pt.y - 22 - frac * 18, 56, h - 38);
+        ctx.fillStyle = `rgba(10,12,13,${(alpha * 0.92).toFixed(2)})`;
+        ctx.fillRect(lx, ly - 11, tw, 17);
+        ctx.strokeStyle = `rgba(136,181,148,${(alpha * 0.85).toFixed(2)})`;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(lx, ly - 11, tw, 17);
+        ctx.fillStyle = `rgba(136,181,148,${alpha.toFixed(2)})`;
+        ctx.fillText(label, lx + 6, ly + 1);
+        ctx.restore();
+      }
+    }
+
+    if (previewOffsetS && Math.abs(previewOffsetS) >= 1) {
+      const sign = previewOffsetS > 0 ? "+" : "-";
+      const absM = Math.round(Math.abs(previewOffsetS) / 60);
+      const pvLbl = `ORBIT PREVIEW ${sign}${absM}m (VISUAL ONLY · LIVE CLOCK UNCHANGED)`;
+      ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
+      const pw = ctx.measureText(pvLbl).width + 16;
+      const px = Math.max(10, (w - pw) * 0.5);
+      ctx.fillStyle = "rgba(10,12,13,0.92)";
+      ctx.fillRect(px, 72, pw, 20);
+      ctx.strokeStyle = "#e27d4c"; ctx.lineWidth = 1;
+      ctx.strokeRect(px, 72, pw, 20);
+      ctx.fillStyle = "#e27d4c";
+      ctx.fillText(pvLbl, px + 8, 85);
     }
 
     // 7. Bottom-left technical telemetry badge (`ALT ... · VEL ...`)
