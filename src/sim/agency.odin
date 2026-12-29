@@ -426,7 +426,21 @@ agency_launch_spacecraft :: proc(
 // Dynamically generates government & commercial contracts based on real universe objects!
 // Keeps up to 6 OPEN contracts active indefinitely across multi-thousand-hour campaigns.
 agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
-    // Prune oldest completed contracts beyond 24 history entries so memory stays bounded over 5,000+ hours.
+    // Drop open non-debris contracts whose targets were destroyed/decayed so the 6-contract board never stalls.
+    for i := len(ag.contracts) - 1; i >= 0; i -= 1 {
+        c := ag.contracts[i]
+        if !c.completed && c.category != .Debris_Clearance {
+            tgt, found := universe_find_object(u, c.target_id)
+            if !found || !tgt.alive {
+                delete(c.client)
+                delete(c.title)
+                delete(c.brief)
+                ordered_remove(&ag.contracts, i)
+            }
+        }
+    }
+
+    // Prune oldest completed contracts beyond 24 history entries so memory stays bounded over 10,000+ hours.
     completed_cnt := 0
     for c in ag.contracts {
         if c.completed { completed_cnt += 1 }
@@ -573,12 +587,14 @@ agency_claim_contract :: proc(u: ^Universe, ag: ^Agency, idx: int, now_s: i64) -
     if !contract_is_fulfilled(u, ag, c^) {
         return false, fmt.tprintf("Objective incomplete for #%d (%s). Complete target #%d first.", c.id, c.title, c.target_id)
     }
+    cid := c.id
+    reward := c.reward_usd
     c.completed = true
-    ag.funds_usd += c.reward_usd
+    ag.funds_usd += reward
     universe_push_event(u, now_s, .Contract_Completed, ag.id, c.target_id,
-        fmt.tprintf("Contract verified & paid: %s (+$%d)", c.title, c.reward_usd), c.brief)
+        fmt.tprintf("Contract verified & paid: %s (+$%d)", c.title, reward), c.brief)
     agency_refresh_contracts(u, ag)
-    return true, fmt.tprintf("Contract #%d verified and paid (+$%d).", c.id, c.reward_usd)
+    return true, fmt.tprintf("Contract #%d verified and paid (+$%d).", cid, reward)
 }
 
 // Automatically bills daily agency/fleet/station upkeep and credits passive refinery & public relay toll revenue!

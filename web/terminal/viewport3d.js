@@ -754,7 +754,8 @@
     // Compute all 19 Solar System body positions ONCE per frame!
     E.computeAllBodyHelio(nowS, BODY_POS_CACHE);
 
-    const focusObj = cam.focusObjId != null ? st.objects.find(o => o.id === cam.focusObjId && o.alive) : null;
+    const _fObj = cam.focusObjId != null ? E.getObjectById(st, cam.focusObjId) : null;
+    const focusObj = (_fObj && _fObj.alive) ? _fObj : null;
     if (cam.focusObjId != null && !focusObj) cam.focusObjId = null;
 
     let pivotHelio, focusStateRel = null, focusParent = cam.centerBody;
@@ -1002,7 +1003,8 @@
     }
 
     // 5. Selected / Focused Object 3D Orbit Arc (`LAST FIX` solid ivory + `- - PREDICTED` dashed orange) + Live 3D RF Link
-    const selObj = st.objects.find(o => o.id === selectedObjId && o.alive) || focusObj;
+    const _sObj = selectedObjId != null ? E.getObjectById(st, selectedObjId) : null;
+    const selObj = (_sObj && _sObj.alive) ? _sObj : focusObj;
     let selTelemetry = null;
     if (selObj) {
       selTelemetry = computeEclipseAndLink(st, selObj, nowS, BODY_POS_CACHE);
@@ -1284,8 +1286,8 @@
     // 6b. V2 3D Operation Beams, Progress Rings, Completion Pulses & Contract/Alert Markers (Lagrange-aware!)
     const wallNowMs = Date.now();
     const projectObjId = (oid) => {
-      const ob = st.objects.find(x => x.id === oid && x.alive);
-      if (!ob) return null;
+      const ob = E.getObjectById(st, oid);
+      if (!ob || !ob.alive) return null;
       let ox, oy, oz;
       if (P0 && ob.lagrangePoint) {
         const lp = P0.computeLagrangeState(ob.lagrangePoint, nowS, BODY_POS_CACHE);

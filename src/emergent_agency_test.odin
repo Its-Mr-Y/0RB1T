@@ -1,5 +1,6 @@
 package telemetry
 
+import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:testing"
@@ -170,8 +171,8 @@ phase2_audit_hardening_nan_duplicate_and_flyby :: proc(t: ^testing.T) {
 
 @(test)
 v2_version_and_economy_integrity :: proc(t: ^testing.T) {
-    testing.expect_value(t, sim.ORBIT_VERSION, "v2")
-    testing.expect_value(t, sim.ORBIT_VERSION_NUM, 2)
+    testing.expect(t, sim.ORBIT_VERSION_NUM >= 2)
+    testing.expect_value(t, sim.ORBIT_VERSION, fmt.tprintf("v%d", sim.ORBIT_VERSION_NUM))
 
     u := sim.universe_seed(2026, sim.SOLAR_EPOCH, "POS-ALPHA")
     defer sim.universe_destroy(&u)

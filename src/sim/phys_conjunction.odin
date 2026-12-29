@@ -55,53 +55,89 @@ compute_collision_probability_pc :: proc(miss_km, hard_body_r_km, sigma_km: f64)
 }
 
 @(private="file")
-kepler_state_f64 :: proc(el: Kepler_Elements, t_s: f64) -> (pos_km, vel_kms: Vec3) {
+Fast_Kepler_Cache :: struct {
+    abs_a:     f64,
+    e:         f64,
+    m0_rad:    f64,
+    epoch_f64: f64,
+    n_rad_s:   f64,
+    sqrt_mu_a: f64,
+    sqrt_e:    f64,
+    P, Q:      Vec3,
+    valid:     bool,
+}
+
+@(private="file")
+make_fast_kepler :: proc(el: Kepler_Elements) -> Fast_Kepler_Cache {
     mu := body_mu(el.parent)
-    dt := t_s - f64(el.epoch_s)
     abs_a := math.abs(el.a_km)
-    if abs_a < 1e-6 || mu <= 0.0 { return {}, {} }
-
-    n := math.sqrt(mu / (abs_a * abs_a * abs_a))
-    M := el.m0_rad + n * dt
-
-    x_pf, y_pf, vx_pf, vy_pf: f64
-    if el.e < 1.0 {
-        E := solve_kepler_elliptical(M, el.e)
-        cosE := math.cos(E)
-        sinE := math.sin(E)
-        sqrt1me2 := math.sqrt(max(0.0, 1.0 - el.e * el.e))
-        r := abs_a * (1.0 - el.e * cosE)
-        x_pf = abs_a * (cosE - el.e)
-        y_pf = abs_a * sqrt1me2 * sinE
-        vfac := math.sqrt(mu * abs_a) / max(r, 1e-6)
-        vx_pf = -vfac * sinE
-        vy_pf =  vfac * sqrt1me2 * cosE
-    } else {
-        H := solve_kepler_hyperbolic(M, el.e)
-        coshH := math.cosh(H)
-        sinhH := math.sinh(H)
-        sqrte2m1 := math.sqrt(max(1e-9, el.e * el.e - 1.0))
-        r := abs_a * (el.e * coshH - 1.0)
-        x_pf = abs_a * (el.e - coshH)
-        y_pf = abs_a * sqrte2m1 * sinhH
-        vfac := math.sqrt(mu * abs_a) / max(r, 1e-6)
-        vx_pf = -vfac * sinhH
-        vy_pf =  vfac * sqrte2m1 * coshH
-    }
-
+    if abs_a < 1e-6 || mu <= 0.0 { return {} }
     cO := math.cos(el.lan_rad)
     sO := math.sin(el.lan_rad)
     cw := math.cos(el.argp_rad)
     sw := math.sin(el.argp_rad)
     ci := math.cos(el.i_rad)
     si := math.sin(el.i_rad)
+    return Fast_Kepler_Cache{
+        abs_a     = abs_a,
+        e         = el.e,
+        m0_rad    = el.m0_rad,
+        epoch_f64 = f64(el.epoch_s),
+        n_rad_s   = math.sqrt(mu / (abs_a * abs_a * abs_a)),
+        sqrt_mu_a = math.sqrt(mu * abs_a),
+        sqrt_e    = el.e < 1.0 ? math.sqrt(max(0.0, 1.0 - el.e * el.e)) : math.sqrt(max(1e-9, el.e * el.e - 1.0)),
+        P         = Vec3{cO*cw - sO*sw*ci, sO*cw + cO*sw*ci, sw*si},
+        Q         = Vec3{-cO*sw - sO*cw*ci, -sO*sw + cO*cw*ci, cw*si},
+        valid     = true,
+    }
+}
 
-    P := Vec3{cO*cw - sO*sw*ci, sO*cw + cO*sw*ci, sw*si}
-    Q := Vec3{-cO*sw - sO*cw*ci, -sO*sw + cO*cw*ci, cw*si}
-
-    pos_km  = v3_add(v3_scale(P, x_pf),  v3_scale(Q, y_pf))
-    vel_kms = v3_add(v3_scale(P, vx_pf), v3_scale(Q, vy_pf))
+@(private="file")
+kepler_state_cached :: proc(c: Fast_Kepler_Cache, t_s: f64) -> (pos_km, vel_kms: Vec3) {
+    if !c.valid { return {}, {} }
+    M := c.m0_rad + c.n_rad_s * (t_s - c.epoch_f64)
+    x_pf, y_pf, vx_pf, vy_pf: f64
+    if c.e < 1.0 {
+        E := solve_kepler_elliptical(M, c.e)
+        cosE := math.cos(E)
+        sinE := math.sin(E)
+        r := c.abs_a * (1.0 - c.e * cosE)
+        x_pf = c.abs_a * (cosE - c.e)
+        y_pf = c.abs_a * c.sqrt_e * sinE
+        vfac := c.sqrt_mu_a / max(r, 1e-6)
+        vx_pf = -vfac * sinE
+        vy_pf =  vfac * c.sqrt_e * cosE
+    } else {
+        H := solve_kepler_hyperbolic(M, c.e)
+        coshH := math.cosh(H)
+        sinhH := math.sinh(H)
+        r := c.abs_a * (c.e * coshH - 1.0)
+        x_pf = c.abs_a * (c.e - coshH)
+        y_pf = c.abs_a * c.sqrt_e * sinhH
+        vfac := c.sqrt_mu_a / max(r, 1e-6)
+        vx_pf = -vfac * sinhH
+        vy_pf =  vfac * c.sqrt_e * coshH
+    }
+    pos_km  = v3_add(v3_scale(c.P, x_pf),  v3_scale(c.Q, y_pf))
+    vel_kms = v3_add(v3_scale(c.P, vx_pf), v3_scale(c.Q, vy_pf))
     return pos_km, vel_kms
+}
+
+@(private="file")
+kepler_pos_cached :: proc(c: Fast_Kepler_Cache, t_s: f64) -> Vec3 {
+    if !c.valid { return {} }
+    M := c.m0_rad + c.n_rad_s * (t_s - c.epoch_f64)
+    x_pf, y_pf: f64
+    if c.e < 1.0 {
+        E := solve_kepler_elliptical(M, c.e)
+        x_pf = c.abs_a * (math.cos(E) - c.e)
+        y_pf = c.abs_a * c.sqrt_e * math.sin(E)
+    } else {
+        H := solve_kepler_hyperbolic(M, c.e)
+        x_pf = c.abs_a * (c.e - math.cosh(H))
+        y_pf = c.abs_a * c.sqrt_e * math.sinh(H)
+    }
+    return v3_add(v3_scale(c.P, x_pf), v3_scale(c.Q, y_pf))
 }
 
 @(private="file")
@@ -163,28 +199,28 @@ signed_mod :: proc(x, period: f64) -> f64 {
 }
 
 @(private="file")
-dist2_at :: proc(oa, ob: Kepler_Elements, t_s: f64) -> f64 {
-    pa, _ := kepler_state_f64(oa, t_s)
-    pb, _ := kepler_state_f64(ob, t_s)
+dist2_at :: proc(ca, cb: Fast_Kepler_Cache, t_s: f64) -> f64 {
+    pa := kepler_pos_cached(ca, t_s)
+    pb := kepler_pos_cached(cb, t_s)
     dp := v3_sub(pa, pb)
     return v3_dot(dp, dp)
 }
 
 @(private="file")
-refine_cpa_bracket :: proc(oa, ob: Kepler_Elements, t_lo_in, t_hi_in: f64) -> (t_best, miss_km, rel_v_kms: f64) {
+refine_cpa_bracket :: proc(ca, cb: Fast_Kepler_Cache, t_lo_in, t_hi_in: f64) -> (t_best, miss_km, rel_v_kms: f64) {
     a := t_lo_in
     b := t_hi_in
     if b <= a {
-        pa, va := kepler_state_f64(oa, a)
-        pb, vb := kepler_state_f64(ob, a)
+        pa, va := kepler_state_cached(ca, a)
+        pb, vb := kepler_state_cached(cb, a)
         return a, v3_dist(pa, pb), v3_dist(va, vb)
     }
 
     h := b - a
     c := a + INV_PHI2 * h
     d := a + INV_PHI * h
-    fc := dist2_at(oa, ob, c)
-    fd := dist2_at(oa, ob, d)
+    fc := dist2_at(ca, cb, c)
+    fd := dist2_at(ca, cb, d)
 
     for _ in 0..<42 {
         if (b - a) < 1e-6 { break }
@@ -194,40 +230,40 @@ refine_cpa_bracket :: proc(oa, ob: Kepler_Elements, t_lo_in, t_hi_in: f64) -> (t
             fd = fc
             h = b - a
             c = a + INV_PHI2 * h
-            fc = dist2_at(oa, ob, c)
+            fc = dist2_at(ca, cb, c)
         } else {
             a = c
             c = d
             fc = fd
             h = b - a
             d = a + INV_PHI * h
-            fd = dist2_at(oa, ob, d)
+            fd = dist2_at(ca, cb, d)
         }
     }
 
     t_best = 0.5 * (a + b)
-    best_d2 := dist2_at(oa, ob, t_best)
-    d2_lo := dist2_at(oa, ob, t_lo_in)
+    best_d2 := dist2_at(ca, cb, t_best)
+    d2_lo := dist2_at(ca, cb, t_lo_in)
     if d2_lo < best_d2 {
         best_d2 = d2_lo
         t_best = t_lo_in
     }
-    d2_hi := dist2_at(oa, ob, t_hi_in)
+    d2_hi := dist2_at(ca, cb, t_hi_in)
     if d2_hi < best_d2 {
         best_d2 = d2_hi
         t_best = t_hi_in
     }
 
-    pa, va := kepler_state_f64(oa, t_best)
-    pb, vb := kepler_state_f64(ob, t_best)
+    pa, va := kepler_state_cached(ca, t_best)
+    pb, vb := kepler_state_cached(cb, t_best)
     dp := v3_sub(pa, pb)
     dv := v3_sub(va, vb)
     dv2 := v3_dot(dv, dv)
     if dv2 > 1e-12 {
         dt_corr := -v3_dot(dp, dv) / dv2
         t_pol := clamp(t_best + dt_corr, t_lo_in, t_hi_in)
-        pa2, va2 := kepler_state_f64(oa, t_pol)
-        pb2, vb2 := kepler_state_f64(ob, t_pol)
+        pa2, va2 := kepler_state_cached(ca, t_pol)
+        pb2, vb2 := kepler_state_cached(cb, t_pol)
         d2_pol := v3_dot(v3_sub(pa2, pb2), v3_sub(pa2, pb2))
         if d2_pol < best_d2 {
             t_best = t_pol
@@ -251,7 +287,7 @@ update_best_cpa :: proc(best_t: ^f64, best_miss: ^f64, best_rv: ^f64, found: ^bo
 
 @(private="file")
 scan_window_adaptive :: proc(
-    oa, ob: Kepler_Elements,
+    ca, cb: Fast_Kepler_Cache,
     w_lo, w_hi, fine_step, max_step, v_max: f64,
     best_t, best_miss, best_rv: ^f64,
     found: ^bool,
@@ -260,8 +296,8 @@ scan_window_adaptive :: proc(
     if w_hi < w_lo { return }
 
     t_prev := w_lo
-    pa, va := kepler_state_f64(oa, t_prev)
-    pb, vb := kepler_state_f64(ob, t_prev)
+    pa, va := kepler_state_cached(ca, t_prev)
+    pb, vb := kepler_state_cached(cb, t_prev)
     dp := v3_sub(pa, pb)
     dv := v3_sub(va, vb)
     d_prev := v3_len(dp)
@@ -284,8 +320,8 @@ scan_window_adaptive :: proc(
         t_curr := min(w_hi, t_prev + dt)
         last_step = dt
 
-        pa, va = kepler_state_f64(oa, t_curr)
-        pb, vb = kepler_state_f64(ob, t_curr)
+        pa, va = kepler_state_cached(ca, t_curr)
+        pb, vb = kepler_state_cached(cb, t_curr)
         dp = v3_sub(pa, pb)
         dv = v3_sub(va, vb)
         d_curr := v3_len(dp)
@@ -293,7 +329,7 @@ scan_window_adaptive :: proc(
         update_best_cpa(best_t, best_miss, best_rv, found, t_curr, d_curr, v3_len(dv))
 
         if dot_prev <= 0.0 && dot_curr >= 0.0 {
-            tc, mc, rvc := refine_cpa_bracket(oa, ob, t_prev, t_curr)
+            tc, mc, rvc := refine_cpa_bracket(ca, cb, t_prev, t_curr)
             update_best_cpa(best_t, best_miss, best_rv, found, tc, mc, rvc)
         }
 
@@ -355,20 +391,22 @@ find_continuous_cpa :: proc(
 
     span := end_s - start_s
     mu := body_mu(oa.parent)
+    ca := make_fast_kepler(oa)
+    cb := make_fast_kepler(ob)
     h_a := orbit_normal(oa)
     h_b := orbit_normal(ob)
     sin_rel := v3_len(v3_cross(h_a, h_b))
 
     // For multi-orbit windows with non-coplanar elliptical orbits, use exact mutual-node phase alignment
-    // so multi-week and 5,000h spans execute in microseconds without missing any nodal crossing.
+    // so multi-week and 10,000h spans execute in microseconds without missing any nodal crossing.
     if Ta > 0.0 && Tb > 0.0 && sin_rel >= 0.05 && (f64(span) > max(14_400.0, 2.5 * min_T) || max_miss_interest_km > 0.0) {
         cross_h := v3_cross(h_a, h_b)
         L_hat := v3_scale(cross_h, 1.0 / sin_rel)
-        P_a, Q_a := orbit_perifocal_axes(oa)
-        P_b, Q_b := orbit_perifocal_axes(ob)
+        P_a, Q_a := ca.P, ca.Q
+        P_b, Q_b := cb.P, cb.Q
 
-        n_a := 2.0 * math.PI / Ta
-        n_b := 2.0 * math.PI / Tb
+        n_a := ca.n_rad_s
+        n_b := cb.n_rad_s
         M_a_start := wrap_two_pi(oa.m0_rad + n_a * f64(start_s - oa.epoch_s))
         M_b_start := wrap_two_pi(ob.m0_rad + n_b * f64(start_s - ob.epoch_s))
 
@@ -377,8 +415,8 @@ find_continuous_cpa :: proc(
         earliest_hit_t := f64(end_s) + 1.0
 
         // Also seed boundary points start_s and end_s
-        scan_window_adaptive(oa, ob, f64(start_s), f64(start_s), fine_step, fine_step, v_max, &best_t, &best_miss, &best_rv, &found, 1)
-        scan_window_adaptive(oa, ob, f64(end_s), f64(end_s), fine_step, fine_step, v_max, &best_t, &best_miss, &best_rv, &found, 1)
+        scan_window_adaptive(ca, cb, f64(start_s), f64(start_s), fine_step, fine_step, v_max, &best_t, &best_miss, &best_rv, &found, 1)
+        scan_window_adaptive(ca, cb, f64(end_s), f64(end_s), fine_step, fine_step, v_max, &best_t, &best_miss, &best_rv, &found, 1)
 
         win_km := max_miss_interest_km > 0.0 ? max(80.0, max_miss_interest_km * 2.5) : 350.0
         signs := [2]f64{1.0, -1.0}
@@ -420,7 +458,7 @@ find_continuous_cpa :: proc(
                     if refinements < 16 || (refinements < 32 && abs_dt < best_refined_dt * 1.05) {
                         win_t, win_miss, win_rv := 0.0, math.inf_f64(1), 0.0
                         win_found := false
-                        scan_window_adaptive(oa, ob, w_lo, w_hi, fine_step, fine_step, v_max, &win_t, &win_miss, &win_rv, &win_found, 4000)
+                        scan_window_adaptive(ca, cb, w_lo, w_hi, fine_step, fine_step, v_max, &win_t, &win_miss, &win_rv, &win_found, 4000)
                         refinements += 1
                         if abs_dt < best_refined_dt { best_refined_dt = abs_dt }
                         if win_found {
@@ -449,13 +487,13 @@ find_continuous_cpa :: proc(
                 w_lo := max(f64(start_s), closest_out_mid - dt_win)
                 w_hi := min(f64(end_s), closest_out_mid + dt_win)
                 if w_hi >= w_lo {
-                    scan_window_adaptive(oa, ob, w_lo, w_hi, fine_step, fine_step, v_max, &best_t, &best_miss, &best_rv, &found, 4000)
+                    scan_window_adaptive(ca, cb, w_lo, w_hi, fine_step, fine_step, v_max, &best_t, &best_miss, &best_rv, &found, 4000)
                 }
             }
         }
     } else {
         max_step := min_T > 0.0 ? max(fine_step, min(300.0, min_T * 0.1)) : 300.0
-        scan_window_adaptive(oa, ob, f64(start_s), f64(end_s), fine_step, max_step, v_max, &best_t, &best_miss, &best_rv, &found, 16_000)
+        scan_window_adaptive(ca, cb, f64(start_s), f64(end_s), fine_step, max_step, v_max, &best_t, &best_miss, &best_rv, &found, 16_000)
     }
 
     if !found || math.is_inf(best_miss, 0) || math.is_nan(best_miss) {
@@ -537,6 +575,7 @@ Earth_Obj_Meta :: struct {
     idx:       int,
     rp_km:     f64,
     ra_km:     f64,
+    p_km:      f64,
     period_s:  f64,
     n_rad_s:   f64,
     m_start:   f64,
@@ -578,25 +617,35 @@ can_reject_pair_fast :: proc(ma, mb: Earth_Obj_Meta, oa, ob: Kepler_Elements, st
     }
 
     // Analytical mutual-node radial AND passage-timing rejection (eliminates >99.9% of non-conjuncting pairs!)
+    // Direct dot(L_hat, P) == cos(nu) avoids atan2+cos before radial screening!
     L_hat := v3_scale(cross_h, 1.0 / sin_rel)
     min_rp := max(1.0, min(ma.rp_km, mb.rp_km))
     dtheta := min(1.0, (margin_km + 30.0) / (min_rp * sin_rel))
     max_dr_shift := (ma.ra_km * oa.e + mb.ra_km * ob.e) * dtheta + 15.0
+    rad_thresh := margin_km + max_dr_shift
+    cos_a0 := clamp(v3_dot(L_hat, ma.P), -1.0, 1.0)
+    cos_b0 := clamp(v3_dot(L_hat, mb.P), -1.0, 1.0)
+    r_a1 := ma.p_km / max(1e-6, 1.0 + oa.e * cos_a0)
+    r_b1 := mb.p_km / max(1e-6, 1.0 + ob.e * cos_b0)
+    r_a2 := ma.p_km / max(1e-6, 1.0 - oa.e * cos_a0)
+    r_b2 := mb.p_km / max(1e-6, 1.0 - ob.e * cos_b0)
+    m1 := math.abs(r_a1 - r_b1) <= rad_thresh
+    m2 := math.abs(r_a2 - r_b2) <= rad_thresh
+    if !m1 && !m2 { return true }
+
     mu := body_mu(.Earth)
     span_f := f64(target_s - start_s)
+    sin_a0 := v3_dot(L_hat, ma.Q)
+    sin_b0 := v3_dot(L_hat, mb.Q)
+    nu_a0 := math.atan2(sin_a0, cos_a0)
+    nu_b0 := math.atan2(sin_b0, cos_b0)
 
-    signs := [2]f64{1.0, -1.0}
-    for sign in signs {
-        nd := v3_scale(L_hat, sign)
-        nu_a := math.atan2(v3_dot(nd, ma.Q), v3_dot(nd, ma.P))
-        nu_b := math.atan2(v3_dot(nd, mb.Q), v3_dot(nd, mb.P))
-        r_a := oa.a_km * (1.0 - oa.e * oa.e) / max(1e-6, 1.0 + oa.e * math.cos(nu_a))
-        r_b := ob.a_km * (1.0 - ob.e * ob.e) / max(1e-6, 1.0 + ob.e * math.cos(nu_b))
-        if math.abs(r_a - r_b) > margin_km + max_dr_shift {
-            continue
-        }
+    for pass in 0..<2 {
+        if (pass == 0 && !m1) || (pass == 1 && !m2) { continue }
+        nu_a := pass == 0 ? nu_a0 : nu_a0 + math.PI
+        nu_b := pass == 0 ? nu_b0 : nu_b0 + math.PI
+        r_b := pass == 0 ? r_b1 : r_b2
 
-        // Radii match at this mutual node -> check if both objects pass this node within dt_win during [start_s, target_s]
         v_b_node := math.sqrt(max(1e-9, mu * (2.0 / max(1.0, r_b) - 1.0 / ob.a_km)))
         dt_win := clamp(max(35.0, (margin_km * 2.4) / (v_b_node * sin_rel)), 35.0, 0.45 * mb.period_s)
         M_a_node := true_to_mean_anomaly(nu_a, oa.e)
@@ -642,6 +691,7 @@ screen_earth_conjunctions :: proc(
             idx       = idx,
             rp_km     = kepler_periapsis_km(obj.orbit),
             ra_km     = kepler_apoapsis_km(obj.orbit),
+            p_km      = obj.orbit.a_km * (1.0 - obj.orbit.e * obj.orbit.e),
             period_s  = per,
             n_rad_s   = n_rad,
             m_start   = m_st,

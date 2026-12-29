@@ -3,7 +3,7 @@
 (function (global) {
   "use strict";
 
-  const VERSION = "v2"; const VERSION_NUM = 2;
+  const VERSION = "v3"; const VERSION_NUM = 3;
   const AU_KM = 149597870.7;
   const C_KM_S = 299792.458;
   const G0 = 9.80665;
@@ -133,6 +133,31 @@
   }
 
   // Compute all 19 Solar System body heliocentric positions ONCE per frame into a reusable map!
+  // Transient O(1) object-by-id lookup index (WeakMap-backed so zero JSON save overhead)
+  const OBJ_INDEX_CACHE = new WeakMap();
+
+  function getObjectById(st, id) {
+    if (!st || !Array.isArray(st.objects) || id == null) return null;
+    let entry = OBJ_INDEX_CACHE.get(st);
+    const objs = st.objects;
+    if (!entry || entry.arr !== objs || entry.len !== objs.length) {
+      const map = new Map();
+      for (let i = 0; i < objs.length; i++) map.set(objs[i].id, objs[i]);
+      entry = { arr: objs, len: objs.length, map };
+      OBJ_INDEX_CACHE.set(st, entry);
+    }
+    let found = entry.map.get(id);
+    if (found && found.id === id) return found;
+    // Fallback rebuild in case an array element was mutated in place
+    for (let i = 0; i < objs.length; i++) {
+      if (objs[i].id === id) { entry.map.set(id, objs[i]); return objs[i]; }
+    }
+    return null;
+  }
+
+  // Reusable body position cache for non-reentrant internal queries
+  const _ENGINE_BC = {};
+
   function computeAllBodyHelio(nowS, cache) {
     if (!cache) cache = {};
     if (!cache.Sun) cache.Sun = [0, 0, 0];
@@ -526,6 +551,7 @@
       nextOpId: 1,
       nextDecisionId: 1,
       nextScienceId: 1,
+      lastConjunctionDecS: 0,
       collisions: 0,
       fragments: 0,
       perturbations: 0,
@@ -591,6 +617,7 @@
     if (!st.nextOpId) st.nextOpId = 1;
     if (!st.nextDecisionId) st.nextDecisionId = 1;
     if (!st.nextScienceId) st.nextScienceId = 1;
+    if (st.lastConjunctionDecS == null) st.lastConjunctionDecS = 0;
     if (!st.agency.staff) st.agency.staff = { flight:2, comms:2, spectra:1, prop:1, autonomy:1 };
     hydratePhysicsState(st);
     for (const o of st.objects) {
@@ -675,19 +702,20 @@
     };
   }
 
-  function checkVisibility(st, obj, nowS) {
+  function checkVisibility(st, obj, nowS, bodyCache) {
     const t = nowS != null ? nowS : st.nowS;
     const P = global.OrbitPhysics;
-    const earthPos = bodyHelio("Earth", t).p;
-    const oHelio = P ? P.resolveObjectHelio(obj, t) : objHelio(obj.orbit, t).p;
+    const bc = bodyCache || computeAllBodyHelio(t, _ENGINE_BC);
+    const earthPos = bc.Earth;
+    const oHelio = P ? P.resolveObjectHelio(obj, t, bc) : objHelio(obj.orbit, t).p;
     const lt = vDist(earthPos, oHelio) / C_KM_S;
     if (P) {
-      const rt = P.findBestCommRoute(st, obj, t);
-      const visInfo = P.evaluateObservationVisibility(st, obj, t);
+      const rt = P.findBestCommRoute(st, obj, t, bc);
+      const visInfo = P.evaluateObservationVisibility(st, obj, t, bc);
       return {
         directOk: rt.ok && !rt.viaRelay,
         linkOk: rt.ok,
-        viaRelay: rt.viaRelay ? st.objects.find(o => o.designation === rt.viaRelay) : null,
+        viaRelay: rt.relayId ? getObjectById(st, rt.relayId) : (rt.viaRelay ? st.objects.find(o => o.designation === rt.viaRelay) : null),
         reason: visInfo.canObserve ? (rt.viaRelay ? `RELAY (${rt.viaRelay}) · ${visInfo.mode}` : `${rt.stationName || "DIRECT"} · ${visInfo.mode}`) : visInfo.reason,
         lt: Math.max(lt, rt.totalLightTimeS || lt),
         visInfo,
@@ -697,20 +725,23 @@
     return { directOk: true, linkOk: true, viaRelay: null, reason: "DIRECT PASS", lt, visInfo: { canObserve: true, mode: "OPTICAL" }, route: null };
   }
 
-  function findSupportingCraft(st, obj, nowS) {
+  function findSupportingCraft(st, obj, nowS, bodyCache) {
     const t = nowS != null ? nowS : st.nowS;
     const P = global.OrbitPhysics;
     if (!obj) return { craft: null, distKm: Infinity, distAu: Infinity, inReach: false };
     const par = obj.orbit.parent;
-    const oPos = P ? P.resolveObjectHelio(obj, t) : objHelio(obj.orbit, t).p;
+    const bc = bodyCache || computeAllBodyHelio(t, _ENGINE_BC);
+    const oPos = P ? P.resolveObjectHelio(obj, t, bc) : objHelio(obj.orbit, t).p;
     let bestCraft = null, bestDistKm = Infinity;
-    for (const c of st.objects) {
+    const objs = st.objects;
+    for (let i = 0; i < objs.length; i++) {
+      const c = objs[i];
       if (!c.alive || c.owner !== st.agency.id || (c.kind !== "PRB" && c.kind !== "STN") || c.id === obj.id) continue;
       if (par !== "Sun" && c.orbit.parent === par) {
-        const d = vDist(P ? P.resolveObjectHelio(c, t) : objHelio(c.orbit, t).p, oPos);
+        const d = vDist(P ? P.resolveObjectHelio(c, t, bc) : objHelio(c.orbit, t).p, oPos);
         if (d < bestDistKm) { bestDistKm = d; bestCraft = c; }
       } else if (par === "Sun" && c.orbit.parent === "Sun") {
-        const d = vDist(P ? P.resolveObjectHelio(c, t) : objHelio(c.orbit, t).p, oPos);
+        const d = vDist(P ? P.resolveObjectHelio(c, t, bc) : objHelio(c.orbit, t).p, oPos);
         if (d < bestDistKm) { bestDistKm = d; bestCraft = c; }
       }
     }
@@ -719,11 +750,11 @@
     return { craft: bestCraft, distKm: bestDistKm, distAu, inReach };
   }
 
-  function dispatchInfo(st, obj, nowS) {
+  function dispatchInfo(st, obj, nowS, bodyCache) {
     const t = nowS != null ? nowS : st.nowS;
     const bon = staffBonuses(st);
     const par = obj ? obj.orbit.parent : "Earth";
-    const sup = obj ? findSupportingCraft(st, obj, t) : { craft: null, distAu: Infinity, inReach: hasLocalCraft(st, par) };
+    const sup = obj ? findSupportingCraft(st, obj, t, bodyCache) : { craft: null, distAu: Infinity, inReach: hasLocalCraft(st, par) };
     if (sup.inReach && sup.craft) {
       const note = par === "Sun"
         ? `${sup.craft.designation} in range (${sup.distAu.toFixed(2)} AU) · $0`
@@ -786,7 +817,7 @@
   }
 
   function contractFulfilled(st, c) {
-    const obj = st.objects.find(o => o.id === c.targetId);
+    const obj = getObjectById(st, c.targetId);
     if (c.cat === "DEB") return !obj || !obj.alive;
     if (c.cat === "AST") return !!(obj && obj.alive && st.knowledge[obj.id] && st.knowledge[obj.id].level >= 4);
     if (c.cat === "SAT") return !!(obj && obj.alive && obj.health >= 98);
@@ -799,8 +830,8 @@
 
   function executeCommand(st, cmd, execS) {
     const P = global.OrbitPhysics;
-    const prb = st.objects.find(o => o.id === cmd.probeId && o.alive);
-    if (!prb) return "Target vehicle offline before signal arrived.";
+    const prb = getObjectById(st, cmd.probeId);
+    if (!prb || !prb.alive) return "Target vehicle offline before signal arrived.";
     if (cmd.kind === "TRANSFER") {
       const need = cmd.autoCapture && !cmd.useAerocapture ? (cmd.dv1 + cmd.dv2) : cmd.dv1;
       if ((prb.dv || 0) < need) return `Insufficient Δv on ${prb.designation} when signal arrived (${Math.round(prb.dv || 0)}/${Math.round(need)} m/s).`;
@@ -957,6 +988,12 @@
 
   function refreshContracts(st, forceRotate = false) {
     const P = global.OrbitPhysics;
+    // Drop dead/missing-target open non-debris contracts so decayed or destroyed bodies never clog the board
+    st.agency.contracts = st.agency.contracts.filter(c => {
+      if (c.completed || c.cat === "DEB") return true;
+      const tgt = getObjectById(st, c.targetId);
+      return Boolean(tgt && tgt.alive);
+    });
     // Prune oldest completed contracts beyond 24 history items
     let comp = 0;
     for (const c of st.agency.contracts) if (c.completed) comp++;
@@ -1052,12 +1089,13 @@
   // ---- V2 OPERATIONS ENGINE (physics-aware: pass visibility, spin detumble, kinetic deflect, honest reach) ----
   function planOperation(st, kind, objId, mode = "standard") {
     const P = global.OrbitPhysics;
-    const obj = st.objects.find(o => o.id === objId && o.alive);
-    if (!obj) return { ok: false, msg: "Target no longer intact." };
+    const obj = getObjectById(st, objId);
+    if (!obj || !obj.alive) return { ok: false, msg: "Target no longer intact." };
     const now = st.nowS;
     const bon = staffBonuses(st);
-    const vis = checkVisibility(st, obj, now);
-    const dp = dispatchInfo(st, obj, now);
+    const bc = computeAllBodyHelio(now, _ENGINE_BC);
+    const vis = checkVisibility(st, obj, now, bc);
+    const dp = dispatchInfo(st, obj, now, bc);
     const know = st.knowledge[obj.id] || { level: 0, sigma: 1e6, obsCnt: 0, cat: false, lastObs: now };
     const isDeep = mode === "deep";
     const par = obj.orbit.parent;
@@ -1083,10 +1121,15 @@
       actorId = vis.viaRelay ? vis.viaRelay.id : 0;
       note = `${vis.reason} · raises Knowledge to LVL ${Math.min(3, know.level + 1)}/4${bounty > 0 ? ` (+$${Math.round(bounty / 1000)}k reacquisition bounty)` : ""}`;
     } else if (kind === "triangulate") {
+      if (P) {
+        const fix = P.computeTriangulatedFix(st, obj, now);
+        if (!fix.ok) return { ok: false, msg: "Need at least 2 ground stations or an orbital relay/probe for parallax triangulation." };
+      }
+      const bounty = P ? P.reacquisitionBountyUsd(obj, know) : 0;
       durationS = Math.max(12, Math.round((isLocal ? 18 : 120) * bon.scanTimeMult));
       title = "COOP TRIANGULATION FIX";
       actorName = "DSN Multi-Station Net";
-      estPayout = 75000;
+      estPayout = Math.round(95000 + bounty);
       note = `${vis.reason} · sharpens cross-track & along-track ephemeris sigma`;
     } else if (kind === "survey") {
       const baseDur = isLocal ? 22 : Math.min(600, Math.max(60, Math.round(vis.lt * 0.6)));
@@ -1212,8 +1255,8 @@
   function completeOperation(st, op, execS) {
     const P = global.OrbitPhysics;
     op.completed = true;
-    const obj = st.objects.find(o => o.id === op.objId && o.alive);
-    if (!obj) return { op, headline: `${op.title} aborted`, detail: "Target no longer intact.", deltaUsd: 0, objId: op.objId };
+    const obj = getObjectById(st, op.objId);
+    if (!obj || !obj.alive) return { op, headline: `${op.title} aborted`, detail: "Target no longer intact.", deltaUsd: 0, objId: op.objId };
     const bon = staffBonuses(st);
     const isDeep = op.mode === "deep";
     let deltaUsd = 0, headline = "", detail = "", unlockDossier = false, sciencePkg = null;
@@ -1241,10 +1284,11 @@
     } else if (op.kind === "triangulate") {
       if (P) {
         const r = P.applyCooperativeTriangulation(st, obj, execS);
-        st.triangulations = (st.triangulations || 0) + 1;
-        deltaUsd = r.ok ? 75000 : 0;
-        if (deltaUsd > 0) { st.agency.funds += deltaUsd; st.agency.scienceSold += deltaUsd; }
-        headline = `Triangulated ${visibleName(st, obj)}`;
+        if (r.ok) {
+          st.triangulations = (st.triangulations || 0) + 1;
+          deltaUsd = r.pay || 0; // applyCooperativeTriangulation already credits st.agency.funds
+        }
+        headline = r.ok ? `Triangulated ${visibleName(st, obj)}` : `Triangulation failed: ${visibleName(st, obj)}`;
         detail = r.msg || "Multi-station ephemeris sharpened.";
       } else {
         headline = `Triangulated ${visibleName(st, obj)}`;
@@ -1252,8 +1296,9 @@
       }
     } else if (op.kind === "detumble") {
       if (P) {
-        const r = P.detumbleObject(st, obj, execS);
-        headline = `Detumbled ${visibleName(st, obj)}`;
+        // Fee & dispatch access already handled by startOperation; do not double-charge!
+        const r = P.detumbleObject(st, obj, execS, false, true);
+        headline = r.ok ? `Detumbled ${visibleName(st, obj)}` : `Detumble aborted: ${visibleName(st, obj)}`;
         detail = r.msg || "Spin stabilized for docking/mining.";
       } else {
         obj.isTumbling = false; obj.spinPeriodS = 0;
@@ -1341,10 +1386,16 @@
       detail = `Outpost #${obj.outposts} online (${obj.relayDisc}% local relay discount).`;
       pushEvent(st, execS, "STATION", obj.id, headline, detail);
     } else if (op.kind === "deflect" && P) {
-      const r = P.applyKineticDeflection(st, obj, 1800, 11.5, execS);
-      st.deflections = (st.deflections || 0) + 1;
-      headline = `Kinetic Deflection on ${obj.designation}`;
-      detail = r.msg || "Asteroid trajectory physically deflected.";
+      const r = P.applyKineticDeflection(st, obj, 1800, 11.5, execS, true);
+      if (r.ok) {
+        st.deflections = (st.deflections || 0) + 1;
+        headline = `Kinetic Deflection on ${obj.designation}`;
+        detail = r.msg || "Asteroid trajectory physically deflected.";
+      } else {
+        if (op.fee > 0) st.agency.funds += op.fee;
+        headline = `Deflection aborted: ${obj.designation}`;
+        detail = r.msg || "Unable to complete kinetic impact.";
+      }
     } else if (op.kind === "redirect" || op.kind === "deflect") {
       const sv = keplerToState(obj.orbit, execS);
       const vL = vLen(sv.v);
@@ -1492,22 +1543,32 @@
     // 1. Fast Sweep-and-Prune Continuous CPA Conjunction Screening + Foster Pc + Auto-Evade + Kessler Breakup
     if (P) {
       P.screenEarthConjunctions(st, startS, targetS);
-      if (!isWarmup && Array.isArray(st.warnings) && st.warnings.length > 0) {
-        const w = st.warnings[0];
-        const wren = st.objects.find(o => o.alive && o.owner === st.agency.id && o.kind === "PRB" && o.orbit.parent === "Earth");
-        if (wren && w.missKm <= 30) {
-          pushDecision(st, "CONJUNCTION", w.objA,
-            `LEO Conjunction Alert: ${w.nameA} / ${w.nameB} (${w.missKm.toFixed(1)} km miss)`,
-            `Close pass in congested Earth shell near ${wren.designation}'s altitude band (Pc ${(w.pc || 0).toExponential(1)}). Burn +12 m/s safety trim or hold?`,
-            `BURN +12 m/s (${wren.designation})`, "HOLD & MONITOR",
-            { probeId: wren.id, nameA: w.nameA, nameB: w.nameB, missKm: w.missKm });
+      if (!isWarmup && Array.isArray(st.warnings) && st.warnings.length > 0 && (targetS - (st.lastConjunctionDecS || 0)) >= 18 * 3600) {
+        // Trigger a decision modal ONLY when an agency asset is involved OR a genuinely tight hazard (miss <= 5 km / high Pc)
+        let criticalW = null;
+        for (let wi = 0; wi < st.warnings.length; wi++) {
+          const w = st.warnings[wi];
+          const oa = getObjectById(st, w.objA), ob = getObjectById(st, w.objB);
+          const involvesAgency = (oa && oa.owner === st.agency.id) || (ob && ob.owner === st.agency.id);
+          if (involvesAgency || w.missKm <= 5.0 || (w.pc || 0) >= 5e-4) { criticalW = w; break; }
+        }
+        if (criticalW) {
+          const wren = st.objects.find(o => o.alive && o.owner === st.agency.id && o.kind === "PRB" && o.orbit.parent === "Earth");
+          if (wren) {
+            const dec = pushDecision(st, "CONJUNCTION", criticalW.objA,
+              `LEO Conjunction Alert: ${criticalW.nameA} / ${criticalW.nameB} (${criticalW.missKm.toFixed(1)} km miss)`,
+              `Close pass in congested Earth shell near ${wren.designation}'s altitude band (Pc ${(criticalW.pc || 0).toExponential(1)}). Burn +12 m/s safety trim or hold?`,
+              `BURN +12 m/s (${wren.designation})`, "HOLD & MONITOR",
+              { probeId: wren.id, nameA: criticalW.nameA, nameB: criticalW.nameB, missKm: criticalW.missKm });
+            if (dec) st.lastConjunctionDecS = targetS;
+          }
         }
       }
     }
 
     // 1b. J2 Precession, Atmospheric Drag, Power/Battery/Eclipse, Radiation, Cryo Boil-Off, Micro-Debris Wear & ISRU
     if (P && span > 0) {
-      const bc = computeAllBodyHelio(targetS, {});
+      const bc = computeAllBodyHelio(targetS, _ENGINE_BC);
       for (let i = 0; i < st.objects.length; i++) {
         const o = st.objects[i];
         if (!o.alive || o.kind === "MOON") continue;
@@ -1705,8 +1766,12 @@
         const tollInc = Math.round(dailyTolls * daysSpan);
         const passive = refInc + tollInc;
         let net = passive - burn;
-        if (net < 0 && st.agency.funds > OFFLINE_GRACE_FLOOR_USD && (st.agency.funds + net) < OFFLINE_GRACE_FLOOR_USD) {
-          net = OFFLINE_GRACE_FLOOR_USD - st.agency.funds;
+        if (net < 0) {
+          if (st.agency.funds <= OFFLINE_GRACE_FLOOR_USD) {
+            net = 0;
+          } else if ((st.agency.funds + net) < OFFLINE_GRACE_FLOOR_USD) {
+            net = OFFLINE_GRACE_FLOOR_USD - st.agency.funds;
+          }
         }
         st.agency.funds += net;
         burnTotal += burn;
@@ -1740,8 +1805,8 @@
     for (const tr of st.transfers) {
       if (tr.completed || targetS < tr.arriveS) continue;
       tr.completed = true;
-      const prb = st.objects.find(o => o.id === tr.probeId && o.alive);
-      if (!prb) continue;
+      const prb = getObjectById(st, tr.probeId);
+      if (!prb || !prb.alive) continue;
       if (P) {
         const res = P.resolveTransferArrival(st, tr, prb, targetS);
         if (tr.useAerocapture && res.captured) st.aerobrakesDone = (st.aerobrakesDone || 0) + 1;
@@ -1752,15 +1817,18 @@
         st.arrivals += 1;
       }
     }
+    if (st.transfers.length > 32) {
+      st.transfers = st.transfers.filter(t => !t.completed).concat(st.transfers.filter(t => t.completed).slice(-16));
+    }
 
     // 4. Recurring Physical Automated Mining Shuttle Loops (delivers ore & volatile ice to station ISRU depots!)
     if (Array.isArray(st.shuttleLoops)) {
       for (const sh of st.shuttleLoops) {
         if (!sh.active || targetS < sh.lastHaulS + sh.intervalS) continue;
-        const prb = st.objects.find(o => o.id === sh.probeId && o.alive);
-        const ast = st.objects.find(o => o.id === sh.asteroidId && o.alive);
-        const stn = st.objects.find(o => o.id === sh.stationId && o.alive);
-        if (!prb || !ast || !stn) { sh.active = false; continue; }
+        const prb = getObjectById(st, sh.probeId);
+        const ast = getObjectById(st, sh.asteroidId);
+        const stn = getObjectById(st, sh.stationId);
+        if (!prb || !prb.alive || !ast || !ast.alive || !stn || !stn.alive) { sh.active = false; continue; }
         const trips = Math.floor((targetS - sh.lastHaulS) / sh.intervalS);
         if (trips <= 0) continue;
         sh.lastHaulS += trips * sh.intervalS;
@@ -1866,7 +1934,7 @@
     VERSION, VERSION_NUM, STARTING_FUNDS_USD, LOCAL_HELIO_REACH_AU, REFINERY_COST_USD, SOLAR_ARRAY_COST_USD, RESUPPLY_COST_USD,
     AU_KM, C_KM_S, G0, DAY_S, DEG2RAD, RAD2DEG, SOLAR_EPOCH, BODIES, KINDS, KIND_NAMES,
     vAdd, vSub, vScale, vDot, vCross, vLen, vDist, vNorm, clamp, wrap2Pi, makeRng, rngRange,
-    keplerPeriod, periapsis, apoapsis, keplerPosInto, computeAllBodyHelio, keplerToState,
+    keplerPeriod, periapsis, apoapsis, getOrbitCache, getObjectById, keplerPosInto, computeAllBodyHelio, keplerToState,
     stateToKepler, bodyHelio, objHelio, hohmann, tsiolkovsky, seedState, hydratePhysicsState, migrateState,
     advanceUniverse, pushEvent, visibleName, bestRelayDiscount, refreshContracts,
     evalBlueprint, hasLocalCraft, dispatchFee, dispatchInfo, findSupportingCraft,

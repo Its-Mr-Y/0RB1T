@@ -634,10 +634,32 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
             if obj.kind != .Asteroid && obj.kind != .Comet { continue }
             rp := kepler_periapsis_km(obj.orbit)
             ra := kepler_apoapsis_km(obj.orbit)
+            el := obj.orbit
+            abs_a := math.abs(el.a_km)
+            if abs_a < 1e-6 { continue }
+            sun_mu := body_mu(.Sun)
+            n_obj := math.sqrt(sun_mu / (abs_a * abs_a * abs_a))
+            sq_obj := el.e < 1.0 ? math.sqrt(max(0.0, 1.0 - el.e * el.e)) : math.sqrt(max(1e-9, el.e * el.e - 1.0))
+            cO, sO := math.cos(el.lan_rad), math.sin(el.lan_rad)
+            cw, sw := math.cos(el.argp_rad), math.sin(el.argp_rad)
+            ci, si := math.cos(el.i_rad), math.sin(el.i_rad)
+            Px, Py, Pz := cO*cw - sO*sw*ci, sO*cw + cO*sw*ci, sw*si
+            Qx, Qy, Qz := -cO*sw - sO*cw*ci, -sO*sw + cO*cw*ci, cw*si
             for pi in 0..<3 {
                 if ra < pl_rp[pi] - pl_soi[pi] || rp > pl_ra[pi] + pl_soi[pi] { continue }
                 for ti in 0..<nt {
-                    o_pos, _ := kepler_to_state(obj.orbit, grav_times[ti])
+                    M := el.m0_rad + n_obj * f64(grav_times[ti] - el.epoch_s)
+                    xpf, ypf: f64
+                    if el.e < 1.0 {
+                        E := solve_kepler_elliptical(M, el.e)
+                        xpf = abs_a * (math.cos(E) - el.e)
+                        ypf = abs_a * sq_obj * math.sin(E)
+                    } else {
+                        H := solve_kepler_hyperbolic(M, el.e)
+                        xpf = abs_a * (el.e - math.cosh(H))
+                        ypf = abs_a * sq_obj * math.sinh(H)
+                    }
+                    o_pos := Vec3{Px*xpf + Qx*ypf, Py*xpf + Qy*ypf, Pz*xpf + Qz*ypf}
                     if v3_dist(pl_pos[ti][pi], o_pos) < pl_soi[pi] {
                         if apply_gravity_perturbation(u, es, &obj, grav_planets[pi], grav_times[ti], agency_notify) {
                             break
