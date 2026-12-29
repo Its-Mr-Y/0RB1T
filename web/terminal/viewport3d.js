@@ -761,11 +761,17 @@
     let Ux = [1, 0, 0], Uy = [0, 1, 0], Uz = [0, 0, 1];
     let orbitAngle = 0;
 
+    const P0 = global.OrbitPhysics;
     if (focusObj) {
       focusParent = focusObj.orbit.parent;
       focusStateRel = E.keplerToState(focusObj.orbit, nowS);
       const fp = BODY_POS_CACHE[focusParent];
-      pivotHelio = [fp[0] + focusStateRel.p[0], fp[1] + focusStateRel.p[1], fp[2] + focusStateRel.p[2]];
+      if (P0 && focusObj.lagrangePoint) {
+        pivotHelio = P0.computeLagrangeState(focusObj.lagrangePoint, nowS, BODY_POS_CACHE);
+        focusStateRel = { p: [pivotHelio[0] - fp[0], pivotHelio[1] - fp[1], pivotHelio[2] - fp[2]], v: focusStateRel.v };
+      } else {
+        pivotHelio = [fp[0] + focusStateRel.p[0], fp[1] + focusStateRel.p[1], fp[2] + focusStateRel.p[2]];
+      }
       orbitAngle = Math.atan2(focusStateRel.p[1], focusStateRel.p[0]);
       if (focusObj.orbit.parent !== "Sun" && focusObj.kind !== "MOON") {
         Uz = vNorm(focusStateRel.p);
@@ -1126,11 +1132,17 @@
       if (!o.alive) continue;
       if (cam.localOnly && o.orbit.parent !== focusParent && o.id !== selectedObjId) continue;
 
-      const par = BODY_POS_CACHE[o.orbit.parent];
-      E.keplerPosInto(o.orbit, nowS, SCRATCH_REL);
-      const wx = par[0] + SCRATCH_REL[0];
-      const wy = par[1] + SCRATCH_REL[1];
-      const wz = par[2] + SCRATCH_REL[2];
+      let wx, wy, wz;
+      if (P && o.lagrangePoint) {
+        const lp = P.computeLagrangeState(o.lagrangePoint, nowS, BODY_POS_CACHE);
+        wx = lp[0]; wy = lp[1]; wz = lp[2];
+      } else {
+        const par = BODY_POS_CACHE[o.orbit.parent];
+        E.keplerPosInto(o.orbit, nowS, SCRATCH_REL);
+        wx = par[0] + SCRATCH_REL[0];
+        wy = par[1] + SCRATCH_REL[1];
+        wz = par[2] + SCRATCH_REL[2];
+      }
       const dx = wx - pivX - coX;
       const dy = wy - pivY - coY;
       const dz = wz - pivZ - coZ;

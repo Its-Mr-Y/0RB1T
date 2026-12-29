@@ -1157,7 +1157,8 @@
 
         const ka = st.knowledge[A.obj.id], kb = st.knowledge[B.obj.id];
         const sig = Math.hypot(ka?.alongSigmaKm || 1.2, kb?.alongSigmaKm || 1.2);
-        const pc = computeCollisionProbabilityPc(cpa.missKm, ((A.obj.radiusM || 4) + (B.obj.radiusM || 4)) / 1000 + 0.015, sig);
+        const hardBodyR = ((A.obj.radiusM || 4) + (B.obj.radiusM || 4)) / 1000;
+        const pc = computeCollisionProbabilityPc(cpa.missKm, hardBodyR + 0.015, sig);
 
         // Autonomous conjunction avoidance for owned spacecraft!
         for (const mine of [A.obj, B.obj]) {
@@ -1173,8 +1174,14 @@
           }
         }
 
-        // Lethal hypervelocity collision on direct impact (<= 1.2 km)
-        if (cpa.missKm <= 1.2 && cpa.sa && cpa.sb && (A.obj.kind === "SAT" || B.obj.kind === "SAT")) {
+        // Lethal hypervelocity collision matching Native Odin parity: max(1.5*hardBodyR, 0.05 km) OR stochastic Pc >= 0.05
+        const impactThresh = Math.max(hardBodyR * 1.5, 0.05);
+        let directHit = cpa.missKm <= impactThresh;
+        if (!directHit && pc >= 0.05) {
+          const hitRng = E.makeRng((st.seed ^ Math.floor(cpa.tcaS) ^ A.obj.id ^ (B.obj.id << 16)) >>> 0);
+          directHit = hitRng() < pc;
+        }
+        if (directHit && cpa.sa && cpa.sb && (A.obj.kind === "SAT" || B.obj.kind === "SAT")) {
           const oa = A.obj, ob = B.obj;
           const relV = cpa.relVKms || E.vLen(E.vSub(cpa.sa.v, cpa.sb.v));
           const cmV = E.vScale(E.vAdd(cpa.sa.v, cpa.sb.v), 0.5);

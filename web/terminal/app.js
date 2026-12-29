@@ -224,6 +224,18 @@
       const sRes = await fetch(`${base}/api/v1/universe/state`);
       if (!sRes.ok) throw new Error("state");
       const data = await sRes.json();
+      ui.st.clockPolicy = "MULTIPLAYER_REALTIME";
+      if (ui.timeRate > 1) ui.timeRate = 1;
+      if (typeof data.serverTimeS === "number" && Number.isFinite(data.serverTimeS)) {
+        const driftS = data.serverTimeS - ui.st.nowS;
+        if (driftS > 15) {
+          E.advanceUniverse(ui.st, ui.st.nowS + Math.min(driftS, 90 * E.DAY_S));
+          if (Math.abs(data.serverTimeS - ui.st.nowS) > 30) ui.st.nowS = data.serverTimeS;
+        } else if (driftS < -30) {
+          // Re-align solo-warped local clock back onto live shared server epoch
+          ui.st.nowS = data.serverTimeS;
+        }
+      }
       ui.mp.agencies = Array.isArray(data.agencies) ? data.agencies : [];
       ui.mp.lastSyncMs = Date.now();
       ui.mp.status = `UPLINK ACTIVE · ${ui.mp.agencies.length} AGENC${ui.mp.agencies.length === 1 ? "Y" : "IES"}`;
@@ -2120,6 +2132,7 @@
   let lastMs = performance.now();
   let lastChromeTick = 0;
   let lastInspTick = 0;
+  let lastPhysAdvanceS = ui.st.nowS;
   function animFrame(nowMs) {
     requestAnimationFrame(animFrame);
     if (document.hidden) return;
@@ -2127,19 +2140,29 @@
     lastMs = nowMs;
 
     if (ui.timeRate > 0) {
-      ui.st.nowS += dt * ui.timeRate;
-      // Deliver any speed-of-light commands that just arrived during continuous real-time playback!
-      if (ui.st.cmdQueue && ui.st.cmdQueue.length > 0) {
-        let delivered = false;
+      const nextS = ui.st.nowS + dt * ui.timeRate;
+      if (lastPhysAdvanceS > nextS) lastPhysAdvanceS = nextS;
+      let shouldAdvance = (nextS - lastPhysAdvanceS) >= 900; // Tick full 20-module physics every 15 sim mins during live warp!
+      if (!shouldAdvance && ui.st.cmdQueue && ui.st.cmdQueue.length > 0) {
         for (const cmd of ui.st.cmdQueue) {
-          if (!cmd.executed && ui.st.nowS >= cmd.deliverAtS) {
-            E.advanceUniverse(ui.st, ui.st.nowS);
-            delivered = true;
-            break;
-          }
+          if (!cmd.executed && nextS >= cmd.deliverAtS) { shouldAdvance = true; break; }
         }
-        if (delivered && ui.app === "flight") renderAll();
       }
+      if (!shouldAdvance && ui.st.transfers && ui.st.transfers.length > 0) {
+        for (const tr of ui.st.transfers) {
+          if (!tr.completed && nextS >= tr.arriveS) { shouldAdvance = true; break; }
+        }
+      }
+      if (shouldAdvance) {
+        ui.st.nowS = lastPhysAdvanceS;
+        E.advanceUniverse(ui.st, nextS);
+        lastPhysAdvanceS = ui.st.nowS;
+        if (ui.app === "flight" || ui.app === "archive") renderAll();
+      } else {
+        ui.st.nowS = nextS;
+      }
+    } else {
+      lastPhysAdvanceS = ui.st.nowS;
     }
 
     if (nowMs - lastChromeTick >= 160) {
@@ -2167,13 +2190,14 @@
             const par = E.BODIES[obj.orbit.parent];
             const oRel = E.keplerToState(obj.orbit, ui.st.nowS);
             const eP = E.bodyHelio("Earth", ui.st.nowS).p;
-            const oH = E.objHelio(obj.orbit, ui.st.nowS);
+            const oHPos = P ? P.resolveObjectHelio(obj, ui.st.nowS) : E.objHelio(obj.orbit, ui.st.nowS).p;
             const altKm = Math.max(0, E.vLen(oRel.p) - par.r);
-            const lt = E.vDist(eP, oH.p) / E.C_KM_S;
+            const directLt = E.vDist(eP, oHPos) / E.C_KM_S;
+            const elLink = (frameInfo && frameInfo.selTelemetry) || V3.computeEclipseAndLink(ui.st, obj, ui.st.nowS);
+            const routeLt = (elLink && elLink.route) ? elLink.route.totalLightTimeS : directLt;
             kv[1].textContent = altKm >= 1e6 ? `${(altKm / E.AU_KM).toFixed(3)} AU` : `${altKm.toFixed(1)} km`;
             kv[2].textContent = `${E.vLen(oRel.v).toFixed(2)} km/s`;
-            kv[3].textContent = lt < 120 ? `${lt.toFixed(1)} s` : `${(lt / 60).toFixed(2)} min`;
-            const elLink = (frameInfo && frameInfo.selTelemetry) || V3.computeEclipseAndLink(ui.st, obj, ui.st.nowS);
+            kv[3].textContent = routeLt < 120 ? `${routeLt.toFixed(1)} s` : `${(routeLt / 60).toFixed(2)} min`;
             const sunEl = document.getElementById("insp-sun");
             const lnkEl = document.getElementById("insp-link");
             if (sunEl) { sunEl.textContent = elLink.sunLabel; sunEl.className = "v" + (elLink.inEclipse ? " sig" : ""); }

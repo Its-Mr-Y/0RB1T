@@ -117,7 +117,7 @@ export default {
 
         if (action === "deploy_relay" || (!existing && isRelay)) {
           await db.prepare("INSERT INTO shared_events (occurred_s, kind, agency_id, headline, detail) VALUES (?, ?, ?, ?, ?)")
-            .bind(nowS, "RELAY", agencyId, `${agencyId} brought relay ${designation} online (${parent}, ${Math.round(relayDisc)}% savings)`, "Shared deep-space relay transponder synchronized across the 0RB1T network.").run();
+            .bind(nowS, "RELAY", agencyId, `${agencyId} brought relay ${designation} online (${parent}, ${Math.round(relayDisc)}% DSN ops savings)`, "Shared deep-space relay transponder synchronized across the 0RB1T network.").run();
         } else if (!existing) {
           await db.prepare("INSERT INTO shared_events (occurred_s, kind, agency_id, headline, detail) VALUES (?, ?, ?, ?, ?)")
             .bind(nowS, "RIVAL", agencyId, `${agencyId} launched ${designation} into ${parent} orbit`, `Live telemetry beacon synced (a=${Math.round(aKm)} km, e=${e.toFixed(3)}).`).run();

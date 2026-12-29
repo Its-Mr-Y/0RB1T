@@ -1,8 +1,7 @@
 name: Deploy 0RB1T.MR-Y.DEV to GitHub Pages
 
+# Manual trigger only while 0RB1T.MR-Y.DEV is hosted externally (enable GitHub Pages in repo Settings to run)
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
 
 permissions:
