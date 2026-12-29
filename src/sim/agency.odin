@@ -42,25 +42,34 @@ Launcher_Type :: enum {
 }
 
 Spacecraft_Blueprint :: struct {
-    name:         string,
-    bus:          Bus_Class,
-    propulsion:   Propulsion_Type,
-    propellant_kg: f64,
-    instruments:  Instrument_Loadout,
-    launcher:     Launcher_Type,
-    autonomy:     Autonomy_Rules,
+    name:           string,
+    bus:            Bus_Class,
+    propulsion:     Propulsion_Type,
+    propellant_kg:  f64,
+    instruments:    Instrument_Loadout,
+    launcher:       Launcher_Type,
+    autonomy:       Autonomy_Rules,
+    // Extended engineering parameters (zero-defaulted cleanly):
+    power_source:   Power_Source,
+    heat_shield_kg: f64,
+    rad_hardening:  f64, // 0.0 .. 0.90
+    cryo_tank:      bool,
+    cargo_cap_kg:   f64,
 }
 
 Blueprint_Metrics :: struct {
-    dry_mass_kg:     f64,
-    wet_mass_kg:     f64,
-    isp_s:           f64,
-    delta_v_ms:      f64,
-    base_cost_usd:   i64,
-    relay_discount_pct: f64,
-    final_cost_usd:  i64,
-    max_payload_kg:  f64,
-    fits_launcher:   bool,
+    dry_mass_kg:        f64,
+    wet_mass_kg:        f64,
+    isp_s:              f64,
+    delta_v_ms:         f64,
+    thrust_n:           f64,
+    power_1au_w:        f64,
+    base_cost_usd:      i64,
+    relay_discount_pct: f64, // DSN ops/relay network efficiency savings
+    dsn_ops_savings_usd: i64,
+    final_cost_usd:     i64,
+    max_payload_kg:     f64,
+    fits_launcher:      bool,
 }
 
 Contract_Category :: enum {
@@ -71,11 +80,15 @@ Contract_Category :: enum {
     Comet_Sample,
     Moon_Mapping,
     UNID_Classification,
+    Rescue_Recovery,
+    Planetary_Defense,
+    ISRU_Delivery,
 }
 
 Contract :: struct {
     id:           u64,
     category:     Contract_Category,
+    tier:         Mission_Tier,
     client:       string,
     title:        string,
     brief:        string,
@@ -95,29 +108,31 @@ Staff_Role :: enum {
 }
 
 Ground_Station :: struct {
-    name:         string,
-    longitude_deg: f64,
-    dish_m:       f64,
+    name:           string,
+    longitude_deg:  f64,
+    latitude_deg:   f64,
+    dish_m:         f64,
     radar_range_km: f64,
 }
 
 Agency :: struct {
-    id:                   string,
-    name:                 string,
-    funds_usd:            i64,
-    daily_burn_usd:       i64,
-    science_sold_usd:     i64,
-    ore_revenue_usd:      i64,
-    passive_revenue_usd:  i64,
-    total_burn_paid_usd:  i64,
-    deep_dishes_built:    int,
-    shipyards_built:      int,
-    asteroids_captured:   int,
-    discoveries:          int,
-    staff:                [Staff_Role]int,
-    ground_stations:      [dynamic]Ground_Station,
-    contracts:            [dynamic]Contract,
-    next_contract_id:     u64,
+    id:                    string,
+    name:                  string,
+    funds_usd:             i64,
+    daily_burn_usd:        i64,
+    science_sold_usd:      i64,
+    ore_revenue_usd:       i64,
+    passive_revenue_usd:   i64,
+    relay_toll_revenue_usd: i64,
+    total_burn_paid_usd:   i64,
+    deep_dishes_built:     int,
+    shipyards_built:       int,
+    asteroids_captured:    int,
+    discoveries:           int,
+    staff:                 [Staff_Role]int,
+    ground_stations:       [dynamic]Ground_Station,
+    contracts:             [dynamic]Contract,
+    next_contract_id:      u64,
 }
 
 agency_init :: proc(id, name: string, starting_funds: i64 = 12_000_000) -> Agency {
@@ -136,7 +151,7 @@ agency_init :: proc(id, name: string, starting_funds: i64 = 12_000_000) -> Agenc
     ag.staff[.Propulsion_Eng] = 1
     ag.staff[.Autonomy_AI] = 1
     append(&ag.ground_stations, Ground_Station{
-        name = strings.clone("P.O.S. Tracking Station Alpha"), longitude_deg = -116.8, dish_m = 34.0, radar_range_km = 50_000.0,
+        name = strings.clone("P.O.S. Tracking Station Alpha"), longitude_deg = -116.8, latitude_deg = 35.4, dish_m = 34.0, radar_range_km = 50_000.0,
     })
     return ag
 }
@@ -154,12 +169,19 @@ agency_destroy :: proc(ag: ^Agency) {
     delete(ag.contracts)
 }
 
-// Finds the best available public or owned relay network discount in the universe!
-// Demonstrates: "Another player established a relay that makes your next mission substantially cheaper."
+// Finds the best geometrically relevant public or owned relay DSN ops savings for `target_body`!
+// Relays no longer discount unrelated planets blindly: they must orbit `target_body` or act as a Sun-Earth L4/L5 / Earth-Moon L2 bridge.
 best_relay_discount_pct :: proc(u: ^Universe, agency_id: string, target_body: Body_ID) -> (discount_pct: f64, provider_name: string) {
     for obj in u.objects {
-        if !obj.alive || !obj.is_relay { continue }
-        same_zone := obj.orbit.parent == target_body || obj.orbit.parent == .Earth || obj.orbit.parent == .Sun
+        if !obj.alive || !obj.is_relay || obj.in_safe_mode || obj.rad_fault { continue }
+        same_zone := obj.orbit.parent == target_body
+        if !same_zone && target_body == .Earth && obj.orbit.parent == .Earth { same_zone = true }
+        if !same_zone && target_body == .Moon && (obj.orbit.parent == .Moon || (obj.lagrange_point == .L2 && obj.lagrange_secondary == .Moon)) {
+            same_zone = true
+        }
+        if !same_zone && target_body != .Earth && target_body != .Moon && is_l4_l5_conjunction_bridge(obj.lagrange_point, obj.lagrange_primary, obj.lagrange_secondary) {
+            same_zone = true
+        }
         if !same_zone { continue }
         eff := obj.relay_fee_discount_pct
         if obj.owner_agency == agency_id {
@@ -173,7 +195,7 @@ best_relay_discount_pct :: proc(u: ^Universe, agency_id: string, target_body: Bo
     return discount_pct, provider_name
 }
 
-// Another player deploying a public relay reduces everyone's mission costs!
+// Another player deploying a public relay reduces everyone's deep-space DSN ops costs & bridges blackouts!
 deploy_player_relay :: proc(
     u: ^Universe,
     owner_agency: string,
@@ -184,6 +206,7 @@ deploy_player_relay :: proc(
 ) -> u64 {
     id := u.next_obj_id
     u.next_obj_id += 1
+    pwr_src := (orbit.parent == .Jupiter || orbit.parent == .Saturn) ? Power_Source.RTG_Nuclear : Power_Source.Solar_Array
     obj := Space_Object{
         id                     = id,
         designation            = strings.clone(designation),
@@ -192,6 +215,9 @@ deploy_player_relay :: proc(
         true_kind              = .Player_Probe,
         orbit                  = orbit,
         mass_kg                = 1_850.0,
+        dry_mass_kg            = 1_450.0,
+        propellant_kg          = 400.0,
+        propellant_cap_kg      = 500.0,
         radius_m               = 6.5,
         albedo                 = 0.50,
         spectral               = .A_Artificial_Alloy,
@@ -200,14 +226,28 @@ deploy_player_relay :: proc(
         is_relay               = true,
         relay_fee_discount_pct = clamp(discount_pct, 5.0, 45.0),
         relay_range_km         = 1_200_000_000.0,
+        relay_dish_m           = 7.5,
+        relay_bandwidth_kbps   = 280.0,
+        relay_toll_usd_per_mb  = 36.0,
         transponder_sig        = fmt.aprintf("PUB-RELAY-%04d", id),
         dv_budget_ms           = 1_200.0,
+        propulsion             = .Hall_Ion_Drive,
+        power_source           = pwr_src,
+        power_w                = pwr_src == .RTG_Nuclear ? 950.0 : 4_800.0,
+        battery_wh             = 640.0,
+        battery_cap_wh         = 680.0,
+        rad_hardening          = orbit.parent == .Jupiter ? 0.85 : 0.40,
+        area_m2                = 26.0,
+        cd                     = 2.2,
+        instruments            = {.Deep_Relay_Dish, .Optical_Imager},
+        autonomy_rules         = {.Auto_Low_Power_Safe_Mode, .Auto_Evade_Conjunction},
+        autonomy_cfg           = default_autonomy_config(),
         alive                  = true,
     }
     append(&u.objects, obj)
     universe_push_event(u, now_s, .Player_Relay_Online, owner_agency, id,
-        fmt.tprintf("%s brought relay %s online (%.0f%% mission cost savings)", owner_agency, designation, obj.relay_fee_discount_pct),
-        fmt.tprintf("Public deep-space relay active around %s.", SOLAR_BODIES[orbit.parent].name))
+        fmt.tprintf("%s brought relay %s online (%.0f%% DSN ops savings)", owner_agency, designation, obj.relay_fee_discount_pct),
+        fmt.tprintf("Public RF relay active around %s (%.1fm dish, %.0f kbps).", SOLAR_BODIES[orbit.parent].name, obj.relay_dish_m, obj.relay_bandwidth_kbps))
     return id
 }
 
@@ -221,13 +261,24 @@ evaluate_blueprint :: proc(u: ^Universe, agency_id: string, bp: Spacecraft_Bluep
     case .Station_Core_Bus: bus_mass = 6500; bus_cost = 5_800_000
     }
 
-    isp, eng_mass, eng_cost: f64
-    switch bp.propulsion {
-    case .Hydrazine_RCS:     isp = 230;  eng_mass = 45;  eng_cost = 180_000
-    case .Biprop_Hypergolic: isp = 320;  eng_mass = 160; eng_cost = 520_000
-    case .Hall_Ion_Drive:    isp = 2800; eng_mass = 210; eng_cost = 1_100_000
-    case .Nuclear_Thermal:   isp = 850;  eng_mass = 780; eng_cost = 2_600_000
+    spec := propulsion_spec(bp.propulsion)
+    isp := spec.isp_s
+    eng_mass := spec.eng_mass_kg
+    eng_cost := f64(spec.eng_cost_usd)
+
+    // Power source mass, cost & nominal 1 AU electrical generation
+    pwr_mass, pwr_cost, pwr_w: f64
+    switch bp.power_source {
+    case .Solar_Array:     pwr_mass = 0;   pwr_cost = 0;         pwr_w = 5_000.0
+    case .RTG_Nuclear:     pwr_mass = 95;  pwr_cost = 1_100_000; pwr_w = 950.0
+    case .Fission_Reactor: pwr_mass = 480; pwr_cost = 3_400_000; pwr_w = 12_000.0
     }
+
+    shield_mass := clamp(bp.heat_shield_kg, 0.0, 2_500.0)
+    shield_cost := shield_mass * 4_500.0
+    rad_frac := clamp(bp.rad_hardening, 0.0, 0.90)
+    rad_mass := rad_frac * 240.0
+    rad_cost := rad_frac * 950_000.0
 
     inst_mass := 0.0
     inst_cost := 0.0
@@ -256,24 +307,40 @@ evaluate_blueprint :: proc(u: ^Universe, agency_id: string, bp: Spacecraft_Bluep
     }
     if has_shipyard { launch_cost *= 0.50 }
 
-    dry := bus_mass + eng_mass + inst_mass
+    // Deep-Space Network (DSN) operations & tracking lease allocation (scales with target regime!).
+    // Relays save REAL ground-network DSN ops cost rather than discounting steel on Earth!
+    dsn_ops_base: f64 = 250_000.0
+    #partial switch target_body {
+    case .Earth:   dsn_ops_base = 200_000.0
+    case .Moon:    dsn_ops_base = 450_000.0
+    case .Mars, .Venus, .Mercury: dsn_ops_base = 950_000.0
+    case .Ceres, .Sun: dsn_ops_base = 1_250_000.0
+    case:          dsn_ops_base = 1_900_000.0 // Jupiter, Saturn, outer system
+    }
+
+    dry := bus_mass + eng_mass + pwr_mass + shield_mass + rad_mass + inst_mass
     wet := dry + max(0.0, bp.propellant_kg)
     dv := tsiolkovsky_dv_ms(isp, wet, dry)
-    base_cost := i64(bus_cost + eng_cost + inst_cost + launch_cost)
+    hardware_cost := bus_cost + eng_cost + pwr_cost + shield_cost + rad_cost + inst_cost + launch_cost
+    base_cost := i64(hardware_cost + dsn_ops_base)
 
     disc_pct, _ := best_relay_discount_pct(u, agency_id, target_body)
-    final_cost := i64(f64(base_cost) * (1.0 - disc_pct / 100.0))
+    dsn_savings := i64(dsn_ops_base * (disc_pct / 100.0))
+    final_cost := max(i64(hardware_cost), base_cost - dsn_savings)
 
     return Blueprint_Metrics{
-        dry_mass_kg        = dry,
-        wet_mass_kg        = wet,
-        isp_s              = isp,
-        delta_v_ms         = dv,
-        base_cost_usd      = base_cost,
-        relay_discount_pct = disc_pct,
-        final_cost_usd     = final_cost,
-        max_payload_kg     = launch_cap,
-        fits_launcher      = wet <= launch_cap,
+        dry_mass_kg         = dry,
+        wet_mass_kg         = wet,
+        isp_s               = isp,
+        delta_v_ms          = dv,
+        thrust_n            = spec.max_thrust_n,
+        power_1au_w         = pwr_w,
+        base_cost_usd       = base_cost,
+        relay_discount_pct  = disc_pct,
+        dsn_ops_savings_usd = dsn_savings,
+        final_cost_usd      = final_cost,
+        max_payload_kg      = launch_cap,
+        fits_launcher       = wet <= launch_cap,
     }
 }
 
@@ -297,6 +364,12 @@ agency_launch_spacecraft :: proc(
     id := u.next_obj_id
     u.next_obj_id += 1
     is_rel := .Deep_Relay_Dish in bp.instruments
+    is_cryo := bp.cryo_tank || bp.propulsion == .Nuclear_Thermal
+    cargo_cap := bp.cargo_cap_kg > 0.0 ? bp.cargo_cap_kg : (bp.bus == .Mining_Rig_Bus ? 6_000.0 : 500.0)
+    rules := bp.autonomy
+    if rules == {} {
+        rules = {.Auto_Capture_Burn, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode}
+    }
     obj := Space_Object{
         id                     = id,
         designation            = strings.clone(len(bp.name) > 0 ? bp.name : fmt.tprintf("CRAFT-%03d", id)),
@@ -305,7 +378,16 @@ agency_launch_spacecraft :: proc(
         true_kind              = bp.bus == .Station_Core_Bus ? .Space_Station : .Player_Probe,
         orbit                  = Kepler_Elements{.Earth, 6_820.0, 0.002, 28.5 * DEG2RAD, 0.3, 0.0, 0.0, now_s},
         mass_kg                = metrics.wet_mass_kg,
+        dry_mass_kg            = metrics.dry_mass_kg,
+        propellant_kg          = max(0.0, bp.propellant_kg),
+        propellant_cap_kg      = max(500.0, bp.propellant_kg),
+        cryo_propellant        = is_cryo,
+        cargo_cap_kg           = cargo_cap,
+        heat_shield_kg         = clamp(bp.heat_shield_kg, 0.0, 2_500.0),
+        rad_hardening          = clamp(bp.rad_hardening, 0.0, 0.90),
         radius_m               = bp.bus == .Station_Core_Bus ? 24.0 : 4.2,
+        area_m2                = bp.bus == .Station_Core_Bus ? 450.0 : 22.0,
+        cd                     = 2.2,
         albedo                 = 0.48,
         spectral               = .A_Artificial_Alloy,
         health_pct             = 100.0,
@@ -313,20 +395,31 @@ agency_launch_spacecraft :: proc(
         is_relay               = is_rel,
         relay_fee_discount_pct = is_rel ? 24.0 : 0.0,
         relay_range_km         = is_rel ? 1_000_000_000.0 : 500_000.0,
+        relay_dish_m           = is_rel ? 6.5 : 1.5,
+        relay_bandwidth_kbps   = is_rel ? 240.0 : 45.0,
+        relay_toll_usd_per_mb  = is_rel ? 38.0 : 0.0,
         transponder_sig        = fmt.aprintf("POS-%s-%04d", ag.id, id),
         dv_budget_ms           = metrics.delta_v_ms,
+        propulsion             = bp.propulsion,
+        power_source           = bp.power_source,
+        power_w                = metrics.power_1au_w,
+        battery_wh             = bp.bus == .Station_Core_Bus ? 3_500.0 : 480.0,
+        battery_cap_wh         = bp.bus == .Station_Core_Bus ? 4_000.0 : 500.0,
+        instruments            = bp.instruments,
+        autonomy_rules         = rules,
+        autonomy_cfg           = default_autonomy_config(),
         alive                  = true,
     }
     if obj.kind == .Space_Station {
-        obj.modules = Station_Modules{hab = 1, solar_array = 1, comms_hub = 1, supply_pct = 100.0}
+        obj.modules = Station_Modules{hab = 1, solar_array = 1, comms_hub = 1, fuel_depot = 1, supply_pct = 100.0, propellant_depot_kg = 4_000.0}
     }
     append(&u.objects, obj)
     universe_set_knowledge(u, ag.id, Catalog_Entry{
         object_id = id, level = .Identified, sigma_km = 0.02, last_observed_s = now_s,
         observation_count = 1, catalogued = true, notes = "launched_by_agency",
     })
-    return id, metrics, true, fmt.tprintf("Launched %s into LEO (dv %.0f m/s, cost $%d with %.0f%% relay discount).",
-        obj.designation, metrics.delta_v_ms, metrics.final_cost_usd, metrics.relay_discount_pct)
+    return id, metrics, true, fmt.tprintf("Launched %s into LEO (dv %.0f m/s, cost $%d, DSN ops savings $%d).",
+        obj.designation, metrics.delta_v_ms, metrics.final_cost_usd, metrics.dsn_ops_savings_usd)
 }
 
 // Dynamically generates government & commercial contracts based on real universe objects!
@@ -364,9 +457,31 @@ agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
             has_cat[c.category] = true
         }
     }
+    // Guarantee layered timescale balance (fast LEO/Cislunar contracts alongside deeper missions) within the 6-contract cap!
+    if open_cnt < 6 {
+        _ = ensure_first_week_mission_arc(u, ag)
+        // Re-tally open contracts and trim any excess beyond 6 if open_cnt was already near cap
+        open_cnt = 0
+        has_cat = {}
+        clear(&used_targets)
+        for c in ag.contracts {
+            used_targets[c.target_id] = true
+            if !c.completed {
+                open_cnt += 1
+                has_cat[c.category] = true
+            }
+        }
+        for open_cnt > 6 && len(ag.contracts) > 0 {
+            last := pop(&ag.contracts)
+            delete(last.client)
+            delete(last.title)
+            delete(last.brief)
+            open_cnt -= 1
+        }
+    }
     if open_cnt >= 6 { return }
 
-    add_c :: proc(ag: ^Agency, open_cnt: ^int, has_cat: ^[Contract_Category]bool, used_targets: ^map[u64]bool, cat: Contract_Category, client, title, brief: string, target_id: u64, reward: i64, baseline: f64 = 0.0) {
+    add_c :: proc(ag: ^Agency, open_cnt: ^int, has_cat: ^[Contract_Category]bool, used_targets: ^map[u64]bool, cat: Contract_Category, tier: Mission_Tier, client, title, brief: string, target_id: u64, reward: i64, baseline: f64 = 0.0) {
         if has_cat[cat] || open_cnt^ >= 6 { return }
         has_cat[cat] = true
         open_cnt^ += 1
@@ -374,7 +489,7 @@ agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
         cid := ag.next_contract_id
         ag.next_contract_id += 1
         append(&ag.contracts, Contract{
-            id = cid, category = cat, client = strings.clone(client),
+            id = cid, category = cat, tier = tier, client = strings.clone(client),
             title = strings.clone(title), brief = strings.clone(brief),
             target_id = target_id, baseline_pct = baseline, reward_usd = reward,
         })
@@ -383,28 +498,29 @@ agency_refresh_contracts :: proc(u: ^Universe, ag: ^Agency) {
     for obj in u.objects {
         if !obj.alive || used_targets[obj.id] { continue }
         if open_cnt >= 6 { break }
+        tier := classify_mission_tier(obj.orbit)
         if obj.kind == .Space_Debris && !has_cat[.Debris_Clearance] {
-            add_c(ag, &open_cnt, &has_cat, &used_targets, .Debris_Clearance, "Orbital Traffic Authority",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Debris_Clearance, tier, "Orbital Traffic Authority",
                 fmt.tprintf("CLEAR HAZARD %s", obj.designation),
                 "Catalogue and salvage LEO debris hazard before next conjunction.", obj.id, 420_000)
         } else if obj.kind == .Asteroid && obj.assay.platinum_ppm > 100.0 && !has_cat[.Asteroid_Survey] {
-            add_c(ag, &open_cnt, &has_cat, &used_targets, .Asteroid_Survey, "Helios Metals Consortium",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Asteroid_Survey, tier, "Helios Metals Consortium",
                 fmt.tprintf("ASSAY METALLIC %s", obj.designation),
                 "Deliver full mass-spectrometer assay for platinum-group reserve valuation.", obj.id, 1_150_000)
         } else if obj.kind == .Artificial_Satellite && obj.health_pct < 75.0 && !has_cat[.Satellite_Servicing] {
-            add_c(ag, &open_cnt, &has_cat, &used_targets, .Satellite_Servicing, "Aether SatCom Corp",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Satellite_Servicing, tier, "Aether SatCom Corp",
                 fmt.tprintf("SERVICE %s", obj.designation),
                 "Rendezvous and restore degraded station-keeping thrusters to 100%.", obj.id, 780_000)
         } else if obj.kind == .Unidentified_Object && !has_cat[.UNID_Classification] {
-            add_c(ag, &open_cnt, &has_cat, &used_targets, .UNID_Classification, "Deep Space Surveillance Desk",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .UNID_Classification, tier, "Deep Space Surveillance Desk",
                 fmt.tprintf("CLASSIFY %s", obj.unid_code),
                 "Obtain multi-epoch trajectory fit and spectral classification.", obj.id, 650_000)
         } else if obj.kind == .Comet && !obj.sample_collected && !has_cat[.Comet_Sample] {
-            add_c(ag, &open_cnt, &has_cat, &used_targets, .Comet_Sample, "Planetary Science Directorate",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Comet_Sample, tier, "Planetary Science Directorate",
                 fmt.tprintf("COMA SAMPLE %s", obj.designation),
                 "Predict perihelion window and collect volatile coma sample.", obj.id, 1_650_000)
         } else if obj.kind == .Natural_Moon && obj.surface_mapped_pct < 100.0 && !has_cat[.Moon_Mapping] {
-            add_c(ag, &open_cnt, &has_cat, &used_targets, .Moon_Mapping, "Jovian Exploration Office",
+            add_c(ag, &open_cnt, &has_cat, &used_targets, .Moon_Mapping, tier, "Jovian Exploration Office",
                 fmt.tprintf("MAP %s SURFACE", obj.designation),
                 "Increase orbital radar surface mapping coverage of target moon.", obj.id, 1_900_000, obj.surface_mapped_pct)
         }
@@ -434,6 +550,12 @@ contract_is_fulfilled :: proc(u: ^Universe, ag: ^Agency, c: Contract) -> bool {
             if o.alive && o.owner_agency == ag.id && o.is_relay { return true }
         }
         return false
+    case .Rescue_Recovery:
+        return found && obj.alive && !obj.in_safe_mode && !obj.rad_fault && obj.health_pct >= 75.0
+    case .Planetary_Defense:
+        return found && obj.alive && obj.orbit.a_km > 0.0 && (obj.orbit.e < 0.99)
+    case .ISRU_Delivery:
+        return found && obj.alive && obj.kind == .Space_Station && obj.modules.propellant_depot_kg >= 500.0
     }
     return false
 }
@@ -476,13 +598,15 @@ agency_advance_economy :: proc(u: ^Universe, ag: ^Agency, start_s, target_s: i64
         if obj.is_relay { public_relays += 1 }
     }
     daily_cost := ag.daily_burn_usd + i64(owned_probes) * 15_000 + i64(owned_stations) * 45_000
-    daily_income := i64(refineries) * 65_000 + i64(public_relays) * 18_000
+    refinery_usd := i64(math.round(f64(i64(refineries) * 65_000) * days))
+    relay_toll_usd := i64(math.round(f64(i64(public_relays) * 18_000) * days))
     burn_usd = i64(math.round(f64(daily_cost) * days))
-    passive_usd = i64(math.round(f64(daily_income) * days))
+    passive_usd = refinery_usd + relay_toll_usd
     net_usd = passive_usd - burn_usd
     ag.funds_usd += net_usd
     ag.total_burn_paid_usd += burn_usd
     ag.passive_revenue_usd += passive_usd
+    ag.relay_toll_revenue_usd += relay_toll_usd
     return net_usd, burn_usd, passive_usd
 }
 

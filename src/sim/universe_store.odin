@@ -48,7 +48,17 @@ CREATE TABLE IF NOT EXISTS universe_objects (
     discovered_by     TEXT NOT NULL,
     discovered_at     INTEGER NOT NULL,
     dv_budget_ms      REAL NOT NULL,
-    alive             INTEGER NOT NULL
+    alive             INTEGER NOT NULL,
+    propulsion        INTEGER NOT NULL DEFAULT 0,
+    power_source      INTEGER NOT NULL DEFAULT 0,
+    battery_wh        REAL NOT NULL DEFAULT 0,
+    propellant_kg     REAL NOT NULL DEFAULT 0,
+    rad_dose_krad     REAL NOT NULL DEFAULT 0,
+    rad_fault         INTEGER NOT NULL DEFAULT 0,
+    spin_period_s     REAL NOT NULL DEFAULT 0,
+    is_tumbling       INTEGER NOT NULL DEFAULT 0,
+    lagrange_point    INTEGER NOT NULL DEFAULT 0,
+    in_safe_mode      INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS agency_accounts (
     agency_id        TEXT PRIMARY KEY,
@@ -60,14 +70,15 @@ CREATE TABLE IF NOT EXISTS agency_accounts (
     discoveries      INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS agency_catalog (
-    agency_id         TEXT NOT NULL,
-    obj_id            INTEGER NOT NULL,
-    knowledge_level   INTEGER NOT NULL,
-    sigma_km          REAL NOT NULL,
-    last_observed_s   INTEGER NOT NULL,
-    observation_count INTEGER NOT NULL,
-    catalogued        INTEGER NOT NULL,
-    notes             TEXT NOT NULL,
+    agency_id            TEXT NOT NULL,
+    obj_id               INTEGER NOT NULL,
+    knowledge_level      INTEGER NOT NULL,
+    sigma_km             REAL NOT NULL,
+    along_track_sigma_km REAL NOT NULL DEFAULT 0,
+    last_observed_s      INTEGER NOT NULL,
+    observation_count    INTEGER NOT NULL,
+    catalogued           INTEGER NOT NULL,
+    notes                TEXT NOT NULL,
     PRIMARY KEY (agency_id, obj_id)
 );
 CREATE TABLE IF NOT EXISTS universe_events (
@@ -82,6 +93,23 @@ CREATE TABLE IF NOT EXISTS universe_events (
 `
     if ok, _ := sql_exec(s.api, s.db, schema); !ok {
         return .Schema_Failed
+    }
+    // Idempotent column migrations for existing pre-physics databases (ignore duplicate column errors).
+    migrations := [?]string{
+        "ALTER TABLE universe_objects ADD COLUMN propulsion INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN power_source INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN battery_wh REAL NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN propellant_kg REAL NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN rad_dose_krad REAL NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN rad_fault INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN spin_period_s REAL NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN is_tumbling INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN lagrange_point INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE universe_objects ADD COLUMN in_safe_mode INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE agency_catalog ADD COLUMN along_track_sigma_km REAL NOT NULL DEFAULT 0;",
+    }
+    for m in migrations {
+        _, _ = sql_exec(s.api, s.db, m)
     }
     return .None
 }
@@ -131,8 +159,9 @@ universe_store_save :: proc(s: ^Station_Store, u: ^Universe, ag: ^Agency) -> Sto
         `INSERT OR REPLACE INTO universe_objects
         (obj_id, designation, unid_code, kind, true_kind, parent_body, a_km, e, i_rad, lan_rad, argp_rad, m0_rad, orbit_epoch_s,
          mass_kg, radius_m, spectral, platinum_ppm, water_ice_pct, health_pct, owner_agency, is_relay, relay_discount,
-         discovered_by, discovered_at, dv_budget_ms, alive)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+         discovered_by, discovered_at, dv_budget_ms, alive,
+         propulsion, power_source, battery_wh, propellant_kg, rad_dose_krad, rad_fault, spin_period_s, is_tumbling, lagrange_point, in_safe_mode)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     if !ok_o { return .IO_Error }
     defer _ = s.api.finalize(o_stmt)
 
@@ -165,6 +194,16 @@ universe_store_save :: proc(s: ^Station_Store, u: ^Universe, ag: ^Agency) -> Sto
         _ = s.api.bind_int64(o_stmt, 24, obj.discovered_at)
         _ = s.api.bind_double(o_stmt, 25, obj.dv_budget_ms)
         _ = s.api.bind_int(o_stmt, 26, obj.alive ? 1 : 0)
+        _ = s.api.bind_int(o_stmt, 27, c.int(obj.propulsion))
+        _ = s.api.bind_int(o_stmt, 28, c.int(obj.power_source))
+        _ = s.api.bind_double(o_stmt, 29, obj.battery_wh)
+        _ = s.api.bind_double(o_stmt, 30, obj.propellant_kg)
+        _ = s.api.bind_double(o_stmt, 31, obj.rad_dose_krad)
+        _ = s.api.bind_int(o_stmt, 32, obj.rad_fault ? 1 : 0)
+        _ = s.api.bind_double(o_stmt, 33, obj.spin_period_s)
+        _ = s.api.bind_int(o_stmt, 34, obj.is_tumbling ? 1 : 0)
+        _ = s.api.bind_int(o_stmt, 35, c.int(obj.lagrange_point))
+        _ = s.api.bind_int(o_stmt, 36, obj.in_safe_mode ? 1 : 0)
         if s.api.step(o_stmt) != SQLITE_DONE { return .IO_Error }
     }
 

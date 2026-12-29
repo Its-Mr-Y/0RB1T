@@ -10,28 +10,34 @@ import sim "../src/sim"
 
 workstation_init :: proc() -> Workstation {
     ws := Workstation{
-        active_app    = .TRACK,
-        track_view    = .Earth_LEO,
-        u             = sim.universe_seed(2026, sim.SOLAR_EPOCH, "POS-ALPHA"),
-        es            = sim.emergent_init(),
-        ag            = sim.agency_init("POS-ALPHA", "Meridian Orbital Dynamics", 18_000_000),
-        cam_yaw       = 0.72,
-        cam_pitch     = 0.44,
-        cam_dist_km   = 24_000.0,
-        grid_on       = true,
-        orbits_on     = true,
-        catlog_filter = -1,
-        archive_filter = -1,
-        traject_dest  = .Jupiter,
-        launch_target = .Jupiter,
-        launch_bp     = sim.Spacecraft_Blueprint{
-            name          = "JOVE-CLIPPER-1",
-            bus           = .DeepSpace_Bus,
-            propulsion    = .Hall_Ion_Drive,
-            propellant_kg = 2_400.0,
-            instruments   = {.Optical_Imager, .Mass_Spectrometer, .Deep_Relay_Dish},
-            launcher      = .Medium_GTO_Rocket,
-            autonomy      = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Mine_And_Flag_Platinum},
+        active_app          = .TRACK,
+        track_view          = .Earth_LEO,
+        u                   = sim.universe_seed(2026, sim.SOLAR_EPOCH, "POS-ALPHA"),
+        es                  = sim.emergent_init(),
+        ag                  = sim.agency_init("POS-ALPHA", "Meridian Orbital Dynamics", 18_000_000),
+        cam_yaw             = 0.72,
+        cam_pitch           = 0.44,
+        cam_dist_km         = 24_000.0,
+        grid_on             = true,
+        orbits_on           = true,
+        catlog_filter       = -1,
+        archive_filter      = -1,
+        traject_dest        = .Jupiter,
+        traject_peri_alt_km = 50.0,
+        clock_policy        = .Solo_Sandbox,
+        porkchop_day        = -1,
+        launch_target       = .Jupiter,
+        launch_bp           = sim.Spacecraft_Blueprint{
+            name           = "JOVE-CLIPPER-1",
+            bus            = .DeepSpace_Bus,
+            propulsion     = .Hall_Ion_Drive,
+            power_source   = .RTG_Nuclear,
+            heat_shield_kg = 120.0,
+            rad_hardening  = 0.50,
+            propellant_kg  = 2_400.0,
+            instruments    = {.Optical_Imager, .Mass_Spectrometer, .Deep_Relay_Dish},
+            launcher       = .Medium_GTO_Rocket,
+            autonomy       = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Mine_And_Flag_Platinum, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
         },
         last_message = "0RB1T.MR-Y.DEV // RESTRICTED ACCESS GRANTED. 1,540+ Solar System tracks live. Select any app [1-9].",
         map_hits     = make([dynamic]struct{ x, y: f32, obj_id: u64 }),
@@ -106,12 +112,14 @@ render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]B
     secs := elapsed_s % 60
     draw_text(r, 16, 754, "TAPE REPLAY", COL_DIM)
     draw_text(r, 118, 752, fmt.tprintf("T+ %02dd %02d:%02d:%02d", days, hrs, mins, secs), COL_AMBER, 1.25)
-    draw_text(r, 322, 754, ws.last_message[:min(len(ws.last_message), 72)], COL_DIM)
+    draw_text(r, 316, 754, ws.last_message[:min(len(ws.last_message), 60)], COL_DIM)
 
-    add_btn(btns, 962,  748, 76, 26, "+1h",          "step_1h",  false)
+    is_mp := ws.clock_policy == .Multiplayer_Realtime
+    add_btn(btns, 818,  748, 138, 26, is_mp ? "CLOCK: LIVE 1:1" : "CLOCK: SOLO", "toggle_clock_policy", is_mp)
+    add_btn(btns, 962,  748, 76, 26, "+1h",            "step_1h",  false)
     add_btn(btns, 1044, 748, 152, 26, "Step forward >", "step_12h", false)
-    add_btn(btns, 1202, 748, 74, 26, "+90d >>",      "step_90d", false)
-    add_btn(btns, 1282, 748, 62, 26, "Reset",        "reset_3d", false)
+    add_btn(btns, 1202, 748, 74, 26, "+90d >>",        "step_90d", false)
+    add_btn(btns, 1282, 748, 62, 26, "Reset",          "reset_3d", false)
 
     // Timeline rule + diagonal hatched occultation zone + orange playhead
     tx0 :: f32(16)
@@ -168,6 +176,19 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
         if v, ok := strconv.parse_u64_of_base(id[4:], 10); ok { ws.selected_probe_id = v; ws.selected_obj_id = v }
         return
     }
+    if strings.has_prefix(id, "aut_") {
+        if v, ok := strconv.parse_int(id[4:], 10); ok && v >= 0 && v < 5 {
+            if prb, ok_p := sim.universe_find_object(&ws.u, ws.selected_probe_id); ok_p {
+                flags := [5]sim.Autonomy_Rule{
+                    .Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Mine_And_Flag_Platinum,
+                    .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode,
+                }
+                prb.autonomy_rules ~= {flags[v]}
+                ws.last_message = fmt.tprintf("Updated autonomy rule %v on %s.", flags[v], prb.designation)
+            }
+        }
+        return
+    }
     if strings.has_prefix(id, "hire_") {
         if v, ok := strconv.parse_int(id[5:], 10); ok && v >= 0 && v < len(sim.Staff_Role) {
             if sim.agency_hire_staff(&ws.ag, sim.Staff_Role(v)) {
@@ -215,6 +236,14 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     case "tv_jup":   ws_set_track_view(ws, .Jupiter_System)
     case "toggle_grid":   ws.grid_on = !ws.grid_on
     case "toggle_orbits": ws.orbits_on = !ws.orbits_on
+    case "toggle_clock_policy":
+        if ws.clock_policy == .Solo_Sandbox {
+            ws.clock_policy = .Multiplayer_Realtime
+            ws.last_message = "Clock locked to LIVE 1:1 MULTIPLAYER mode (manual time-warp disabled; 1:1 realtime only)."
+        } else {
+            ws.clock_policy = .Solo_Sandbox
+            ws.last_message = "Clock set to SOLO SANDBOX mode (+1h / +12h / +90d forward steps enabled)."
+        }
     case "reset_3d":
         if ws.focus_obj_id != 0 { ws_focus_object(ws, ws.focus_obj_id) } else { ws_set_track_view(ws, ws.track_view) }
     case "exit_focus":
@@ -225,24 +254,19 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
         } else {
             ws_focus_object(ws, ws.selected_obj_id)
         }
-    case "step_1h":
+    case "step_1h", "step_12h", "step_90d":
+        step_s := id == "step_1h" ? i64(3600) : (id == "step_12h" ? i64(12 * 3600) : i64(90 * 86400))
+        chk := sim.validate_clock_step(ws.clock_policy, step_s)
+        if !chk.allowed {
+            ws.last_message = chk.reason
+            return
+        }
         prev := ws.u.now_s
-        sim.universe_advance(&ws.u, &ws.es, prev + 3600, ws.ag.id)
-        _, _, _ = sim.agency_advance_economy(&ws.u, &ws.ag, prev, ws.u.now_s)
-        sim.agency_refresh_contracts(&ws.u, &ws.ag)
-        ws.last_message = "Advanced Solar System +1 hour."
-    case "step_12h":
-        prev := ws.u.now_s
-        sim.universe_advance(&ws.u, &ws.es, prev + 12 * 3600, ws.ag.id)
+        sim.universe_advance(&ws.u, &ws.es, prev + chk.effective_step_s, ws.ag.id)
         net, _, _ := sim.agency_advance_economy(&ws.u, &ws.ag, prev, ws.u.now_s)
         sim.agency_refresh_contracts(&ws.u, &ws.ag)
-        ws.last_message = fmt.tprintf("Advanced +12h overnight (net %s, events %d).", fmt_money(net), len(ws.u.events))
-    case "step_90d":
-        prev := ws.u.now_s
-        sim.universe_advance(&ws.u, &ws.es, prev + 90 * 86400, ws.ag.id)
-        net, _, _ := sim.agency_advance_economy(&ws.u, &ws.ag, prev, ws.u.now_s)
-        sim.agency_refresh_contracts(&ws.u, &ws.ag)
-        ws.last_message = fmt.tprintf("Advanced +90 days (net %s, tracks %d).", fmt_money(net), len(ws.u.objects))
+        lbl := id == "step_1h" ? "+1h" : (id == "step_12h" ? "+12h" : "+90d")
+        ws.last_message = fmt.tprintf("Advanced %s (net %s, events %d, Kp %.1f).", lbl, fmt_money(net), len(ws.u.events), ws.es.weather.kp_index)
     case "cat_prev": ws.catlog_page = max(0, ws.catlog_page - 1)
     case "cat_next": ws.catlog_page += 1
     case "jump_track":   ws.active_app = .TRACK
@@ -250,30 +274,42 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     case "jump_spectra": ws.active_app = .SPECTRA
     case "jump_traject": ws.active_app = .TRAJECT
     case "act_observe":
-        res := sim.act_observe_object(&ws.u, ws.ag.id, ws.selected_obj_id, ws.u.now_s)
+        res := sim.act_observe_object_with_agency(&ws.u, &ws.ag, ws.selected_obj_id, ws.u.now_s)
         if res.ok { sim.agency_sell_science(&ws.ag, res.reward_usd) }
         ws.last_message = res.summary
     case "act_survey":
         if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
             res: sim.Action_Result
             if obj.kind == .Unidentified_Object {
-                _ = sim.act_observe_object(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
-                _ = sim.act_observe_object(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
+                _ = sim.act_observe_object_with_agency(&ws.u, &ws.ag, obj.id, ws.u.now_s)
+                _ = sim.act_observe_object_with_agency(&ws.u, &ws.ag, obj.id, ws.u.now_s)
                 res = sim.act_classify_unidentified(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
             } else if obj.kind == .Asteroid {
                 res = sim.act_survey_asteroid(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
             } else if obj.kind == .Derelict_Spacecraft {
                 res = sim.act_investigate_derelict(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
             } else {
-                res = sim.act_observe_object(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
+                res = sim.act_observe_object_with_agency(&ws.u, &ws.ag, obj.id, ws.u.now_s)
             }
             if res.ok { sim.agency_sell_science(&ws.ag, res.reward_usd) }
             ws.last_message = res.summary
         }
     case "act_service", "act_mine":
         if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
+            access := sim.check_physical_operation_access(&ws.u, ws.ag.id, obj^, ws.u.now_s)
+            if !access.allowed {
+                ws.last_message = access.reason
+                return
+            }
+            if access.via_leo_tug {
+                if ws.ag.funds_usd < access.tug_fee_usd {
+                    ws.last_message = fmt.tprintf("Need $%d for commercial LEO tug.", access.tug_fee_usd)
+                    return
+                }
+                ws.ag.funds_usd -= access.tug_fee_usd
+            }
             res: sim.Action_Result
-            if obj.kind == .Artificial_Satellite {
+            if obj.kind == .Artificial_Satellite || obj.kind == .Player_Probe {
                 res = sim.act_service_satellite(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
             } else {
                 res = sim.act_mine_asteroid(&ws.u, ws.ag.id, obj.id, 24.0, ws.u.now_s)
@@ -282,10 +318,86 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
             ws.last_message = res.summary
         }
     case "act_redirect":
-        res := sim.act_redirect_asteroid(&ws.u, ws.ag.id, ws.selected_obj_id, 15.0, ws.u.now_s)
-        ws.last_message = res.summary
+        if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
+            access := sim.check_physical_operation_access(&ws.u, ws.ag.id, obj^, ws.u.now_s)
+            if !access.allowed {
+                ws.last_message = access.reason
+                return
+            }
+            res: sim.Action_Result
+            if access.craft_id != 0 {
+                res = sim.act_redirect_asteroid_physical(&ws.u, ws.ag.id, access.craft_id, obj.id, 8.5, ws.u.now_s)
+            } else {
+                res = sim.act_redirect_asteroid(&ws.u, ws.ag.id, obj.id, 15.0, ws.u.now_s)
+            }
+            ws.last_message = res.summary
+        }
+    case "act_detumble":
+        if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
+            access := sim.check_physical_operation_access(&ws.u, ws.ag.id, obj^, ws.u.now_s)
+            if !access.allowed {
+                ws.last_message = access.reason
+                return
+            }
+            if access.craft_id != 0 {
+                if tug, ok_t := sim.universe_find_object(&ws.u, access.craft_id); ok_t {
+                    _, dv_used, msg := sim.detumble_object(tug, obj, ws.u.now_s)
+                    ws.last_message = fmt.tprintf("%s (%.1f m/s spent by %s)", msg, dv_used, tug.designation)
+                }
+            } else if access.via_leo_tug {
+                ws.ag.funds_usd -= access.tug_fee_usd
+                obj.is_tumbling = false
+                obj.spin_period_s = 0.0
+                ws.last_message = fmt.tprintf("Commercial LEO tug detumbled %s (-$%d).", obj.designation, access.tug_fee_usd)
+            }
+        }
+    case "act_triangulate":
+        if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
+            obs_a := len(ws.ag.ground_stations) > 0 ? sim.ground_station_helio_pos(ws.ag.ground_stations[0], ws.u.now_s) : sim.Vec3{}
+            partner_gs := sim.Ground_Station{name = "CANBERRA-COOP", latitude_deg = -35.4, longitude_deg = 148.98, dish_m = 34.0}
+            obs_b := sim.ground_station_helio_pos(partner_gs, ws.u.now_s)
+            // Use a deep-space Sun-Earth L4/L5 relay as baseline B if available for huge AU-scale parallax!
+            for rel in ws.u.objects {
+                if rel.alive && rel.is_relay && (rel.lagrange_point == .L4 || rel.lagrange_point == .L5) {
+                    obs_b, _ = sim.resolve_object_heliocentric_pos(rel, ws.u.now_s)
+                    break
+                }
+            }
+            tres := sim.apply_cooperative_triangulation(&ws.u, ws.ag.id, "COOP-DSN", obs_a, obs_b, obj.id, ws.u.now_s)
+            if tres.ok {
+                ws.ag.funds_usd += tres.split_bonus_usd
+                ws.last_message = fmt.tprintf("Triangulated %s: baseline %.0f km, sigma -> %.2f km (+%s split).",
+                    obj.designation, tres.baseline_km, tres.combined_sigma_km, fmt_money(tres.split_bonus_usd))
+            } else {
+                ws.last_message = "Triangulation geometry degenerate for selected target."
+            }
+        }
+    case "act_send_mcc":
+        _, _, _, msg := sim.queue_probe_command_rf(&ws.u, &ws.es, &ws.ag, ws.selected_probe_id, .Midcourse_Correction, 0, .Sun, 15.0, 0.0, 0, ws.u.now_s)
+        ws.last_message = msg
+    case "act_refuel_depot":
+        if prb, ok_p := sim.universe_find_object(&ws.u, ws.selected_probe_id); ok_p {
+            refueled := false
+            for &stn in ws.u.objects {
+                if stn.alive && stn.kind == .Space_Station && stn.orbit.parent == prb.orbit.parent {
+                    rres := sim.refuel_craft_at_station(prb, &stn, ws.u.now_s)
+                    ws.last_message = rres.summary
+                    refueled = true
+                    break
+                }
+            }
+            if !refueled {
+                ws.last_message = "No orbital fuel depot station in selected craft's parent zone."
+            }
+        }
     case "act_salvage":
         if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
+            access := sim.check_physical_operation_access(&ws.u, ws.ag.id, obj^, ws.u.now_s)
+            if !access.allowed {
+                ws.last_message = access.reason
+                return
+            }
+            if access.via_leo_tug { ws.ag.funds_usd -= access.tug_fee_usd }
             res: sim.Action_Result
             if obj.kind == .Comet {
                 res = sim.act_collect_comet_sample(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
@@ -323,19 +435,33 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     case "td_ceres": ws.traject_dest = .Ceres
     case "td_jup":   ws.traject_dest = .Jupiter
     case "td_sat":   ws.traject_dest = .Saturn
+    case "toggle_aero":
+        ws.traject_aerocapture = !ws.traject_aerocapture
+        ws.last_message = ws.traject_aerocapture ? "Aerocapture armed (saves capture burn dv; requires heat shield!)." : "Aerocapture disarmed (propulsive orbit insertion)."
+    case "aero_m10": ws.traject_peri_alt_km = max(15.0, ws.traject_peri_alt_km - 10.0)
+    case "aero_p10": ws.traject_peri_alt_km = min(400.0, ws.traject_peri_alt_km + 10.0)
     case "exec_transfer_cap", "exec_transfer_flyby":
         r1 := ws.traject_dest == .Moon || ws.traject_dest == .Earth ? 6_820.0 : sim.SOLAR_BODIES[.Earth].orbit.a_km
         r2 := ws.traject_dest == .Moon ? 384_400.0 : (ws.traject_dest == .Earth ? 42_164.0 : sim.SOLAR_BODIES[ws.traject_dest].orbit.a_km)
         parent := ws.traject_dest == .Moon || ws.traject_dest == .Earth ? sim.Body_ID.Earth : sim.Body_ID.Sun
         p := sim.plan_hohmann_transfer(parent, r1, r2)
+        dv1 := p.dv1_ms
+        dv2 := p.dv2_ms
+        tof_s := i64(p.transfer_time_s)
+        if ws.traject_dest != .Earth && ws.traject_dest != .Moon && ws.porkchop_dest == ws.traject_dest && ws.porkchop_cache.best_sol.ok {
+            dv1 = ws.porkchop_cache.best_sol.dv_depart_ms
+            dv2 = ws.porkchop_cache.best_sol.dv_arrive_ms
+            tof_s = i64(ws.porkchop_cache.best_sol.tof_s)
+        }
         rules: sim.Autonomy_Rules
         if id == "exec_transfer_cap" {
-            rules = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival}
+            rules = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode}
         } else {
-            rules = {.Auto_Survey_On_Arrival}
+            rules = {.Auto_Survey_On_Arrival, .Auto_Low_Power_Safe_Mode}
         }
+        use_aero := id == "exec_transfer_cap" && ws.traject_aerocapture
         _, _, msg := sim.schedule_probe_transfer(&ws.u, &ws.es, ws.ag.id, ws.selected_probe_id, ws.traject_dest, 0,
-            ws.u.now_s, i64(p.transfer_time_s), p.dv1_ms, p.dv2_ms, rules)
+            ws.u.now_s, tof_s, dv1, dv2, rules, use_aero, ws.traject_peri_alt_km)
         ws.last_message = msg
     case "lb_0": ws.launch_bp.bus = .MicroSat_Bus
     case "lb_1": ws.launch_bp.bus = .Explorer_Bus
@@ -345,7 +471,20 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     case "lp_0": ws.launch_bp.propulsion = .Hydrazine_RCS
     case "lp_1": ws.launch_bp.propulsion = .Biprop_Hypergolic
     case "lp_2": ws.launch_bp.propulsion = .Hall_Ion_Drive
-    case "lp_3": ws.launch_bp.propulsion = .Nuclear_Thermal
+    case "lp_3": ws.launch_bp.propulsion = .Nuclear_Thermal; ws.launch_bp.cryo_tank = true
+    case "lpw_0": ws.launch_bp.power_source = .Solar_Array
+    case "lpw_1": ws.launch_bp.power_source = .RTG_Nuclear
+    case "lpw_2": ws.launch_bp.power_source = .Fission_Reactor
+    case "lcryo_tog": ws.launch_bp.cryo_tank = !ws.launch_bp.cryo_tank
+    case "ltps_cyc":
+        if ws.launch_bp.heat_shield_kg < 10.0 { ws.launch_bp.heat_shield_kg = 120.0 }
+        else if ws.launch_bp.heat_shield_kg < 200.0 { ws.launch_bp.heat_shield_kg = 350.0 }
+        else if ws.launch_bp.heat_shield_kg < 500.0 { ws.launch_bp.heat_shield_kg = 700.0 }
+        else { ws.launch_bp.heat_shield_kg = 0.0 }
+    case "lrad_cyc":
+        if ws.launch_bp.rad_hardening < 0.1 { ws.launch_bp.rad_hardening = 0.50 }
+        else if ws.launch_bp.rad_hardening < 0.7 { ws.launch_bp.rad_hardening = 0.85 }
+        else { ws.launch_bp.rad_hardening = 0.0 }
     case "lprop_m500": ws.launch_bp.propellant_kg = max(0.0, ws.launch_bp.propellant_kg - 500.0)
     case "lprop_m100": ws.launch_bp.propellant_kg = max(0.0, ws.launch_bp.propellant_kg - 100.0)
     case "lprop_p100": ws.launch_bp.propellant_kg = min(12_000.0, ws.launch_bp.propellant_kg + 100.0)
@@ -367,7 +506,7 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     case "act_deploy_relay":
         _ = sim.deploy_player_relay(&ws.u, "COOP-PARTNER", "JOVE-RELAY-ALPHA",
             sim.Kepler_Elements{.Jupiter, 920_000.0, 0.01, 2.0 * sim.DEG2RAD, 0, 0, 0, ws.u.now_s}, 38.0, ws.u.now_s)
-        ws.last_message = "Partner agency relay online around Jupiter (38% mission cost savings)."
+        ws.last_message = "Partner agency relay online around Jupiter (38% DSN ops savings & blackout coverage)."
     case "act_build_stn":
         if ws.ag.funds_usd >= 2_000_000 {
             ws.ag.funds_usd -= 2_000_000

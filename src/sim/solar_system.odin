@@ -64,14 +64,23 @@ Kepler_Elements :: struct {
 }
 
 Celestial_Body :: struct {
-    id:        Body_ID,
-    name:      string,
-    parent:    Body_ID,
-    mu_km3_s2: f64,
-    radius_km: f64,
-    soi_km:    f64,
-    orbit:     Kepler_Elements,
-    is_moon:   bool,
+    id:               Body_ID,
+    name:             string,
+    parent:           Body_ID,
+    mu_km3_s2:        f64,
+    radius_km:        f64,
+    soi_km:           f64,
+    orbit:            Kepler_Elements,
+    is_moon:          bool,
+    // Extended real-world physical properties:
+    j2:               f64, // Oblateness zonal harmonic J2
+    atmo_top_km:      f64, // Sensible atmosphere ceiling altitude (km); 0 = airless
+    atmo_scale_km:    f64, // Exponential scale height H (km)
+    atmo_rho0_kg_m3:  f64, // Surface/reference atmospheric density (kg/m^3)
+    rot_period_s:     f64, // Sidereal rotation period (seconds; negative = retrograde)
+    rad_inner_r:      f64, // Inner radiation belt radius (multiples of body radius)
+    rad_outer_r:      f64, // Outer radiation belt radius (multiples of body radius)
+    rad_peak_krad_day: f64, // Unshielded peak dose rate (krad/day)
 }
 
 // Reference J2000-inspired Solar System table (epoch = 1700000000 for clean alignment).
@@ -81,96 +90,119 @@ SOLAR_BODIES := [Body_ID]Celestial_Body{
     .Sun = {
         id = .Sun, name = "Sun", parent = .Sun,
         mu_km3_s2 = 1.3271244e11, radius_km = 696_340.0, soi_km = 1e13,
+        j2 = 2.0e-7, rot_period_s = 2_192_832.0,
     },
     .Mercury = {
         id = .Mercury, name = "Mercury", parent = .Sun,
         mu_km3_s2 = 22_032.0, radius_km = 2_439.7, soi_km = 112_000.0,
         orbit = {.Sun, 0.3871 * AU_KM, 0.2056, 7.00 * DEG2RAD, 48.33 * DEG2RAD, 29.12 * DEG2RAD, 3.05, SOLAR_EPOCH},
+        j2 = 5.03e-5, rot_period_s = 5_067_014.0,
     },
     .Venus = {
         id = .Venus, name = "Venus", parent = .Sun,
         mu_km3_s2 = 324_859.0, radius_km = 6_051.8, soi_km = 616_000.0,
         orbit = {.Sun, 0.7233 * AU_KM, 0.0068, 3.39 * DEG2RAD, 76.68 * DEG2RAD, 54.88 * DEG2RAD, 0.87, SOLAR_EPOCH},
+        j2 = 4.458e-6, atmo_top_km = 250.0, atmo_scale_km = 15.9, atmo_rho0_kg_m3 = 65.0, rot_period_s = -20_996_798.0,
     },
     .Earth = {
         id = .Earth, name = "Earth", parent = .Sun,
         mu_km3_s2 = 398_600.4418, radius_km = 6_371.0, soi_km = 924_600.0,
         orbit = {.Sun, 1.0000 * AU_KM, 0.0167, 0.00 * DEG2RAD, 0.00 * DEG2RAD, 102.94 * DEG2RAD, 1.75, SOLAR_EPOCH},
+        j2 = 1.08262668e-3, atmo_top_km = 1_000.0, atmo_scale_km = 8.5, atmo_rho0_kg_m3 = 1.225,
+        rot_period_s = 86_164.0905, rad_inner_r = 1.25, rad_outer_r = 6.5, rad_peak_krad_day = 0.85,
     },
     .Moon = {
         id = .Moon, name = "Luna", parent = .Earth, is_moon = true,
         mu_km3_s2 = 4_902.8001, radius_km = 1_737.4, soi_km = 66_180.0,
         orbit = {.Earth, 384_400.0, 0.0549, 5.145 * DEG2RAD, 125.08 * DEG2RAD, 318.15 * DEG2RAD, 0.42, SOLAR_EPOCH},
+        j2 = 2.027e-4, rot_period_s = 2_360_591.5,
     },
     .Mars = {
         id = .Mars, name = "Mars", parent = .Sun,
         mu_km3_s2 = 42_828.37, radius_km = 3_389.5, soi_km = 577_200.0,
         orbit = {.Sun, 1.5237 * AU_KM, 0.0934, 1.85 * DEG2RAD, 49.56 * DEG2RAD, 286.50 * DEG2RAD, 0.34, SOLAR_EPOCH},
+        j2 = 1.96045e-3, atmo_top_km = 220.0, atmo_scale_km = 11.1, atmo_rho0_kg_m3 = 0.020,
+        rot_period_s = 88_642.66,
     },
     .Phobos = {
         id = .Phobos, name = "Phobos", parent = .Mars, is_moon = true,
         mu_km3_s2 = 0.00071, radius_km = 11.27, soi_km = 20.0,
         orbit = {.Mars, 9_376.0, 0.0151, 1.09 * DEG2RAD, 0.0, 0.0, 1.10, SOLAR_EPOCH},
+        rot_period_s = 27_553.0,
     },
     .Deimos = {
         id = .Deimos, name = "Deimos", parent = .Mars, is_moon = true,
         mu_km3_s2 = 0.000096, radius_km = 6.2, soi_km = 25.0,
         orbit = {.Mars, 23_463.0, 0.0003, 0.93 * DEG2RAD, 0.0, 0.0, 2.40, SOLAR_EPOCH},
+        rot_period_s = 109_075.0,
     },
     .Ceres = {
         id = .Ceres, name = "1 Ceres", parent = .Sun,
         mu_km3_s2 = 62.63, radius_km = 469.7, soi_km = 28_000.0,
         orbit = {.Sun, 2.7675 * AU_KM, 0.0758, 10.59 * DEG2RAD, 80.33 * DEG2RAD, 73.60 * DEG2RAD, 1.35, SOLAR_EPOCH},
+        j2 = 2.4e-2, rot_period_s = 32_667.0,
     },
     .Jupiter = {
         id = .Jupiter, name = "Jupiter", parent = .Sun,
         mu_km3_s2 = 126_686_534.0, radius_km = 69_911.0, soi_km = 48_200_000.0,
         orbit = {.Sun, 5.2044 * AU_KM, 0.0489, 1.30 * DEG2RAD, 100.46 * DEG2RAD, 273.87 * DEG2RAD, 0.35, SOLAR_EPOCH},
+        j2 = 1.4736e-2, atmo_top_km = 1_200.0, atmo_scale_km = 27.0, atmo_rho0_kg_m3 = 0.16,
+        rot_period_s = 35_730.0, rad_inner_r = 1.5, rad_outer_r = 16.0, rad_peak_krad_day = 28.0,
     },
     .Io = {
         id = .Io, name = "Io", parent = .Jupiter, is_moon = true,
         mu_km3_s2 = 5_959.9, radius_km = 1_821.6, soi_km = 7_800.0,
         orbit = {.Jupiter, 421_700.0, 0.0041, 0.05 * DEG2RAD, 0.0, 0.0, 0.50, SOLAR_EPOCH},
+        rot_period_s = 152_853.5,
     },
     .Europa = {
         id = .Europa, name = "Europa", parent = .Jupiter, is_moon = true,
         mu_km3_s2 = 3_202.7, radius_km = 1_560.8, soi_km = 10_200.0,
         orbit = {.Jupiter, 671_034.0, 0.0090, 0.47 * DEG2RAD, 0.0, 0.0, 1.90, SOLAR_EPOCH},
+        rot_period_s = 306_822.0,
     },
     .Ganymede = {
         id = .Ganymede, name = "Ganymede", parent = .Jupiter, is_moon = true,
         mu_km3_s2 = 9_887.8, radius_km = 2_634.1, soi_km = 24_600.0,
         orbit = {.Jupiter, 1_070_412.0, 0.0013, 0.20 * DEG2RAD, 0.0, 0.0, 3.80, SOLAR_EPOCH},
+        rot_period_s = 618_153.4,
     },
     .Callisto = {
         id = .Callisto, name = "Callisto", parent = .Jupiter, is_moon = true,
         mu_km3_s2 = 7_179.3, radius_km = 2_410.3, soi_km = 38_700.0,
         orbit = {.Jupiter, 1_882_709.0, 0.0074, 0.19 * DEG2RAD, 0.0, 0.0, 5.10, SOLAR_EPOCH},
+        rot_period_s = 1_441_931.2,
     },
     .Saturn = {
         id = .Saturn, name = "Saturn", parent = .Sun,
         mu_km3_s2 = 37_931_187.0, radius_km = 58_232.0, soi_km = 54_600_000.0,
         orbit = {.Sun, 9.5826 * AU_KM, 0.0565, 2.49 * DEG2RAD, 113.67 * DEG2RAD, 339.39 * DEG2RAD, 5.53, SOLAR_EPOCH},
+        j2 = 1.6298e-2, atmo_top_km = 1_500.0, atmo_scale_km = 59.5, atmo_rho0_kg_m3 = 0.19,
+        rot_period_s = 38_052.0, rad_inner_r = 2.0, rad_outer_r = 10.0, rad_peak_krad_day = 2.5,
     },
     .Titan = {
         id = .Titan, name = "Titan", parent = .Saturn, is_moon = true,
         mu_km3_s2 = 8_978.1, radius_km = 2_574.7, soi_km = 44_300.0,
         orbit = {.Saturn, 1_221_870.0, 0.0288, 0.35 * DEG2RAD, 0.0, 0.0, 1.20, SOLAR_EPOCH},
+        atmo_top_km = 600.0, atmo_scale_km = 21.0, atmo_rho0_kg_m3 = 5.3, rot_period_s = 1_377_648.0,
     },
     .Enceladus = {
         id = .Enceladus, name = "Enceladus", parent = .Saturn, is_moon = true,
         mu_km3_s2 = 7.20, radius_km = 252.1, soi_km = 520.0,
         orbit = {.Saturn, 237_948.0, 0.0047, 0.02 * DEG2RAD, 0.0, 0.0, 2.80, SOLAR_EPOCH},
+        rot_period_s = 118_386.8,
     },
     .Uranus = {
         id = .Uranus, name = "Uranus", parent = .Sun,
         mu_km3_s2 = 5_793_939.0, radius_km = 25_362.0, soi_km = 51_800_000.0,
         orbit = {.Sun, 19.201 * AU_KM, 0.0457, 0.77 * DEG2RAD, 74.00 * DEG2RAD, 96.99 * DEG2RAD, 2.48, SOLAR_EPOCH},
+        j2 = 3.343e-3, atmo_top_km = 900.0, atmo_scale_km = 27.7, atmo_rho0_kg_m3 = 0.42, rot_period_s = -62_064.0,
     },
     .Neptune = {
         id = .Neptune, name = "Neptune", parent = .Sun,
         mu_km3_s2 = 6_836_529.0, radius_km = 24_622.0, soi_km = 86_600_000.0,
         orbit = {.Sun, 30.047 * AU_KM, 0.0113, 1.77 * DEG2RAD, 131.78 * DEG2RAD, 276.34 * DEG2RAD, 4.47, SOLAR_EPOCH},
+        j2 = 3.411e-3, atmo_top_km = 900.0, atmo_scale_km = 19.7, atmo_rho0_kg_m3 = 0.45, rot_period_s = 57_996.0,
     },
 }
 

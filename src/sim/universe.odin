@@ -52,14 +52,17 @@ Material_Assay :: struct {
 }
 
 Station_Modules :: struct {
-    hab:         int,
-    fuel_depot:  int,
-    solar_array: int,
-    comms_hub:   int,
-    refinery:    int,
-    shipyard:    int,
-    lab:         int,
-    supply_pct:  f64,
+    hab:                 int,
+    fuel_depot:          int,
+    solar_array:         int,
+    comms_hub:           int,
+    refinery:            int,
+    shipyard:            int,
+    lab:                 int,
+    supply_pct:          f64,
+    propellant_depot_kg: f64, // Cracked LH2/LOX / water propellant available for refueling
+    water_ice_stock_kg:  f64, // Raw water ice awaiting ISRU electrolysis
+    ore_stock_kg:        f64, // Refined metallic ore buffer
 }
 
 Space_Object :: struct {
@@ -77,7 +80,7 @@ Space_Object :: struct {
     health_pct:             f64,
     owner_agency:           string,
     is_relay:               bool,
-    relay_fee_discount_pct: f64,
+    relay_fee_discount_pct: f64, // Legacy/DSN ops savings pct
     relay_range_km:         f64,
     modules:                Station_Modules,
     moon_body:              Body_ID,
@@ -92,16 +95,50 @@ Space_Object :: struct {
     discovered_at:          i64,
     dv_budget_ms:           f64,
     alive:                  bool,
+    // Extended real-physics spacecraft & celestial state:
+    propulsion:             Propulsion_Type,
+    power_source:           Power_Source,
+    power_w:                f64,
+    battery_wh:             f64,
+    battery_cap_wh:         f64,
+    dry_mass_kg:            f64,
+    propellant_kg:          f64,
+    propellant_cap_kg:      f64,
+    cryo_propellant:        bool,
+    cargo_ore_kg:           f64,
+    cargo_ice_kg:           f64,
+    cargo_cap_kg:           f64,
+    rad_hardening:          f64, // 0..1 shielding attenuation factor
+    rad_dose_krad:          f64,
+    rad_fault:              bool,
+    heat_shield_kg:         f64,
+    area_m2:                f64,
+    cd:                     f64, // Drag coefficient (~2.2 spacecraft/debris)
+    spin_period_s:          f64, // Rotation period in seconds (0 = attitude stabilized)
+    is_tumbling:            bool,
+    lagrange_point:         Lagrange_ID,
+    lagrange_primary:       Body_ID,
+    lagrange_secondary:     Body_ID,
+    relay_bandwidth_kbps:   f64,
+    relay_toll_usd_per_mb:  f64,
+    relay_dish_m:           f64,
+    instruments:            Instrument_Loadout,
+    autonomy_rules:         Autonomy_Rules,
+    autonomy_cfg:           Autonomy_Config,
+    in_safe_mode:           bool,
 }
 
 Catalog_Entry :: struct {
-    object_id:         u64,
-    level:             Knowledge_Level,
-    sigma_km:          f64,
-    last_observed_s:   i64,
-    observation_count: int,
-    catalogued:        bool,
-    notes:             string,
+    object_id:               u64,
+    level:                   Knowledge_Level,
+    sigma_km:                f64,
+    along_track_sigma_km:    f64,
+    cross_track_sigma_km:    f64,
+    last_observed_s:         i64,
+    observation_count:       int,
+    triangulation_baselines: int,
+    catalogued:              bool,
+    notes:                   string,
 }
 
 Emergent_Event_Kind :: enum {
@@ -119,6 +156,16 @@ Emergent_Event_Kind :: enum {
     Conjunction_Alert,
     Command_Delivered,
     Financial_Report,
+    Solar_Storm,
+    Missed_Capture,
+    Aerobraking_Event,
+    Radiation_Fault,
+    Propellant_Boiloff,
+    Planetary_Defense,
+    ISRU_Refuel,
+    Relay_Blackout,
+    Detumble_Complete,
+    Triangulation_Lock,
 }
 
 Emergent_Event :: struct {
@@ -246,15 +293,20 @@ universe_find_by_designation :: proc(u: ^Universe, name: string) -> (^Space_Obje
 }
 
 universe_set_knowledge :: proc(u: ^Universe, agency_id: string, entry: Catalog_Entry) {
-    key_tmp := knowledge_key(agency_id, entry.object_id, context.temp_allocator)
+    e := entry
+    if e.along_track_sigma_km <= 0.0 && e.sigma_km > 0.0 {
+        e.along_track_sigma_km = e.sigma_km * 0.92
+        e.cross_track_sigma_km = e.sigma_km * 0.39
+    }
+    key_tmp := knowledge_key(agency_id, e.object_id, context.temp_allocator)
     if existing, ok := &u.knowledge[key_tmp]; ok {
         delete(existing.notes)
-        existing^ = entry
-        existing.notes = strings.clone(entry.notes)
+        existing^ = e
+        existing.notes = strings.clone(e.notes)
         return
     }
-    cloned_entry := entry
-    cloned_entry.notes = strings.clone(entry.notes)
+    cloned_entry := e
+    cloned_entry.notes = strings.clone(e.notes)
     u.knowledge[strings.clone(key_tmp)] = cloned_entry
 }
 
@@ -445,10 +497,10 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             ice_pct = spec == .C_Carbonaceous ? rng_range(&rng, 10.0, 28.0) : rng_range(&rng, 0.5, 4.0)
             fe_pct = spec == .M_Metallic ? rng_range(&rng, 60.0, 85.0) : rng_range(&rng, 8.0, 26.0)
         } else {
-            // Jupiter Trojans (~5.2 AU)
-            a_au = rng_range(&rng, 5.05, 5.35)
-            e = rng_range(&rng, 0.02, 0.15)
-            inc_deg = rng_range(&rng, 2.0, 28.0)
+            // Jupiter Trojans placed authentically in Sun-Jupiter L4 (+60 deg) and L5 (-60 deg) stability zones!
+            a_au = rng_range(&rng, 5.12, 5.29)
+            e = rng_range(&rng, 0.02, 0.12)
+            inc_deg = rng_range(&rng, 2.0, 24.0)
             spec = .C_Carbonaceous
             pt_ppm = rng_range(&rng, 2.0, 22.0)
             ice_pct = rng_range(&rng, 15.0, 35.0)
@@ -458,18 +510,35 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         lan := rng_range(&rng, 0.0, 2.0 * math.PI)
         argp := rng_range(&rng, 0.0, 2.0 * math.PI)
         rad_m := rng_range(&rng, 45.0, 14_000.0)
+        ast_orb := Kepler_Elements{.Sun, a_au * AU_KM, e, inc_deg * DEG2RAD, lan, argp, m0, epoch_s}
+        ast_lp := Lagrange_ID.None
+        ast_lpri := Body_ID.Sun
+        ast_lsec := Body_ID.Sun
+        if i >= 560 {
+            ast_lp = (i % 2 == 0) ? Lagrange_ID.L4 : Lagrange_ID.L5
+            ast_lpri = .Sun
+            ast_lsec = .Jupiter
+            troj := lagrange_object_orbit(.Sun, .Jupiter, ast_lp, epoch_s)
+            // Libration spread (+/- 12 deg around Jupiter L4/L5)
+            troj.a_km = a_au * AU_KM
+            troj.e = e
+            troj.i_rad = inc_deg * DEG2RAD
+            troj.m0_rad = wrap_two_pi(troj.m0_rad + rng_range(&rng, -12.0, 12.0) * DEG2RAD)
+            ast_orb = troj
+        }
+        spin_p, spin_tumb := default_object_spin(id, .Asteroid, rad_m, spec)
         obj := Space_Object{
-            id          = id,
-            designation = fmt.aprintf("AST-%04d", i + 1),
-            unid_code   = fmt.aprintf("UNID-%04d", id),
-            kind        = .Asteroid,
-            true_kind   = .Asteroid,
-            orbit       = Kepler_Elements{.Sun, a_au * AU_KM, e, inc_deg * DEG2RAD, lan, argp, m0, epoch_s},
-            mass_kg     = rad_m * rad_m * rad_m * 9.0,
-            radius_m    = rad_m,
-            albedo      = spec == .M_Metallic ? 0.22 : (spec == .S_Silicaceous ? 0.18 : 0.06),
-            spectral    = spec,
-            assay       = Material_Assay{
+            id                 = id,
+            designation        = fmt.aprintf("AST-%04d", i + 1),
+            unid_code          = fmt.aprintf("UNID-%04d", id),
+            kind               = .Asteroid,
+            true_kind          = .Asteroid,
+            orbit              = ast_orb,
+            mass_kg            = rad_m * rad_m * rad_m * 9.0,
+            radius_m           = rad_m,
+            albedo             = spec == .M_Metallic ? 0.22 : (spec == .S_Silicaceous ? 0.18 : 0.06),
+            spectral           = spec,
+            assay              = Material_Assay{
                 platinum_ppm      = pt_ppm,
                 iron_pct          = fe_pct,
                 water_ice_pct     = ice_pct,
@@ -477,9 +546,14 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
                 rare_earth_ppm    = rng_range(&rng, 5.0, 110.0),
                 salvage_value_usd = i64(pt_ppm * 8_500.0 + ice_pct * 4_000.0),
             },
-            health_pct       = 100.0,
-            ore_remaining_kg = clamp(rad_m * 14.0, 12_000.0, 160_000.0),
-            alive            = true,
+            health_pct         = 100.0,
+            ore_remaining_kg   = clamp(rad_m * 14.0, 12_000.0, 160_000.0),
+            spin_period_s      = spin_p,
+            is_tumbling        = spin_tumb,
+            lagrange_point     = ast_lp,
+            lagrange_primary   = ast_lpri,
+            lagrange_secondary = ast_lsec,
+            alive              = true,
         }
         append(&u.objects, obj)
         if i < 40 {
@@ -495,13 +569,15 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         id := alloc_id(&u)
         a_au := rng_range(&rng, 2.8, 18.0)
         e := rng_range(&rng, 0.52, 0.92)
+        c_rad := rng_range(&rng, 350.0, 6_500.0)
+        c_spin, c_tumb := default_object_spin(id, .Comet, c_rad, .I_Icy_Cometary)
         obj := Space_Object{
-            id          = id,
-            designation = fmt.aprintf("C/2026-P%02d", i + 1),
-            unid_code   = fmt.aprintf("UNID-%04d", id),
-            kind        = .Comet,
-            true_kind   = .Comet,
-            orbit       = Kepler_Elements{
+            id            = id,
+            designation   = fmt.aprintf("C/2026-P%02d", i + 1),
+            unid_code     = fmt.aprintf("UNID-%04d", id),
+            kind          = .Comet,
+            true_kind     = .Comet,
+            orbit         = Kepler_Elements{
                 .Sun, a_au * AU_KM, e,
                 rng_range(&rng, 4.0, 62.0) * DEG2RAD,
                 rng_range(&rng, 0.0, 2.0 * math.PI),
@@ -509,13 +585,15 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
                 rng_range(&rng, 0.0, 2.0 * math.PI),
                 epoch_s,
             },
-            mass_kg     = rng_range(&rng, 1e11, 8e13),
-            radius_m    = rng_range(&rng, 350.0, 6_500.0),
-            albedo      = 0.04,
-            spectral    = .I_Icy_Cometary,
-            assay       = Material_Assay{platinum_ppm = 2.0, iron_pct = 5.0, water_ice_pct = 72.0, silicate_pct = 23.0, rare_earth_ppm = 30.0, salvage_value_usd = 450_000},
-            health_pct  = 100.0,
-            alive       = true,
+            mass_kg       = rng_range(&rng, 1e11, 8e13),
+            radius_m      = c_rad,
+            albedo        = 0.04,
+            spectral      = .I_Icy_Cometary,
+            assay         = Material_Assay{platinum_ppm = 2.0, iron_pct = 5.0, water_ice_pct = 72.0, silicate_pct = 23.0, rare_earth_ppm = 30.0, salvage_value_usd = 450_000},
+            health_pct    = 100.0,
+            spin_period_s = c_spin,
+            is_tumbling   = c_tumb,
+            alive         = true,
         }
         append(&u.objects, obj)
         if i < 8 {
@@ -530,13 +608,15 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
     for i in 0..<450 {
         id := alloc_id(&u)
         a_km := i < 380 ? rng_range(&rng, 6_760.0, 8_400.0) : rng_range(&rng, 41_800.0, 42_600.0)
+        d_rad := rng_range(&rng, 0.15, 3.2)
+        d_spin, d_tumb := default_object_spin(id, .Space_Debris, d_rad, .A_Artificial_Alloy)
         obj := Space_Object{
-            id          = id,
-            designation = fmt.aprintf("DEB-%04d", i + 1),
-            unid_code   = fmt.aprintf("UNID-%04d", id),
-            kind        = .Space_Debris,
-            true_kind   = .Space_Debris,
-            orbit       = Kepler_Elements{
+            id            = id,
+            designation   = fmt.aprintf("DEB-%04d", i + 1),
+            unid_code     = fmt.aprintf("UNID-%04d", id),
+            kind          = .Space_Debris,
+            true_kind     = .Space_Debris,
+            orbit         = Kepler_Elements{
                 .Earth, a_km, rng_range(&rng, 0.0005, 0.06),
                 rng_range(&rng, 5.0, 102.0) * DEG2RAD,
                 rng_range(&rng, 0.0, 2.0 * math.PI),
@@ -544,13 +624,17 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
                 rng_range(&rng, 0.0, 2.0 * math.PI),
                 epoch_s,
             },
-            mass_kg     = rng_range(&rng, 2.5, 950.0),
-            radius_m    = rng_range(&rng, 0.15, 3.2),
-            albedo      = 0.28,
-            spectral    = .A_Artificial_Alloy,
-            assay       = Material_Assay{iron_pct = 30.0, salvage_value_usd = i64(rng_range(&rng, 18_000.0, 185_000.0))},
-            health_pct  = 10.0,
-            alive       = true,
+            mass_kg       = rng_range(&rng, 2.5, 950.0),
+            radius_m      = d_rad,
+            albedo        = 0.28,
+            spectral      = .A_Artificial_Alloy,
+            assay         = Material_Assay{iron_pct = 30.0, salvage_value_usd = i64(rng_range(&rng, 18_000.0, 185_000.0))},
+            health_pct    = 10.0,
+            area_m2       = math.PI * d_rad * d_rad,
+            cd            = 2.2,
+            spin_period_s = d_spin,
+            is_tumbling   = d_tumb,
+            alive         = true,
         }
         append(&u.objects, obj)
         if i < 90 {
@@ -567,6 +651,8 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         parent := i < 15 ? Body_ID.Earth : (i < 24 ? Body_ID.Moon : Body_ID.Sun)
         a_km := parent == .Earth ? rng_range(&rng, 42_450.0, 44_200.0) :
                 (parent == .Moon ? rng_range(&rng, 2_200.0, 9_000.0) : rng_range(&rng, 1.05, 3.1) * AU_KM)
+        dr_rad := rng_range(&rng, 2.5, 11.0)
+        dr_spin, dr_tumb := default_object_spin(id, .Derelict_Spacecraft, dr_rad, .A_Artificial_Alloy)
         obj := Space_Object{
             id              = id,
             designation     = fmt.aprintf("DER-POS-%03d", i + 1),
@@ -582,13 +668,17 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
                 epoch_s,
             },
             mass_kg         = rng_range(&rng, 650.0, 6_400.0),
-            radius_m        = rng_range(&rng, 2.5, 11.0),
+            radius_m        = dr_rad,
             albedo          = 0.42,
             spectral        = .A_Artificial_Alloy,
             assay           = Material_Assay{platinum_ppm = 35.0, iron_pct = 20.0, rare_earth_ppm = 95.0, salvage_value_usd = i64(rng_range(&rng, 350_000.0, 1_450_000.0))},
             health_pct      = rng_range(&rng, 18.0, 52.0),
             derelict_state  = .Silent,
             transponder_sig = fmt.aprintf("DEAD-BCN-%03d // 17s ECHO", i + 1),
+            area_m2         = math.PI * dr_rad * dr_rad * 0.5,
+            cd              = 2.2,
+            spin_period_s   = dr_spin,
+            is_tumbling     = dr_tumb,
             alive           = true,
         }
         append(&u.objects, obj)
@@ -617,6 +707,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
     }
     for sp, i in stn_specs {
         id := alloc_id(&u)
+        pwr_src := (sp.parent == .Jupiter || sp.parent == .Saturn) ? Power_Source.Fission_Reactor : Power_Source.Solar_Array
         obj := Space_Object{
             id                     = id,
             designation            = strings.clone(sp.name),
@@ -625,6 +716,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             true_kind              = .Space_Station,
             orbit                  = Kepler_Elements{sp.parent, sp.a_km, 0.0008, 28.5 * DEG2RAD, f64(i) * 0.5, 0.0, f64(i) * 0.7, epoch_s},
             mass_kg                = 420_000.0,
+            dry_mass_kg            = 400_000.0,
             radius_m               = 55.0,
             albedo                 = 0.55,
             spectral               = .A_Artificial_Alloy,
@@ -633,7 +725,23 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             is_relay               = true,
             relay_fee_discount_pct = 18.0,
             relay_range_km         = 2_500_000.0,
-            modules                = Station_Modules{hab = 2, fuel_depot = 1, solar_array = 2, comms_hub = 1, supply_pct = 78.0},
+            relay_dish_m           = 8.0,
+            relay_bandwidth_kbps   = 500.0,
+            relay_toll_usd_per_mb  = 35.0,
+            power_source           = pwr_src,
+            power_w                = 24_000.0,
+            battery_wh             = 4_800.0,
+            battery_cap_wh         = 5_000.0,
+            rad_hardening          = (sp.parent == .Jupiter) ? 0.88 : 0.45,
+            area_m2                = 1_200.0,
+            cd                     = 2.2,
+            dv_budget_ms           = 450.0,
+            autonomy_rules         = {.Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
+            autonomy_cfg           = default_autonomy_config(),
+            modules                = Station_Modules{
+                hab = 2, fuel_depot = 1, solar_array = 2, comms_hub = 1, supply_pct = 78.0,
+                propellant_depot_kg = 12_000.0, water_ice_stock_kg = 4_000.0,
+            },
             alive                  = true,
         }
         append(&u.objects, obj)
@@ -649,6 +757,8 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         under := i % 3 == 0 ? Object_Kind.Asteroid : (i % 3 == 1 ? Object_Kind.Derelict_Spacecraft : Object_Kind.Artificial_Satellite)
         parent := under == .Asteroid ? Body_ID.Sun : Body_ID.Earth
         a_km := parent == .Sun ? rng_range(&rng, 0.92, 3.8) * AU_KM : rng_range(&rng, 7_400.0, 45_000.0)
+        u_rad := rng_range(&rng, 3.0, 280.0)
+        u_spin, u_tumb := default_object_spin(id, under, u_rad, .X_Anomalous)
         obj := Space_Object{
             id          = id,
             designation = fmt.aprintf("OBJ-%04d", id),
@@ -664,12 +774,14 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
                 epoch_s,
             },
             mass_kg         = rng_range(&rng, 800.0, 1e8),
-            radius_m        = rng_range(&rng, 3.0, 280.0),
+            radius_m        = u_rad,
             albedo          = rng_range(&rng, 0.15, 0.72),
             spectral        = .X_Anomalous,
             assay           = Material_Assay{platinum_ppm = rng_range(&rng, 20.0, 130.0), rare_earth_ppm = 140.0, salvage_value_usd = 520_000},
             health_pct      = 100.0,
             transponder_sig = under == .Asteroid ? "" : fmt.aprintf("ANOM-RF-%04d", id),
+            spin_period_s   = u_spin,
+            is_tumbling     = u_tumb,
             alive           = true,
         }
         append(&u.objects, obj)
@@ -695,6 +807,8 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         case:          a_km = i == 1 ? 2.38 * AU_KM : rng_range(&rng, 1.1, 4.8) * AU_KM
         }
         is_rel := !mine && (i % 4 == 0)
+        pwr_src := (parent == .Jupiter) ? Power_Source.RTG_Nuclear : Power_Source.Solar_Array
+        prop_t := i == 1 ? Propulsion_Type.Hall_Ion_Drive : Propulsion_Type.Biprop_Hypergolic
         obj := Space_Object{
             id                     = id,
             designation            = i == 0 ? strings.clone("WREN-01") : (i == 1 ? strings.clone("PROSPECTOR-1") : fmt.aprintf("PRB-%02d", i + 1)),
@@ -703,6 +817,10 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             true_kind              = .Player_Probe,
             orbit                  = Kepler_Elements{parent, a_km, 0.02, 12.0 * DEG2RAD, f64(i) * 0.4, 0.0, f64(i) * 0.6, epoch_s},
             mass_kg                = 1_250.0,
+            dry_mass_kg            = 750.0,
+            propellant_kg          = 500.0,
+            propellant_cap_kg      = 800.0,
+            cargo_cap_kg           = i == 1 ? 3_500.0 : 400.0,
             radius_m               = 3.5,
             albedo                 = 0.45,
             spectral               = .A_Artificial_Alloy,
@@ -711,8 +829,22 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             is_relay               = is_rel,
             relay_fee_discount_pct = is_rel ? 28.0 : 0.0,
             relay_range_km         = is_rel ? 900_000_000.0 : 250_000.0,
+            relay_dish_m           = is_rel ? 5.0 : 1.8,
+            relay_bandwidth_kbps   = is_rel ? 180.0 : 40.0,
+            relay_toll_usd_per_mb  = is_rel ? 42.0 : 0.0,
             transponder_sig        = fmt.aprintf("AGENCY-PING-%02d", i + 1),
             dv_budget_ms           = mine ? 3_800.0 : 2_200.0,
+            propulsion             = prop_t,
+            power_source           = pwr_src,
+            power_w                = pwr_src == .RTG_Nuclear ? 850.0 : 2_400.0,
+            battery_wh             = 420.0,
+            battery_cap_wh         = 450.0,
+            rad_hardening          = parent == .Jupiter ? 0.85 : 0.35,
+            area_m2                = 18.0,
+            cd                     = 2.2,
+            instruments            = i == 1 ? {.Optical_Imager, .Mass_Spectrometer, .Mining_Drill} : {.Optical_Imager, .Synthetic_Radar, .Servicing_Arm},
+            autonomy_rules         = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
+            autonomy_cfg           = default_autonomy_config(),
             alive                  = true,
         }
         append(&u.objects, obj)
@@ -723,6 +855,60 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
                 notes = mine ? "owned_telemetry" : "public_transponder",
             })
         }
+    }
+
+    // 10. Iconic Cooperative Lagrange Halo Relays (Sun-Earth L4/L5 solar-conjunction bridges & Earth-Moon L2!)
+    lag_specs := [3]struct{ name: string, pri, sec: Body_ID, pt: Lagrange_ID, owner: string }{
+        {"RELAY-SE-L4", .Sun,   .Earth, .L4, "RELAY-GUILD"},
+        {"RELAY-SE-L5", .Sun,   .Earth, .L5, "COOP-DEEPNET"},
+        {"RELAY-EM-L2", .Earth, .Moon,  .L2, "LUNA-COMMS"},
+    }
+    for ls in lag_specs {
+        id := alloc_id(&u)
+        lorb := lagrange_object_orbit(ls.pri, ls.sec, ls.pt, epoch_s)
+        obj := Space_Object{
+            id                     = id,
+            designation            = strings.clone(ls.name),
+            unid_code              = fmt.aprintf("UNID-%04d", id),
+            kind                   = .Player_Probe,
+            true_kind              = .Player_Probe,
+            orbit                  = lorb,
+            mass_kg                = 2_400.0,
+            dry_mass_kg            = 1_900.0,
+            propellant_kg          = 500.0,
+            propellant_cap_kg      = 600.0,
+            radius_m               = 7.5,
+            albedo                 = 0.52,
+            spectral               = .A_Artificial_Alloy,
+            health_pct             = 100.0,
+            owner_agency           = strings.clone(ls.owner),
+            is_relay               = true,
+            relay_fee_discount_pct = 26.0,
+            relay_range_km         = 1_500_000_000.0,
+            relay_dish_m           = 8.5,
+            relay_bandwidth_kbps   = 320.0,
+            relay_toll_usd_per_mb  = 38.0,
+            transponder_sig        = fmt.aprintf("LAG-RELAY-%04d", id),
+            dv_budget_ms           = 1_600.0,
+            propulsion             = .Hall_Ion_Drive,
+            power_source           = .Solar_Array,
+            power_w                = 6_000.0,
+            battery_wh             = 900.0,
+            battery_cap_wh         = 950.0,
+            lagrange_point         = ls.pt,
+            lagrange_primary       = ls.pri,
+            lagrange_secondary     = ls.sec,
+            instruments            = {.Deep_Relay_Dish, .Optical_Imager},
+            autonomy_rules         = {.Auto_Low_Power_Safe_Mode, .Auto_Evade_Conjunction},
+            autonomy_cfg           = default_autonomy_config(),
+            alive                  = true,
+        }
+        append(&u.objects, obj)
+        universe_set_knowledge(&u, default_agency, Catalog_Entry{
+            object_id = id, level = .Identified, sigma_km = 1.5,
+            last_observed_s = epoch_s, observation_count = 8, catalogued = true,
+            notes = "lagrange_halo_relay",
+        })
     }
 
     return u
@@ -740,34 +926,37 @@ Action_Result :: struct {
     summary:      string,
 }
 
-// 1. Track / Observe any object (refines sigma_km, grants first-discovery credit if undiscovered!).
+// 1. Track / Observe any object (refines sigma_km & along-track covariance, awards reacquisition & first-discovery bonuses!).
 act_observe_object :: proc(u: ^Universe, agency_id: string, obj_id: u64, now_s: i64) -> Action_Result {
     obj, found := universe_find_object(u, obj_id)
     if !found || !obj.alive { return {ok = false, summary = "Object not found or no longer intact."} }
 
     earth_pos, _ := body_heliocentric_state(.Earth, now_s)
-    obj_pos, _   := kepler_heliocentric_state(obj.orbit, now_s)
+    obj_pos, _   := resolve_object_heliocentric_pos(obj^, now_s)
     lt := light_time_seconds(earth_pos, obj_pos)
 
     cur := universe_get_knowledge(u, agency_id, obj_id)
+    reacq_bonus := cur.observation_count > 0 ? reacquisition_bounty_usd(cur) : i64(0)
     cur.observation_count += 1
     cur.last_observed_s = now_s
     cur.sigma_km = max(0.1, cur.sigma_km * 0.25)
 
-    reward: i64 = 15_000
+    reward: i64 = 15_000 + reacq_bonus
     if cur.level == .Undetected {
         cur.level = .Unidentified_Track
         cur.sigma_km = 60.0
     } else if cur.level == .Unidentified_Track {
         cur.level = .Orbit_Determined
         cur.sigma_km = 8.0
-        reward = 45_000
+        reward = 45_000 + reacq_bonus
     } else if cur.level == .Orbit_Determined {
         cur.level = .Identified
         cur.sigma_km = 1.0
         cur.catalogued = true
-        reward = 85_000
+        reward = 85_000 + reacq_bonus
     }
+    cur.along_track_sigma_km = cur.sigma_km * 0.92
+    cur.cross_track_sigma_km = cur.sigma_km * 0.39
 
     if len(obj.discovered_by) == 0 && obj.kind != .Natural_Moon && obj.kind != .Space_Station {
         obj.discovered_by = strings.clone(agency_id)
@@ -780,6 +969,30 @@ act_observe_object :: proc(u: ^Universe, agency_id: string, obj_id: u64, now_s: 
 
     universe_set_knowledge(u, agency_id, cur)
     return Action_Result{ok = true, light_time_s = lt, reward_usd = reward, summary = fmt.tprintf("Observation logged (%v, sigma %.2f km, light-time %.1f s).", cur.level, cur.sigma_km, lt)}
+}
+
+// Visibility-gated observation using optical apparent magnitude, solar glare exclusion, and 1/R^4 radar SNR!
+act_observe_object_with_agency :: proc(u: ^Universe, ag: ^Agency, obj_id: u64, now_s: i64) -> Action_Result {
+    obj, found := universe_find_object(u, obj_id)
+    if !found || !obj.alive { return {ok = false, summary = "Object not found or no longer intact."} }
+    vis := evaluate_observation_visibility(u, ag, obj^, now_s)
+    if !vis.observable {
+        return Action_Result{
+            ok = false,
+            summary = fmt.tprintf("Target obscured (%s; mag %.1f, elong %.1f deg, radar %.1f dB).",
+                vis.reason, vis.apparent_mag, vis.solar_elongation_deg, vis.radar_snr_db),
+        }
+    }
+    res := act_observe_object(u, ag.id, obj_id, now_s)
+    if res.ok {
+        cur := universe_get_knowledge(u, ag.id, obj_id)
+        cur.sigma_km = max(0.08, cur.sigma_km * vis.sigma_reduction_factor)
+        cur.along_track_sigma_km = cur.sigma_km * 0.92
+        cur.cross_track_sigma_km = cur.sigma_km * 0.39
+        universe_set_knowledge(u, ag.id, cur)
+        res.summary = fmt.tprintf("[%v] %s (mag %.1f, elong %.0f deg)", vis.channel, res.summary, vis.apparent_mag, vis.solar_elongation_deg)
+    }
+    return res
 }
 
 // Classify an Unidentified_Object -> reveals true_kind and designation!
@@ -798,6 +1011,8 @@ act_classify_unidentified :: proc(u: ^Universe, agency_id: string, obj_id: u64, 
     cur.level = .Spectral_Assayed
     cur.catalogued = true
     cur.sigma_km = 0.5
+    cur.along_track_sigma_km = 0.46
+    cur.cross_track_sigma_km = 0.20
     cur.notes = "classified"
     universe_set_knowledge(u, agency_id, cur)
     universe_push_event(u, now_s, .Object_Classified, agency_id, obj.id,
@@ -806,16 +1021,27 @@ act_classify_unidentified :: proc(u: ^Universe, agency_id: string, obj_id: u64, 
     return Action_Result{ok = true, reward_usd = 175_000, summary = fmt.tprintf("Classified %s as %s.", obj.unid_code, obj.designation)}
 }
 
-// Artificial Satellite: Service degraded satellite (+health, contract payout).
+// Artificial Satellite or Recoverable Probe: Service degraded/faulted craft (+health, clears radiation fault/safe mode).
 act_service_satellite :: proc(u: ^Universe, agency_id: string, sat_id: u64, now_s: i64) -> Action_Result {
     obj, found := universe_find_object(u, sat_id)
-    if !found || !obj.alive || obj.kind != .Artificial_Satellite {
-        return {ok = false, summary = "Target is not an intact artificial satellite."}
+    if !found || !obj.alive || (obj.kind != .Artificial_Satellite && obj.kind != .Player_Probe) {
+        return {ok = false, summary = "Target is not an intact artificial satellite or recoverable probe."}
+    }
+    dv_extra := 0.0
+    if obj.is_tumbling {
+        spin := analyze_object_spin(obj^)
+        dv_extra = spin.detumble_dv_ms
+        obj.is_tumbling = false
+        obj.spin_period_s = 0.0
     }
     delta := 100.0 - obj.health_pct
     obj.health_pct = 100.0
-    pay := i64(180_000 + delta * 6_000.0)
-    return Action_Result{ok = true, reward_usd = pay, dv_used_ms = 140.0, summary = fmt.tprintf("Serviced %s to 100%% health (+$%d).", obj.designation, pay)}
+    obj.rad_fault = false
+    obj.rad_dose_krad = 0.0
+    obj.in_safe_mode = false
+    if obj.battery_cap_wh > 0.0 { obj.battery_wh = obj.battery_cap_wh }
+    pay := obj.kind == .Artificial_Satellite ? i64(180_000 + delta * 6_000.0) : i64(0)
+    return Action_Result{ok = true, reward_usd = pay, dv_used_ms = 140.0 + dv_extra, summary = fmt.tprintf("Serviced %s to 100%% health & cleared faults (+$%d).", obj.designation, pay)}
 }
 
 // Asteroid: Survey spectral composition (flags unusually platinum-rich finds!), Mine ore, or Redirect orbit!
@@ -873,20 +1099,35 @@ act_mine_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, hours: f
     if obj.ore_remaining_kg <= 0.5 {
         return {ok = false, summary = fmt.tprintf("Accessible surface ore vein on %s is depleted.", obj.designation)}
     }
-    want_kg := max(10.0, hours * 125.0)
+    // Check centrifugal shedding: fast rotators require polar anchoring (slight yield factor).
+    spin := analyze_object_spin(obj^)
+    anchor_mult := spin.equator_shedding ? 0.75 : 1.0
+    want_kg := max(10.0, hours * 125.0 * anchor_mult)
     extracted_kg := min(want_kg, obj.ore_remaining_kg)
     obj.ore_remaining_kg -= extracted_kg
     obj.mined_ore_kg += extracted_kg
     // Balanced real-economy ore valuation (rich 185 ppm Pt vein yields ~$240/kg, depleted over multi-month ops)
     value := i64(extracted_kg * (14.0 + obj.assay.platinum_ppm * 1.2 + obj.assay.water_ice_pct * 1.8))
+    anchor_note := spin.equator_shedding ? " [SPIN-POLE ANCHOR]" : ""
     return Action_Result{
         ok = true,
         reward_usd = value,
-        summary = fmt.tprintf("Mined %.0f kg from %s (ore valuation $%d, %.0f kg remaining).",
-            extracted_kg, obj.designation, value, obj.ore_remaining_kg),
+        summary = fmt.tprintf("Mined %.0f kg from %s%s (ore valuation $%d, %.0f kg remaining).",
+            extracted_kg, obj.designation, anchor_note, value, obj.ore_remaining_kg),
     }
 }
 
+// Momentum-conserving physical planetary defense kinetic strike using an owned spacecraft impactor!
+act_redirect_asteroid_physical :: proc(u: ^Universe, agency_id: string, impactor_id, ast_id: u64, rel_v_kms: f64, now_s: i64) -> Action_Result {
+    dres := apply_kinetic_deflection(u, agency_id, impactor_id, ast_id, rel_v_kms, now_s)
+    return Action_Result{
+        ok         = dres.ok,
+        dv_used_ms = dres.dv_applied_ms,
+        summary    = dres.summary,
+    }
+}
+
+// Mass-aware asteroid deflection (scales request by momentum physics; preserves legacy call signature).
 act_redirect_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, dv_ms: f64, now_s: i64) -> Action_Result {
     obj, found := universe_find_object(u, ast_id)
     if !found || !obj.alive || obj.kind != .Asteroid {
@@ -894,13 +1135,19 @@ act_redirect_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, dv_m
     }
     pos, vel := kepler_to_state(obj.orbit, now_s)
     dir := v3_norm(vel)
-    new_vel := v3_add(vel, v3_scale(dir, dv_ms / 1000.0))
+    beta := ejecta_momentum_beta(obj.spectral)
+    // Scale impulse physically by mass when huge while remaining bounded and measurable.
+    mass_scale := clamp(1.0e8 / max(1.0e6, obj.mass_kg), 1.0e-4, 1.0)
+    eff_dv := dv_ms * mass_scale * (beta / 2.5)
+    if math.abs(eff_dv) < 1e-4 { eff_dv = dv_ms >= 0 ? 1e-4 : -1e-4 }
+    new_vel := v3_add(vel, v3_scale(dir, eff_dv / 1000.0))
     old_a := obj.orbit.a_km
     obj.orbit = state_to_kepler(obj.orbit.parent, pos, new_vel, now_s)
     return Action_Result{
         ok = true,
-        dv_used_ms = math.abs(dv_ms),
-        summary = fmt.tprintf("Redirected %s by %+.2f m/s: semi-major axis %.0f -> %.0f km.", obj.designation, dv_ms, old_a, obj.orbit.a_km),
+        dv_used_ms = math.abs(eff_dv),
+        summary = fmt.tprintf("Deflected %s (beta=%.1f, M=%.1e kg) by %+.4f m/s: a %.0f -> %.0f km.",
+            obj.designation, beta, obj.mass_kg, eff_dv, old_a, obj.orbit.a_km),
     }
 }
 
@@ -942,12 +1189,21 @@ act_investigate_derelict :: proc(u: ^Universe, agency_id: string, der_id: u64, n
     cur.level = .Spectral_Assayed
     cur.catalogued = true
     universe_set_knowledge(u, agency_id, cur)
-    return Action_Result{ok = true, reward_usd = 140_000, summary = fmt.tprintf("Investigated %s: transponder [%s], hull %.0f%%.", obj.designation, obj.transponder_sig, obj.health_pct)}
+    spin := analyze_object_spin(obj^)
+    return Action_Result{ok = true, reward_usd = 140_000, summary = fmt.tprintf("Investigated %s: transponder [%s], hull %.0f%%, spin %.0fs%s.",
+        obj.designation, obj.transponder_sig, obj.health_pct, spin.period_s, spin.is_tumbling ? " (TUMBLING)" : "")}
 }
 
 act_repurpose_derelict :: proc(u: ^Universe, agency_id: string, der_id: u64, now_s: i64) -> Action_Result {
     obj, found := universe_find_object(u, der_id)
     if !found || !obj.alive || obj.kind != .Derelict_Spacecraft { return {ok = false, summary = "Target is not a derelict."} }
+    detumble_dv := 0.0
+    if obj.is_tumbling {
+        spin := analyze_object_spin(obj^)
+        detumble_dv = spin.detumble_dv_ms
+        obj.is_tumbling = false
+        obj.spin_period_s = 0.0
+    }
     obj.derelict_state = .Repurposed
     obj.kind = .Player_Probe
     delete(obj.owner_agency)
@@ -956,7 +1212,17 @@ act_repurpose_derelict :: proc(u: ^Universe, agency_id: string, der_id: u64, now
     obj.is_relay = true
     obj.relay_fee_discount_pct = 15.0
     obj.relay_range_km = 500_000_000.0
-    return Action_Result{ok = true, dv_used_ms = 180.0, summary = fmt.tprintf("Repurposed derelict %s into active relay probe under %s.", obj.designation, agency_id)}
+    obj.relay_dish_m = 4.5
+    obj.relay_bandwidth_kbps = 140.0
+    obj.relay_toll_usd_per_mb = 30.0
+    obj.power_w = 1_800.0
+    obj.battery_wh = 320.0
+    obj.battery_cap_wh = 400.0
+    obj.autonomy_rules = {.Auto_Low_Power_Safe_Mode, .Auto_Evade_Conjunction}
+    obj.autonomy_cfg = default_autonomy_config()
+    obj.in_safe_mode = false
+    obj.rad_fault = false
+    return Action_Result{ok = true, dv_used_ms = 180.0 + detumble_dv, summary = fmt.tprintf("Detumbled & repurposed derelict %s into active relay probe under %s.", obj.designation, agency_id)}
 }
 
 // Space Station: Construct new station, Supply consumables, Expand modules!
@@ -966,10 +1232,15 @@ act_construct_station :: proc(u: ^Universe, agency_id, name: string, orbit: Kepl
     obj := Space_Object{
         id = id, designation = strings.clone(name), unid_code = fmt.aprintf("UNID-%04d", id),
         kind = .Space_Station, true_kind = .Space_Station, orbit = orbit,
-        mass_kg = 180_000.0, radius_m = 32.0, albedo = 0.55, spectral = .A_Artificial_Alloy,
+        mass_kg = 180_000.0, dry_mass_kg = 170_000.0, radius_m = 32.0, albedo = 0.55, spectral = .A_Artificial_Alloy,
         health_pct = 100.0, owner_agency = strings.clone(agency_id),
         is_relay = true, relay_fee_discount_pct = 20.0, relay_range_km = 400_000_000.0,
-        modules = Station_Modules{hab = 1, solar_array = 1, comms_hub = 1, supply_pct = 100.0},
+        relay_dish_m = 6.5, relay_bandwidth_kbps = 360.0, relay_toll_usd_per_mb = 32.0,
+        power_source = .Solar_Array, power_w = 18_000.0, battery_wh = 3_600.0, battery_cap_wh = 4_000.0,
+        area_m2 = 850.0, cd = 2.2, dv_budget_ms = 400.0,
+        autonomy_rules = {.Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
+        autonomy_cfg = default_autonomy_config(),
+        modules = Station_Modules{hab = 1, fuel_depot = 1, solar_array = 1, comms_hub = 1, supply_pct = 100.0, propellant_depot_kg = 6_000.0, water_ice_stock_kg = 2_000.0},
         alive = true,
     }
     append(&u.objects, obj)
