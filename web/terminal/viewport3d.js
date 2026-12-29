@@ -38,85 +38,58 @@
     return (dx * dx + dy * dy + dz * dz) < (radius * radius);
   }
 
-  // Exact 3D planetary eclipse (umbra cylinder) + RF line-of-sight occultation with relay fallback!
+  // Exact 3D planetary eclipse (umbra cylinder) + RF line-of-sight occultation with real rotating stations & relay fallback!
   function computeEclipseAndLink(st, obj, nowS, bodyCache) {
+    const P = global.OrbitPhysics;
     const bc = bodyCache || E.computeAllBodyHelio(nowS, {});
     const parId = obj.orbit.parent;
     const parPos = bc[parId];
     const sunPos = bc.Sun;
-    const earthPos = bc.Earth;
-    const rel = E.keplerToState(obj.orbit, nowS).p;
-    const objHelio = [parPos[0] + rel[0], parPos[1] + rel[1], parPos[2] + rel[2]];
+    const objHelio = P ? P.resolveObjectHelio(obj, nowS, bc) : (() => {
+      const rel = E.keplerToState(obj.orbit, nowS).p;
+      return [parPos[0] + rel[0], parPos[1] + rel[1], parPos[2] + rel[2]];
+    })();
 
     // 1. Solar illumination vs Planetary Umbra Eclipse
     let inEclipse = false;
     if (parId !== "Sun") {
-      const parR = E.BODIES[parId].r;
-      const toSun = vNorm([sunPos[0] - parPos[0], sunPos[1] - parPos[1], sunPos[2] - parPos[2]]);
-      const proj = rel[0] * toSun[0] + rel[1] * toSun[1] + rel[2] * toSun[2];
-      if (proj < 0) {
-        const px = rel[0] - toSun[0] * proj;
-        const py = rel[1] - toSun[1] * proj;
-        const pz = rel[2] - toSun[2] * proj;
-        if (Math.hypot(px, py, pz) < parR * 1.02) inEclipse = true;
-      }
+      inEclipse = P
+        ? P.isInPlanetaryEclipse3D(objHelio, parPos, sunPos, E.BODIES[parId].r)
+        : (() => {
+            const rel = [objHelio[0] - parPos[0], objHelio[1] - parPos[1], objHelio[2] - parPos[2]];
+            const parR = E.BODIES[parId].r;
+            const toSun = vNorm([sunPos[0] - parPos[0], sunPos[1] - parPos[1], sunPos[2] - parPos[2]]);
+            const proj = rel[0] * toSun[0] + rel[1] * toSun[1] + rel[2] * toSun[2];
+            if (proj >= 0) return false;
+            const px = rel[0] - toSun[0] * proj, py = rel[1] - toSun[1] * proj, pz = rel[2] - toSun[2] * proj;
+            return Math.hypot(px, py, pz) < parR * 1.02;
+          })();
     }
 
-    // 2. RF Link Occultation: direct to Earth first, then check unobstructed active relays!
-    let linkTarget = earthPos;
-    let linkLabel = "LINK UP (DIRECT)";
-    let linkOk = true;
-    let viaRelay = null;
-
-    if (parId === "Earth") {
-      // Check line-of-sight from spacecraft to P.O.S. Tracking Station Alpha on rotating Earth surface!
-      const lonRad = ((nowS * (2 * Math.PI / 86164)) - 116.8 * E.DEG2RAD);
-      const stnR = E.BODIES.Earth.r * 1.005;
-      const stnHelio = [earthPos[0] + stnR * Math.cos(lonRad), earthPos[1] + stnR * Math.sin(lonRad), earthPos[2]];
-      linkTarget = stnHelio;
-      // Visible from station if elevation > 0 deg (dot(objRel - stnRel, stnNormal) > 0)
-      const sRelX = stnHelio[0] - earthPos[0], sRelY = stnHelio[1] - earthPos[1], sRelZ = stnHelio[2] - earthPos[2];
-      const dX = rel[0] - sRelX, dY = rel[1] - sRelY, dZ = rel[2] - sRelZ;
-      if ((dX * sRelX + dY * sRelY + dZ * sRelZ) <= 0) {
-        linkOk = false;
-        linkLabel = "NO CONTACT (HORIZON)";
-      }
-    } else if (parId !== "Sun") {
-      const parR = E.BODIES[parId].r;
-      if (segmentBlockedBySphere(objHelio, earthPos, parPos, parR)) {
-        linkOk = false;
-        linkLabel = "NO CONTACT (OCCULTED)";
-      }
-    }
-
-    // If direct station/Earth sightline is blocked, check if any active relay satellite/station bridges the signal!
-    if (!linkOk && st && Array.isArray(st.objects)) {
-      const parR = parId !== "Sun" ? E.BODIES[parId].r : 0;
-      const tmpR = [0, 0, 0];
-      for (let i = 0; i < st.objects.length; i++) {
-        const r = st.objects[i];
-        if (!r.alive || !r.isRelay || r.id === obj.id) continue;
-        if (r.orbit.parent !== parId && r.orbit.parent !== "Earth") continue;
-        E.keplerPosInto(r.orbit, nowS, tmpR);
-        const rp = bc[r.orbit.parent];
-        const rHelio = [rp[0] + tmpR[0], rp[1] + tmpR[1], rp[2] + tmpR[2]];
-        if (parR > 0 && segmentBlockedBySphere(objHelio, rHelio, parPos, parR)) continue;
-        linkOk = true;
-        viaRelay = r.designation;
-        linkTarget = rHelio;
-        linkLabel = `RELAY (${r.designation})`;
-        break;
-      }
+    // 2. Real rotating Earth ground station + solar conjunction blackout + Lagrange/orbital relay routing!
+    if (P && st) {
+      const rt = P.findBestCommRoute(st, obj, nowS, bc);
+      return {
+        inEclipse,
+        sunLabel: inEclipse ? "IN ECLIPSE" : "SUNLIT",
+        linkOk: rt.ok,
+        linkLabel: rt.label,
+        viaRelay: rt.viaRelay,
+        route: rt,
+        objHelio: rt.objHelio,
+        linkTarget: rt.linkTarget,
+      };
     }
 
     return {
       inEclipse,
       sunLabel: inEclipse ? "IN ECLIPSE" : "SUNLIT",
-      linkOk,
-      linkLabel,
-      viaRelay,
+      linkOk: true,
+      linkLabel: "LINK UP (DIRECT)",
+      viaRelay: null,
+      route: null,
       objHelio,
-      linkTarget,
+      linkTarget: bc.Earth,
     };
   }
 
@@ -997,6 +970,31 @@
         `${horizonLandmark.bodyName.toUpperCase()} SUBPOINT ${String(subLon).padStart(3,"0")}°E`, isMobile ? -18 : -36, 18, "#e8e6e0");
     }
 
+    // 4b. Lagrange Point Stability Markers (SE-L4, SE-L5, EM-L2)
+    const P = global.OrbitPhysics;
+    if (P && (!focusObj || cam.distKm > 12000)) {
+      const lCodes = (cam.centerBody === "Earth" || cam.centerBody === "Moon")
+        ? ["EM-L2"]
+        : ["SE-L4", "SE-L5"];
+      ctx.font = '9px ui-monospace, "Cascadia Mono", Consolas, monospace';
+      for (const code of lCodes) {
+        const lp = P.computeLagrangeState(code, nowS, BODY_POS_CACHE);
+        const sp = projectRel([lp[0] - pivX, lp[1] - pivY, lp[2] - pivZ]);
+        if (!sp || sp.x < 12 || sp.x > w - 12 || sp.y < 44 || sp.y > h - 12) continue;
+        ctx.strokeStyle = "rgba(136,181,148,0.78)";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(sp.x, sp.y - 5); ctx.lineTo(sp.x + 5, sp.y);
+        ctx.lineTo(sp.x, sp.y + 5); ctx.lineTo(sp.x - 5, sp.y);
+        ctx.closePath();
+        ctx.stroke();
+        if (cam.labelsOn) {
+          ctx.fillStyle = "rgba(136,181,148,0.9)";
+          ctx.fillText(code, sp.x + 7, sp.y + 3);
+        }
+      }
+    }
+
     // 5. Selected / Focused Object 3D Orbit Arc (`LAST FIX` solid ivory + `- - PREDICTED` dashed orange) + Live 3D RF Link
     const selObj = st.objects.find(o => o.id === selectedObjId && o.alive) || focusObj;
     let selTelemetry = null;
@@ -1019,6 +1017,28 @@
             ctx.fillStyle = "#e8e6e0";
             ctx.strokeRect(pTgt.x - 4, pTgt.y - 4, 8, 8);
           }
+          ctx.restore();
+        }
+      }
+      // Draw growing [-2σ .. +2σ] along-track ephemeris uncertainty search-arc corridor!
+      const selKnow = st.knowledge && st.knowledge[selObj.id];
+      const alongSig = selKnow ? (selKnow.alongSigmaKm || selKnow.sigma || 0) : 0;
+      if (P && cam.orbitsOn && alongSig > 20 && selObj.kind !== "MOON") {
+        const arcPts = P.computeSearchArc(selObj.orbit, nowS, alongSig, 16);
+        const parPos = BODY_POS_CACHE[selObj.orbit.parent];
+        if (arcPts.length >= 2) {
+          ctx.save();
+          ctx.strokeStyle = "rgba(226,125,76,0.42)";
+          ctx.lineWidth = 5.0;
+          ctx.lineCap = "round";
+          ctx.beginPath();
+          let started = false;
+          for (const ap of arcPts) {
+            const sp = projectRel([parPos[0] + ap[0] - pivX, parPos[1] + ap[1] - pivY, parPos[2] + ap[2] - pivZ]);
+            if (!sp) { started = false; continue; }
+            if (!started) { ctx.moveTo(sp.x, sp.y); started = true; } else ctx.lineTo(sp.x, sp.y);
+          }
+          ctx.stroke();
           ctx.restore();
         }
       }

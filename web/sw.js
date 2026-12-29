@@ -1,5 +1,5 @@
 // 0RB1T (0RB1T.MR-Y.DEV) -- Network-first Service Worker for offline-ready mobile PWA launches
-const CACHE_NAME = "0rb1t-shell-v3";
+const CACHE_NAME = "0rb1t-shell-v4";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -9,6 +9,7 @@ const SHELL_ASSETS = [
   "/terminal/index.html",
   "/terminal/dossiers.js",
   "/terminal/engine.js",
+  "/terminal/physics.js",
   "/terminal/viewport3d.js",
   "/terminal/audio.js",
   "/terminal/app.js",

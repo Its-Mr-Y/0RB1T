@@ -29,6 +29,7 @@ jobs:
         run: |
           node --check web/terminal/dossiers.js
           node --check web/terminal/engine.js
+          node --check web/terminal/physics.js
           node --check web/terminal/viewport3d.js
           node --check web/terminal/audio.js
           node --check web/terminal/app.js
