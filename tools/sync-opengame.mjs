@@ -20,7 +20,7 @@ fs.mkdirSync(dst, { recursive: true });
 
 fs.copyFileSync(path.join(root, "web", "icon.svg"), path.join(dst, "icon.svg"));
 for (const entry of fs.readdirSync(src)) {
-  if (entry.endsWith(".js")) {
+  if (entry.endsWith(".js") && entry !== "account.js") {
     fs.copyFileSync(path.join(src, entry), path.join(dst, entry));
   }
 }
@@ -28,6 +28,8 @@ for (const entry of fs.readdirSync(src)) {
 let html = fs.readFileSync(path.join(src, "index.html"), "utf8");
 html = html.replace(/\s*<link rel="manifest" href="\.\.\/manifest\.json">\r?\n?/g, "\n");
 html = html.replace(/href="\.\.\/icon\.svg"/g, 'href="./icon.svg"');
+html = html.replace(/\s*<button class="meta-btn" id="btn-account"[^>]*>[\s\S]*?<\/button>\r?\n?/g, "\n");
+html = html.replace(/\s*<script src="\.\/account\.js"><\/script>\r?\n?/g, "\n");
 html = html.replace(/<a class="brand" href="\.\.\/"[^>]*>/g, '<div class="brand">');
 html = html.replace(/(<span class="brand-name">0RB1T<\/span>\s*)<\/a>/g, "$1</div>");
 html = html.replace(/\s*<span class="hide-xs"><span class="sep">·<\/span><a href="\.\.\/">0RB1T\.MR-Y\.DEV<\/a><\/span>\r?\n?/g, "\n");

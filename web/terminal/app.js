@@ -2706,7 +2706,9 @@
         <ul class="handover-bullets">
           <li><b>1. Follow ORBI's 5-step roadmap</b> (Dockbot-Series Orbital Division) — observe an unidentified track, sell calibrated science, and claim your first contract.</li>
           <li><b>2. Launch your own earning satellite</b> — your one-time <b>-$1.00M First-Launch Grant</b> puts a passive-income Relay Satellite into orbit fast.</li>
-          <li><b>3. Sync across devices anytime</b> — play free as Guest, or click <b>GUEST · SIGN IN</b> in the top bar to save your agency on our Proxmox server.</li>
+          ${Acct
+            ? `<li><b>3. Sync across devices anytime</b> — play free as Guest, or click <b>GUEST · SIGN IN</b> in the top bar to save your agency on our Proxmox server.</li>`
+            : `<li><b>3. Automatic local persistence</b> — your fleet, contracts, and orbital clock auto-save in this browser and keep advancing while you're offline.</li>`}
         </ul>
         <div class="modal-actions">
           <button class="btn cta" id="ho-audio">ENTER WORKSTATION (AUDIO ON)</button>

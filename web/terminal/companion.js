@@ -303,18 +303,20 @@
     }
 
     // All 5 complete -> Quiet Advisor mode
-    const signedIn = Boolean(global.OrbitAccount && global.OrbitAccount.getSession && global.OrbitAccount.getSession());
+    const hasAccountUi = Boolean(global.OrbitAccount && global.OrbitAccount.openModal);
+    const signedIn = Boolean(hasAccountUi && global.OrbitAccount.getSession && global.OrbitAccount.getSession());
+    const showSignInCta = hasAccountUi && !signedIn;
     return Object.assign(base, {
       stepIdx: 5,
       mood: celebrating ? "celebrating" : "idle",
       title: `ADVISOR MODE · ${pr.rank}`,
-      body: signedIn
-        ? `All 5 milestones complete! Net passive cashflow <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. Explore Jupiter transfers, ISRU mining shuttles, or tuck me away anytime.`
-        : `All 5 milestones complete! Net passive cashflow <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. Sign in to cloud-sync your agency across devices!`,
-      cta: signedIn ? "TUCK ORBI AWAY" : "SIGN IN TO CLOUD SYNC ▸",
+      body: showSignInCta
+        ? `All 5 milestones complete! Net passive cashflow <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. Sign in to cloud-sync your agency across devices!`
+        : `All 5 milestones complete! Net passive cashflow <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. Explore Jupiter transfers, ISRU mining shuttles, or tuck me away anytime.`,
+      cta: showSignInCta ? "SIGN IN TO CLOUD SYNC ▸" : "TUCK ORBI AWAY",
       guide: () => {
-        if (signedIn) { saveTucked(true); render(); }
-        else ctx.openAccountModal();
+        if (showSignInCta) ctx.openAccountModal();
+        else { saveTucked(true); render(); }
       },
     });
   }
