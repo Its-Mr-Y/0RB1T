@@ -453,8 +453,8 @@
     ];
   }
 
-  // Exact 3D spherical limb renderer
-  function drawBody3D(ctx, body, bodyPosRel, camOffset, fwd, right, up, focal, w, h, sunHelio, bodyHelioPos, orbitAngle) {
+  // Exact 3D spherical limb renderer (supports both dark space shading and 04C archival paper vector globe!)
+  function drawBody3D(ctx, body, bodyPosRel, camOffset, fwd, right, up, focal, w, h, sunHelio, bodyHelioPos, orbitAngle, pal) {
     const D = vSub(bodyPosRel, camOffset);
     const L = vLen(D);
     const R = body.r;
@@ -476,6 +476,58 @@
       const radPx = (R / Math.sqrt(Math.max(1, L*L - R*R))) * focal * (L / czCenter);
       const drawR = Math.max(body.id === "Sun" ? 5 : (body.isMoon ? 3 : 4), radPx);
       if (sx < -drawR - 20 || sx > w + drawR + 20 || sy < -drawR - 20 || sy > h + drawR + 20) return null;
+
+      if (pal && pal.isPaper) {
+        if (body.id === "Sun") {
+          ctx.fillStyle = pal.sunFill;
+          ctx.beginPath(); ctx.arc(sx, sy, Math.max(5, Math.min(drawR, 26)), 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = pal.bodyGrid; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.arc(sx, sy, Math.max(9, Math.min(drawR * 1.45, 36)), 0, Math.PI * 2); ctx.stroke();
+        } else if (drawR >= 6 && drawR <= 2800) {
+          ctx.save();
+          ctx.beginPath(); ctx.arc(sx, sy, drawR, 0, Math.PI * 2); ctx.fillStyle = pal.bodyFill; ctx.fill();
+          ctx.clip();
+          // Subtle archival paper meridian/parallel grid lines
+          ctx.strokeStyle = pal.bodyGrid;
+          ctx.lineWidth = 0.9;
+          for (const f of [-0.6, -0.3, 0, 0.3, 0.6]) {
+            const ry = drawR * Math.sqrt(Math.max(0.02, 1 - f * f));
+            ctx.beginPath();
+            ctx.ellipse(sx, sy + f * drawR, ry, Math.max(1.5, ry * 0.16), 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          for (const mf of [0.28, 0.62, 0.88]) {
+            ctx.beginPath();
+            ctx.ellipse(sx, sy, drawR * mf, drawR, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          // Soft graphite night-side shade opposite sun direction
+          const gx = sx - Math.cos(lightAngle) * drawR * 0.45;
+          const gy = sy + Math.sin(lightAngle) * drawR * 0.45;
+          const sg = ctx.createRadialGradient(gx, gy, drawR * 0.1, sx, sy, drawR * 1.15);
+          sg.addColorStop(0, "rgba(20,24,28,0.22)");
+          sg.addColorStop(0.55, "rgba(20,24,28,0.08)");
+          sg.addColorStop(1, "rgba(246,244,238,0)");
+          ctx.fillStyle = sg;
+          ctx.fillRect(sx - drawR, sy - drawR, drawR * 2, drawR * 2);
+          ctx.restore();
+
+          ctx.strokeStyle = pal.bodyStroke;
+          ctx.lineWidth = 1.25;
+          ctx.beginPath(); ctx.arc(sx, sy, drawR, 0, Math.PI * 2); ctx.stroke();
+          if (body.id === "Saturn") {
+            ctx.strokeStyle = "rgba(24,28,32,0.55)";
+            ctx.lineWidth = Math.max(1.4, drawR * 0.14);
+            ctx.beginPath();
+            ctx.ellipse(sx, sy, drawR * 2.15, drawR * 0.55, -0.22, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        } else if (drawR < 6) {
+          ctx.fillStyle = body.isMoon ? "#6d747b" : "#1c2024";
+          ctx.beginPath(); ctx.arc(sx, sy, drawR, 0, Math.PI * 2); ctx.fill();
+        }
+        return { sx, sy, drawR, isHorizon: false };
+      }
 
       if (drawR >= 6 && drawR <= 2800) {
         const sprite = getBodySprite(body.id, lightAngle);
@@ -747,7 +799,20 @@
     const w = cssW, h = cssH;
     const halfW = w * 0.5, halfH = h * 0.5;
 
-    ctx.fillStyle = "#0a0c0d";
+    const pal = (global.OrbitTheme && global.OrbitTheme.getPalette)
+      ? global.OrbitTheme.getPalette()
+      : {
+          isPaper: false, signal: "#e27d4c", signalRgb: "226,125,76", ok: "#88b594", okRgb: "136,181,148",
+          bg: "#0a0c0d", starLo: "rgba(229,227,221,0.26)", starHi: "rgba(229,227,221,0.58)",
+          grid: "rgba(130,138,144,0.22)", ecliptic: "rgba(116,124,130,0.16)", ruler: "rgba(150,156,160,0.42)",
+          orbit: "rgba(140,146,150,0.22)", ink: "#e8e6e0", inkMid: "#b6b8b5", inkDim: "#7c8185",
+          badgeBg: "rgba(10,12,13,0.92)", badgeRule: "#3a3f43", umbraFill: "rgba(6,8,10,0.44)",
+          umbraStroke: "rgba(120,126,132,0.22)", satFill: "rgba(229,227,221,0.85)", debFill: "rgba(130,136,142,0.52)",
+          astFill: "rgba(182,184,181,0.68)", derStroke: "#9da2a6", prbMine: "#e8e6e0", prbOther: "#b6b8b5",
+          linkDirect: "rgba(232,230,224,0.34)",
+        };
+
+    ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, w, h);
 
     const nowS = st.nowS + (previewOffsetS || 0);
@@ -815,7 +880,7 @@
     }
 
     // 1. Batched 3D Starfield (2 opacity buckets -> minimal fillStyle swaps)
-    ctx.fillStyle = "rgba(229,227,221,0.26)";
+    ctx.fillStyle = pal.starLo;
     for (let i = 0; i < STAR_COUNT; i++) {
       if (STAR_A[i] >= 0.36) continue;
       const sx3 = STAR_X[i], sy3 = STAR_Y[i], sz3 = STAR_Z[i];
@@ -826,7 +891,7 @@
       const syv = halfH - (sx3 * uxv + sy3 * uyv + sz3 * uzv) * inv;
       if (sx >= 0 && sx <= w && syv >= 0 && syv <= h) ctx.fillRect(sx, syv, STAR_S[i], STAR_S[i]);
     }
-    ctx.fillStyle = "rgba(229,227,221,0.58)";
+    ctx.fillStyle = pal.starHi;
     for (let i = 0; i < STAR_COUNT; i++) {
       if (STAR_A[i] < 0.36) continue;
       const sx3 = STAR_X[i], sy3 = STAR_Y[i], sz3 = STAR_Z[i];
@@ -841,7 +906,7 @@
     // 2. Single-path batched `+` crosshair registration grid & subtle 3D ecliptic plane
     if (cam.gridOn) {
       const step = isMobile ? 54 : 46;
-      ctx.strokeStyle = "rgba(130,138,144,0.22)";
+      ctx.strokeStyle = pal.grid;
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let gx = 26; gx < w - 12; gx += step) {
@@ -854,7 +919,7 @@
 
       if (!focusObj || cam.distKm > 160) {
         const ringBase = Math.pow(10, Math.floor(Math.log10(Math.max(10, cam.distKm * 0.45))));
-        ctx.strokeStyle = "rgba(116,124,130,0.16)";
+        ctx.strokeStyle = pal.ecliptic;
         ctx.beginPath();
         const segs = isMobile ? 48 : 64;
         for (const mult of [0.5, 1, 2]) {
@@ -878,7 +943,7 @@
     }
 
     // Single-path calibrated top ruler ticks
-    ctx.strokeStyle = "rgba(150,156,160,0.42)";
+    ctx.strokeStyle = pal.ruler;
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let tx = 14; tx < w - 14; tx += 10) {
@@ -893,7 +958,7 @@
     if (cam.orbitsOn && (!focusObj || cam.distKm > 60)) {
       const refBody = focusObj ? focusParent : cam.centerBody;
       const refPos = BODY_POS_CACHE[refBody];
-      ctx.strokeStyle = "rgba(140,146,150,0.22)";
+      ctx.strokeStyle = pal.orbit;
       ctx.lineWidth = 1;
       ctx.beginPath();
       const segs = isMobile ? 56 : 80;
@@ -944,14 +1009,14 @@
         const pR1 = projectRel([item.rel[0] + antiSun[0] * coneLen - perp1[0] * item.b.r * 0.92, item.rel[1] + antiSun[1] * coneLen - perp1[1] * item.b.r * 0.92, item.rel[2] + antiSun[2] * coneLen - perp1[2] * item.b.r * 0.92]);
         if (pL0 && pR0 && pL1 && pR1) {
           ctx.save();
-          ctx.fillStyle = "rgba(6,8,10,0.44)";
+          ctx.fillStyle = pal.umbraFill;
           ctx.beginPath();
           ctx.moveTo(pL0.x, pL0.y); ctx.lineTo(pL1.x, pL1.y);
           ctx.lineTo(pR1.x, pR1.y); ctx.lineTo(pR0.x, pR0.y);
           ctx.closePath();
           ctx.fill();
           ctx.setLineDash([4, 6]);
-          ctx.strokeStyle = "rgba(120,126,132,0.22)";
+          ctx.strokeStyle = pal.umbraStroke;
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(pL0.x, pL0.y); ctx.lineTo(pL1.x, pL1.y);
@@ -960,13 +1025,13 @@
           ctx.restore();
         }
       }
-      const res = drawBody3D(ctx, item.b, item.rel, camOffset, fwd, right, up, focal, w, h, sunHelio, item.bp, orbitAngle);
+      const res = drawBody3D(ctx, item.b, item.rel, camOffset, fwd, right, up, focal, w, h, sunHelio, item.bp, orbitAngle, pal);
       if (!res) continue;
       if (res.isHorizon) {
         horizonLandmark = res;
       } else if (cam.labelsOn && res.sx > 16 && res.sx < w - 60 && res.sy > 46 && res.sy < h - 18 && res.drawR < 160) {
         ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
-        ctx.fillStyle = "#b6b8b5";
+        ctx.fillStyle = pal.inkMid;
         ctx.fillText(item.b.name.toUpperCase(), res.sx + Math.min(res.drawR, 28) + 6, res.sy + 3);
       }
     }
@@ -974,7 +1039,7 @@
     if (horizonLandmark && focusObj && horizonLandmark.sy > 60 && horizonLandmark.sy < h - 46) {
       const subLon = Math.round((((orbitAngle * 180 / Math.PI) % 360) + 360) % 360);
       drawCallout(ctx, horizonLandmark.sx, horizonLandmark.sy,
-        `${horizonLandmark.bodyName.toUpperCase()} SUBPOINT ${String(subLon).padStart(3,"0")}°E`, isMobile ? -18 : -36, 18, "#e8e6e0");
+        `${horizonLandmark.bodyName.toUpperCase()} SUBPOINT ${String(subLon).padStart(3,"0")}°E`, isMobile ? -18 : -36, 18, pal.ink);
     }
 
     // 4b. Lagrange Point Stability Markers (SE-L4, SE-L5, EM-L2)
@@ -988,7 +1053,7 @@
         const lp = P.computeLagrangeState(code, nowS, BODY_POS_CACHE);
         const sp = projectRel([lp[0] - pivX, lp[1] - pivY, lp[2] - pivZ]);
         if (!sp || sp.x < 12 || sp.x > w - 12 || sp.y < 44 || sp.y > h - 12) continue;
-        ctx.strokeStyle = "rgba(136,181,148,0.78)";
+        ctx.strokeStyle = `rgba(${pal.okRgb},0.78)`;
         ctx.lineWidth = 1.1;
         ctx.beginPath();
         ctx.moveTo(sp.x, sp.y - 5); ctx.lineTo(sp.x + 5, sp.y);
@@ -996,13 +1061,13 @@
         ctx.closePath();
         ctx.stroke();
         if (cam.labelsOn) {
-          ctx.fillStyle = "rgba(136,181,148,0.9)";
+          ctx.fillStyle = `rgba(${pal.okRgb},0.92)`;
           ctx.fillText(code, sp.x + 7, sp.y + 3);
         }
       }
     }
 
-    // 5. Selected / Focused Object 3D Orbit Arc (`LAST FIX` solid ivory + `- - PREDICTED` dashed orange) + Live 3D RF Link
+    // 5. Selected / Focused Object 3D Orbit Arc (`LAST FIX` solid + `- - PREDICTED` dashed accent) + Live 3D RF Link
     const _sObj = selectedObjId != null ? E.getObjectById(st, selectedObjId) : null;
     const selObj = (_sObj && _sObj.alive) ? _sObj : focusObj;
     let selTelemetry = null;
@@ -1015,14 +1080,14 @@
         if (pObj && pTgt) {
           ctx.save();
           ctx.setLineDash(selTelemetry.linkOk ? [3, 5] : [2, 6]);
-          ctx.strokeStyle = selTelemetry.linkOk ? "rgba(232,230,224,0.34)" : "rgba(226,125,76,0.45)";
+          ctx.strokeStyle = selTelemetry.linkOk ? pal.linkDirect : `rgba(${pal.signalRgb},0.48)`;
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(pObj.x, pObj.y);
           ctx.lineTo(pTgt.x, pTgt.y);
           ctx.stroke();
           if (selTelemetry.viaRelay) {
-            ctx.fillStyle = "#e8e6e0";
+            ctx.fillStyle = pal.ink;
             ctx.strokeRect(pTgt.x - 4, pTgt.y - 4, 8, 8);
           }
           ctx.restore();
@@ -1036,7 +1101,7 @@
         const parPos = BODY_POS_CACHE[selObj.orbit.parent];
         if (arcPts.length >= 2) {
           ctx.save();
-          ctx.strokeStyle = "rgba(226,125,76,0.42)";
+          ctx.strokeStyle = `rgba(${pal.signalRgb},0.42)`;
           ctx.lineWidth = 5.0;
           ctx.lineCap = "round";
           ctx.beginPath();
@@ -1060,7 +1125,7 @@
       const arcSpanS = (isFocusedSel && cam.distKm < 2500) ? closeArcS : (per > 0 ? per * 0.48 : 86400 * 12);
       const steps = isMobile ? 42 : 60;
 
-      ctx.strokeStyle = "#e8e6e0";
+      ctx.strokeStyle = pal.ink;
       ctx.lineWidth = isFocusedSel ? 1.8 : 1.3;
       ctx.beginPath();
       let started = false;
@@ -1079,7 +1144,7 @@
       ctx.stroke();
 
       ctx.save();
-      ctx.strokeStyle = "#e27d4c";
+      ctx.strokeStyle = pal.signal;
       ctx.lineWidth = isFocusedSel ? 1.8 : 1.3;
       ctx.setLineDash([6, 5]);
       ctx.beginPath();
@@ -1115,7 +1180,7 @@
           const sx = halfW + (dx * rx + dy * ry + dz * rz) * inv;
           const sy = halfH - (dx * uxv + dy * uyv + dz * uzv) * inv;
           if (sx < 10 || sx > w - 10 || sy < 44 || sy > h - 10) continue;
-          ctx.fillStyle = dt > 0 ? "rgba(226,125,76,0.8)" : "rgba(232,230,224,0.68)";
+          ctx.fillStyle = dt > 0 ? `rgba(${pal.signalRgb},0.82)` : pal.inkMid;
           ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
         }
       }
@@ -1175,75 +1240,75 @@
         const vHat = vNorm(focusStateRel.v);
         const pTip = projectRel(vScale(vHat, cam.distKm * 0.24));
         if (pTip) {
-          ctx.strokeStyle = "rgba(226,125,76,0.85)";
+          ctx.strokeStyle = `rgba(${pal.signalRgb},0.85)`;
           ctx.lineWidth = 1.4;
           ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(pTip.x, pTip.y); ctx.stroke();
-          ctx.fillStyle = "#e27d4c";
+          ctx.fillStyle = pal.signal;
           ctx.fillRect(pTip.x - 2, pTip.y - 2, 4, 4);
           const vLbl = `+V ${E.vLen(focusStateRel.v).toFixed(2)} km/s`;
           ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
           const vtw = ctx.measureText(vLbl).width + 10;
           const vlx = clamp(pTip.x + 8, 12, w - vtw - 8), vly = clamp(pTip.y - 16, 56, h - 42);
-          ctx.fillStyle = "rgba(10,12,13,0.88)";
+          ctx.fillStyle = pal.badgeBg;
           ctx.fillRect(vlx - 4, vly - 10, vtw, 15);
-          ctx.fillStyle = "#e27d4c";
+          ctx.fillStyle = pal.signal;
           ctx.fillText(vLbl, vlx + 1, vly + 1);
         }
 
         const boxR = clamp(Math.round(modelPx * 0.9), 8, 22);
-        ctx.strokeStyle = "#e8e6e0";
+        ctx.strokeStyle = pal.ink;
         ctx.lineWidth = 1.2;
         ctx.strokeRect(sx - boxR, sy - boxR, boxR * 2, boxR * 2);
         const vn = E.visibleName(st, o);
         ctx.font = '11px ui-monospace, "Cascadia Mono", Consolas, monospace';
         const vnw = ctx.measureText(vn).width + 12;
         const lblY = Math.max(58, sy - Math.max(boxR + 28, modelPx * 1.15 + 14));
-        ctx.fillStyle = "rgba(10,12,13,0.86)";
+        ctx.fillStyle = pal.badgeBg;
         ctx.fillRect(sx - vnw * 0.5, lblY - 11, vnw, 16);
-        ctx.fillStyle = "#e8e6e0";
+        ctx.fillStyle = pal.ink;
         ctx.fillText(vn, sx - (vnw - 12) * 0.5, lblY + 1);
-        lastFill = "#e8e6e0";
+        lastFill = pal.ink;
       } else {
         const kind = o.kind;
         if (kind === "DEB") {
-          const f = isSel ? "#e27d4c" : "rgba(130,136,142,0.52)";
+          const f = isSel ? pal.signal : pal.debFill;
           if (f !== lastFill) { ctx.fillStyle = f; lastFill = f; }
           ctx.fillRect(sx - 1, sy - 1, 2, 2);
         } else if (kind === "AST") {
           const isPt = o.assay.pt >= 100 && st.knowledge[o.id]?.level >= 4;
-          const f = isSel ? "#e8e6e0" : (isPt ? "#88b594" : "rgba(182,184,181,0.68)");
+          const f = isSel ? pal.ink : (isPt ? pal.ok : pal.astFill);
           if (f !== lastFill) { ctx.fillStyle = f; lastFill = f; }
           const sz = isPt ? 3 : 2;
           ctx.fillRect(sx - sz * 0.5, sy - sz * 0.5, sz, sz);
         } else if (kind === "SAT") {
-          const f = o.health < 70 ? "#e27d4c" : "rgba(229,227,221,0.85)";
+          const f = o.health < 70 ? pal.signal : pal.satFill;
           if (f !== lastFill) { ctx.fillStyle = f; lastFill = f; }
           ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
         } else if (kind === "COM") {
-          ctx.strokeStyle = "rgba(229,227,221,0.6)"; ctx.lineWidth = 1;
+          ctx.strokeStyle = pal.inkMid; ctx.lineWidth = 1;
           ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(sx + 7, sy - 5); ctx.stroke();
-          if ("#e8e6e0" !== lastFill) { ctx.fillStyle = "#e8e6e0"; lastFill = "#e8e6e0"; }
+          if (pal.ink !== lastFill) { ctx.fillStyle = pal.ink; lastFill = pal.ink; }
           ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
         } else if (kind === "STN") {
-          ctx.strokeStyle = "#e8e6e0"; ctx.lineWidth = 1;
+          ctx.strokeStyle = pal.ink; ctx.lineWidth = 1;
           ctx.strokeRect(sx - 4, sy - 4, 8, 8);
-          if ("#e8e6e0" !== lastFill) { ctx.fillStyle = "#e8e6e0"; lastFill = "#e8e6e0"; }
+          if (pal.ink !== lastFill) { ctx.fillStyle = pal.ink; lastFill = pal.ink; }
           ctx.fillRect(sx - 1.5, sy - 1.5, 3, 3);
         } else if (kind === "UNID") {
-          ctx.strokeStyle = "#e27d4c"; ctx.lineWidth = 1;
+          ctx.strokeStyle = pal.signal; ctx.lineWidth = 1.1;
           ctx.beginPath();
           ctx.moveTo(sx, sy - 3.5); ctx.lineTo(sx + 3.5, sy);
           ctx.lineTo(sx, sy + 3.5); ctx.lineTo(sx - 3.5, sy); ctx.closePath();
           ctx.stroke();
         } else if (kind === "DER") {
-          ctx.strokeStyle = "#9da2a6"; ctx.lineWidth = 1;
+          ctx.strokeStyle = pal.derStroke; ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(sx, sy - 3); ctx.lineTo(sx + 3, sy);
           ctx.lineTo(sx, sy + 3); ctx.lineTo(sx - 3, sy); ctx.closePath();
           ctx.stroke();
         } else if (kind === "PRB") {
           const isMine = o.owner === myAgency;
-          const f = isMine ? "#e8e6e0" : "#b6b8b5";
+          const f = isMine ? pal.prbMine : pal.prbOther;
           if (f !== lastFill) { ctx.fillStyle = f; lastFill = f; }
           ctx.beginPath();
           ctx.moveTo(sx, sy - 4); ctx.lineTo(sx + 4, sy);
@@ -1254,22 +1319,22 @@
             ctx.fillText(o.designation, sx + 7, sy + 3);
           }
         } else {
-          ctx.strokeStyle = "rgba(229,227,221,0.45)";
+          ctx.strokeStyle = pal.inkMid;
           ctx.beginPath(); ctx.arc(sx, sy, 4.5, 0, Math.PI * 2); ctx.stroke();
         }
 
         if (isSel) {
-          ctx.strokeStyle = "#e8e6e0"; ctx.lineWidth = 1.4;
+          ctx.strokeStyle = pal.ink; ctx.lineWidth = 1.4;
           ctx.strokeRect(sx - 6, sy - 6, 12, 12);
           const vn = E.visibleName(st, o);
           ctx.font = '11px ui-monospace, "Cascadia Mono", Consolas, monospace';
-          ctx.fillStyle = "#e8e6e0"; lastFill = "#e8e6e0";
+          ctx.fillStyle = pal.ink; lastFill = pal.ink;
           ctx.fillText(vn, clamp(sx - ctx.measureText(vn).width * 0.5, 10, w - 120), Math.max(54, sy - 12));
         } else if (isHov) {
-          ctx.strokeStyle = "rgba(229,227,221,0.75)"; ctx.lineWidth = 1;
+          ctx.strokeStyle = pal.inkMid; ctx.lineWidth = 1;
           ctx.strokeRect(sx - 5, sy - 5, 10, 10);
           ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
-          ctx.fillStyle = "#e8e6e0"; lastFill = "#e8e6e0";
+          ctx.fillStyle = pal.ink; lastFill = pal.ink;
           ctx.fillText(E.visibleName(st, o), sx + 9, sy + 3);
         }
       }
@@ -1307,11 +1372,11 @@
         if (!c.accepted || c.completed) continue;
         const pt = projectObjId(c.targetId);
         if (!pt || pt.x < 12 || pt.x > w - 12 || pt.y < 44 || pt.y > h - 12) continue;
-        ctx.strokeStyle = "#88b594"; ctx.lineWidth = 1.2;
+        ctx.strokeStyle = pal.ok; ctx.lineWidth = 1.2;
         ctx.strokeRect(pt.x - 9, pt.y - 9, 18, 18);
         if (!isMobile) {
           ctx.font = '9px ui-monospace, "Cascadia Mono", Consolas, monospace';
-          ctx.fillStyle = "#88b594";
+          ctx.fillStyle = pal.ok;
           ctx.fillText("CONTRACT", pt.x + 12, pt.y - 5);
         }
       }
@@ -1330,7 +1395,7 @@
         const actorPt = op.actorId ? projectObjId(op.actorId) : projectRel(gndRel);
         if (actorPt) {
           ctx.save();
-          ctx.strokeStyle = "rgba(226,125,76,0.72)";
+          ctx.strokeStyle = `rgba(${pal.signalRgb},0.75)`;
           ctx.lineWidth = 1.4;
           ctx.setLineDash([5, 5]);
           ctx.lineDashOffset = -((wallNowMs * 0.03) % 20);
@@ -1342,10 +1407,10 @@
         }
         if (tgt.x >= 10 && tgt.x <= w - 10 && tgt.y >= 44 && tgt.y <= h - 10) {
           ctx.save();
-          ctx.strokeStyle = "rgba(226,125,76,0.28)";
+          ctx.strokeStyle = `rgba(${pal.signalRgb},0.28)`;
           ctx.lineWidth = 2;
           ctx.beginPath(); ctx.arc(tgt.x, tgt.y, 13, 0, Math.PI * 2); ctx.stroke();
-          ctx.strokeStyle = "#e27d4c";
+          ctx.strokeStyle = pal.signal;
           ctx.lineWidth = 2.2;
           ctx.beginPath();
           ctx.arc(tgt.x, tgt.y, 13, -Math.PI * 0.5, -Math.PI * 0.5 + pct * Math.PI * 2);
@@ -1355,11 +1420,11 @@
           const tw = ctx.measureText(tag).width + 10;
           const tx = clamp(tgt.x + 17, 10, w - tw - 10);
           const ty = clamp(tgt.y - 6, 56, h - 34);
-          ctx.fillStyle = "rgba(10,12,13,0.92)";
+          ctx.fillStyle = pal.badgeBg;
           ctx.fillRect(tx, ty - 10, tw, 16);
-          ctx.strokeStyle = "#e27d4c"; ctx.lineWidth = 1;
+          ctx.strokeStyle = pal.signal; ctx.lineWidth = 1;
           ctx.strokeRect(tx, ty - 10, tw, 16);
-          ctx.fillStyle = "#e27d4c";
+          ctx.fillStyle = pal.signal;
           ctx.fillText(tag, tx + 5, ty + 1);
           ctx.restore();
         }
@@ -1376,7 +1441,7 @@
         const alpha = clamp(1 - frac, 0, 1);
         const rad = 10 + frac * 34;
         ctx.save();
-        ctx.strokeStyle = `rgba(136,181,148,${(alpha * 0.9).toFixed(2)})`;
+        ctx.strokeStyle = `rgba(${pal.okRgb},${(alpha * 0.9).toFixed(2)})`;
         ctx.lineWidth = 1.6;
         ctx.beginPath(); ctx.arc(pt.x, pt.y, rad, 0, Math.PI * 2); ctx.stroke();
         const label = res.deltaUsd > 0
@@ -1386,12 +1451,12 @@
         const tw = ctx.measureText(label).width + 12;
         const lx = clamp(pt.x - tw * 0.5, 10, w - tw - 10);
         const ly = clamp(pt.y - 22 - frac * 18, 56, h - 38);
-        ctx.fillStyle = `rgba(10,12,13,${(alpha * 0.92).toFixed(2)})`;
+        ctx.fillStyle = pal.badgeBg;
         ctx.fillRect(lx, ly - 11, tw, 17);
-        ctx.strokeStyle = `rgba(136,181,148,${(alpha * 0.85).toFixed(2)})`;
+        ctx.strokeStyle = `rgba(${pal.okRgb},${(alpha * 0.85).toFixed(2)})`;
         ctx.lineWidth = 1;
         ctx.strokeRect(lx, ly - 11, tw, 17);
-        ctx.fillStyle = `rgba(136,181,148,${alpha.toFixed(2)})`;
+        ctx.fillStyle = `rgba(${pal.okRgb},${alpha.toFixed(2)})`;
         ctx.fillText(label, lx + 6, ly + 1);
         ctx.restore();
       }
@@ -1404,11 +1469,11 @@
       ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
       const pw = ctx.measureText(pvLbl).width + 16;
       const px = Math.max(10, (w - pw) * 0.5);
-      ctx.fillStyle = "rgba(10,12,13,0.92)";
+      ctx.fillStyle = pal.badgeBg;
       ctx.fillRect(px, 72, pw, 20);
-      ctx.strokeStyle = "#e27d4c"; ctx.lineWidth = 1;
+      ctx.strokeStyle = pal.signal; ctx.lineWidth = 1;
       ctx.strokeRect(px, 72, pw, 20);
-      ctx.fillStyle = "#e27d4c";
+      ctx.fillStyle = pal.signal;
       ctx.fillText(pvLbl, px + 8, 85);
     }
 
@@ -1425,11 +1490,11 @@
     }
     ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
     const bw = ctx.measureText(altBadge).width + 16;
-    ctx.fillStyle = "rgba(10,12,13,0.92)";
+    ctx.fillStyle = pal.badgeBg;
     ctx.fillRect(10, h - 30, bw, 20);
-    ctx.strokeStyle = "#3a3f43"; ctx.lineWidth = 1;
+    ctx.strokeStyle = pal.badgeRule; ctx.lineWidth = 1;
     ctx.strokeRect(10, h - 30, bw, 20);
-    ctx.fillStyle = "#e8e6e0";
+    ctx.fillStyle = pal.ink;
     ctx.fillText(altBadge, 18, h - 16.5);
 
     if (!isMobile) {
@@ -1437,9 +1502,9 @@
       const pitchDeg = Math.round(cam.pitch * 180 / Math.PI);
       const camBadge = `3D AZ ${String(yawDeg).padStart(3,"0")}° EL ${pitchDeg >= 0 ? "+" : ""}${pitchDeg}° · ${plotted} TRACKS`;
       const cw = ctx.measureText(camBadge).width + 16;
-      ctx.fillStyle = "rgba(10,12,13,0.85)";
+      ctx.fillStyle = pal.badgeBg;
       ctx.fillRect(w - cw - 82, h - 30, cw, 20);
-      ctx.fillStyle = "#7c8185";
+      ctx.fillStyle = pal.inkDim;
       ctx.fillText(camBadge, w - cw - 74, h - 16.5);
     }
 

@@ -660,7 +660,7 @@ render_catlog :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
         }
 
         // Action matrix covering all 9 object verbs + detumble + cooperative triangulation!
-        draw_text(r, 902, 404, "DIRECT WORKSTATION COMMANDS (PHYSICAL PRESENCE ENFORCED):", COL_CYAN)
+        draw_text(r, 902, 404, "DIRECT WORKSTATION COMMANDS (PHYSICAL PRESENCE):", COL_CYAN)
         add_btn(btns, 902,  424, 210, 28, "OBSERVE / TRACK",        "act_observe",     false, COL_CYAN)
         add_btn(btns, 1120, 424, 210, 28, "CLASSIFY / SURVEY",      "act_survey",      false, COL_GREEN)
         add_btn(btns, 902,  458, 210, 28, "SERVICE SAT / MINE",     "act_service",     false, COL_AMBER)
@@ -701,7 +701,8 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
     draw_panel(r, 488, 78, 856, 352, "LIGHT-TIME TELEMETRY, HAZARDS & PROGRAMMABLE AUTONOMY", COL_CYAN)
     if prb, ok := sim.universe_find_object(&ws.u, ws.selected_probe_id); ok {
         e_p, _ := sim.body_heliocentric_state(.Earth, ws.u.now_s)
-        p_p, p_v := sim.resolve_object_heliocentric_pos(prb^, ws.u.now_s)
+        p_p, _ := sim.resolve_object_heliocentric_pos(prb^, ws.u.now_s)
+        _, p_rel_v := sim.kepler_to_state(prb.orbit, ws.u.now_s)
         lt := sim.light_time_seconds(e_p, p_p)
         pt := sim.evaluate_power_thermal(prb^, ws.u.now_s)
         bat_pct := prb.battery_cap_wh > 0.0 ? clamp(prb.battery_wh / prb.battery_cap_wh, 0.0, 1.0) : 1.0
@@ -712,7 +713,7 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
             prb.rad_fault ? "[FAULT]" : (prb.in_safe_mode ? "[SAFE]" : "")),
             prb.rad_fault || prb.in_safe_mode || pt.in_eclipse ? COL_AMBER : COL_CYAN)
         draw_text(r, 504, 154, fmt.tprintf("ORBIT: %s a=%.0f km e=%.4f v=%.2f km/s | Prop: %.0f/%.0f kg%s",
-            sim.SOLAR_BODIES[prb.orbit.parent].name, prb.orbit.a_km, prb.orbit.e, sim.v3_len(p_v),
+            sim.SOLAR_BODIES[prb.orbit.parent].name, prb.orbit.a_km, prb.orbit.e, sim.v3_len(p_rel_v),
             prb.propellant_kg, prb.propellant_cap_kg, prb.cryo_propellant ? " [CRYO BOIL-OFF]" : ""), COL_TEXT)
 
         draw_bar(r, 504, 176, 264, 22, f32(prb.dv_budget_ms / 12000.0), COL_GREEN, fmt.tprintf("DV: %.0f m/s", prb.dv_budget_ms))
@@ -780,7 +781,7 @@ render_flight :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
             it := risks.items[i]
             ic := it.severity == .Critical ? COL_RED : (it.severity == .Warning ? COL_AMBER : COL_TEXT)
             draw_text(r, 954, ry, fmt.tprintf("[%v] %s (#%d)", it.severity, it.category[:min(len(it.category), 18)], it.object_id), ic)
-            draw_text(r, 954, ry + 14, it.summary[:min(len(it.summary), 44)], COL_DIM)
+            draw_text(r, 954, ry + 14, it.summary[:min(len(it.summary), 42)], COL_DIM)
             ry += 36
         }
     }
@@ -1085,8 +1086,8 @@ render_spectra :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
     sy := f32(114)
     for i in 0..<min(13, len(sim.SPECTRAL_PROFILES)) {
         sp := sim.SPECTRAL_PROFILES[i]
-        draw_text(r, 860, sy, fmt.tprintf("%-16s  %-22s  %.2fx", sp.signature_code[:min(len(sp.signature_code), 16)], sp.band[:min(len(sp.band), 22)], sp.value_mult), COL_AMBER)
-        draw_text(r, 860, sy + 14, sp.diagnostic[:min(len(sp.diagnostic), 58)], COL_DIM)
+        draw_text(r, 860, sy, fmt.tprintf("%-16s  %-19s  %.2fx", sp.signature_code[:min(len(sp.signature_code), 16)], sp.band[:min(len(sp.band), 19)], sp.value_mult), COL_AMBER)
+        draw_text(r, 860, sy + 14, sp.diagnostic[:min(len(sp.diagnostic), 54)], COL_DIM)
         sy += 46
     }
 }
@@ -1171,7 +1172,7 @@ render_launch :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
     draw_text(r, 32, 548, fmt.tprintf("HARDWARE + LAUNCH + DSN OPS: %s", fmt_money(m.base_cost_usd)), COL_TEXT)
     draw_text(r, 32, 568, fmt.tprintf("RELAY DSN OPS SAVINGS: -%s (%.0f%% DSN) -> FINAL COST: %s  (FUNDS: %s)",
         fmt_money(m.dsn_ops_savings_usd), m.relay_discount_pct, fmt_money(m.final_cost_usd), fmt_money(ws.ag.funds_usd)), COL_GREEN)
-    draw_text(r, 32, 588, "NOTE: Shared relays save ground DSN ops & bridge solar blackouts; rocket hardware is priced at Earth launch cost.", COL_DIM)
+    draw_wrapped(r, 32, 588, "NOTE: Shared relays save ground DSN ops & bridge solar blackouts; rocket hardware is priced at Earth launch cost.", COL_DIM, 94, 14.0, 2)
 
     can_launch := m.fits_launcher && ws.ag.funds_usd >= m.final_cost_usd
     add_btn(btns, 32, 622, 360, 38, "DEPLOY SPACECRAFT TO EARTH LEO", "exec_launch", can_launch, COL_GREEN)
@@ -1232,10 +1233,12 @@ render_network :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
         rt := sim.find_best_comm_route(&ws.u, &ws.ag, t_pos, obj.orbit.parent, ws.u.now_s, ws.es.weather.rf_attenuation_db)
         st := rt.connected ? (rt.via_relay ? fmt.tprintf("CONNECTED VIA RELAY #%d", rt.relay_id) : "CONNECTED DIRECT (FASTEST c)") :
               (rt.solar_conjunction ? "SOLAR CONJUNCTION BLACKOUT" : "OCCULTED / BELOW HORIZON")
+        disp_kbps := min(rt.data_rate_kbps, 250_000.0)
+        rate_txt := disp_kbps >= 1000.0 ? fmt.tprintf("%.1f Mbps", disp_kbps / 1000.0) : fmt.tprintf("%.1f kbps", disp_kbps)
         draw_text(r, 38, 208, fmt.tprintf("LIVE RF LINK TO %s: %s", obj.designation[:min(len(obj.designation), 16)], st), rt.connected ? COL_GREEN : COL_AMBER)
-        draw_text(r, 38, 228, fmt.tprintf("ROUTE 1-WAY LT: %.1fs (DIRECT: %.1fs) | RATE: %.1f kbps | SNR: %.1f dB",
-            rt.total_light_time_s, rt.direct_light_time_s, rt.data_rate_kbps, rt.snr_db), COL_TEXT)
-        draw_text(r, 38, 248, fmt.tprintf("RELAY TOLL: $%.0f/MB | STORM ATTEN: -%.1f dB | RELAYS NEVER BEAT SPEED OF LIGHT c",
+        draw_text(r, 38, 228, fmt.tprintf("1-WAY LT: %.1fs (DIR %.1fs) | RATE: %s | SNR: %.1fdB",
+            rt.total_light_time_s, rt.direct_light_time_s, rate_txt, rt.snr_db), COL_TEXT)
+        draw_text(r, 38, 248, fmt.tprintf("TOLL: $%.0f/MB | STORM: -%.1fdB | RELAYS OBEY SPEED OF LIGHT c",
             rt.toll_usd_per_mb, ws.es.weather.rf_attenuation_db), COL_DIM)
     }
 
@@ -1312,13 +1315,13 @@ render_agency :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button
     sy := f32(474)
     for obj in ws.u.objects {
         if !obj.alive || obj.kind != .Space_Station { continue }
-        draw_text(r, 28, sy, fmt.tprintf("%-14s %-6s R:%d Depot:%4.0fkg Ice:%4.0fkg",
-            obj.designation[:min(len(obj.designation), 14)],
-            sim.SOLAR_BODIES[obj.orbit.parent].name[:min(len(sim.SOLAR_BODIES[obj.orbit.parent].name), 6)],
+        draw_text(r, 28, sy, fmt.tprintf("%-13s %-7s R:%d D:%4.0fkg I:%4.0fkg",
+            obj.designation[:min(len(obj.designation), 13)],
+            sim.SOLAR_BODIES[obj.orbit.parent].name[:min(len(sim.SOLAR_BODIES[obj.orbit.parent].name), 7)],
             obj.modules.refinery, obj.modules.propellant_depot_kg, obj.modules.water_ice_stock_kg),
             obj.owner_agency == ws.ag.id ? COL_GREEN : COL_TEXT)
         sy += 18
-        if sy > 640 { break }
+        if sy > 626 { break }
     }
     add_btn(btns, 28,  652, 160, 26, "BUILD STATION ($2M)",   "act_build_stn",   ws.ag.funds_usd >= 2_000_000, COL_CYAN)
     add_btn(btns, 194, 652, 152, 26, "SOLAR ($600k)",         "act_add_solar",   ws.ag.funds_usd >= 600_000, COL_GREEN)
@@ -1389,9 +1392,9 @@ render_archive :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Butto
     draw_panel(r, 848, 78, 496, 652, "KNOWN SPACE AGENCIES & RELAY CONSORTIA (0RB1T.MR-Y.DEV)", COL_CYAN)
     ay := f32(114)
     for ag_p in sim.RIVAL_AGENCIES {
-        draw_text(r, 860, ay, fmt.tprintf("%-10s %s", ag_p.callsign[:min(len(ag_p.callsign), 10)], ag_p.full_name[:min(len(ag_p.full_name), 38)]), COL_TEXT)
-        draw_text(r, 860, ay + 14, fmt.tprintf(" Focus: %s", ag_p.specialty[:min(len(ag_p.specialty), 48)]), COL_DIM)
-        draw_text(r, 860, ay + 28, fmt.tprintf(" Relay: %s", ag_p.relay_policy[:min(len(ag_p.relay_policy), 48)]), COL_DIM)
+        draw_text(r, 860, ay, fmt.tprintf("%-10s %s", ag_p.callsign[:min(len(ag_p.callsign), 10)], ag_p.full_name[:min(len(ag_p.full_name), 36)]), COL_TEXT)
+        draw_text(r, 860, ay + 14, fmt.tprintf(" Focus: %s", ag_p.specialty[:min(len(ag_p.specialty), 44)]), COL_DIM)
+        draw_text(r, 860, ay + 28, fmt.tprintf(" Relay: %s", ag_p.relay_policy[:min(len(ag_p.relay_policy), 44)]), COL_DIM)
         ay += 52
         if ay > 680 { break }
     }

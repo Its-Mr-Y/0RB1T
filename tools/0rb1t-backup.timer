@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily online SQLite backup for 0RB1T accounts & universe
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 UTC
+Persistent=true
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

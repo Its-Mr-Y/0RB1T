@@ -442,6 +442,9 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             is_relay               = is_relay,
             relay_fee_discount_pct = disc,
             relay_range_km         = is_relay ? 600_000.0 : 12_000.0,
+            relay_dish_m           = is_relay ? 4.5 : 0.0,
+            relay_bandwidth_kbps   = is_relay ? (parent == .Earth ? 420.0 : 260.0) : 0.0,
+            relay_toll_usd_per_mb  = is_relay ? (parent == .Earth ? 24.0 : 32.0) : 0.0,
             transponder_sig        = fmt.aprintf("POS-XPDR-%04d", i + 1),
             alive                  = true,
         }
@@ -801,7 +804,9 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         parent := i == 0 ? Body_ID.Earth : (i == 1 ? Body_ID.Sun : (i < 10 ? Body_ID.Earth : (i < 16 ? Body_ID.Mars : Body_ID.Jupiter)))
         a_km: f64
         #partial switch parent {
-        case .Earth:   a_km = rng_range(&rng, 7_100.0, 38_000.0)
+        case .Earth:
+            rng_a := rng_range(&rng, 7_100.0, 38_000.0)
+            a_km = i == 0 ? 6_980.0 : rng_a
         case .Mars:    a_km = rng_range(&rng, 4_200.0, 15_000.0)
         case .Jupiter: a_km = rng_range(&rng, 520_000.0, 1_950_000.0)
         case:          a_km = i == 1 ? 2.38 * AU_KM : rng_range(&rng, 1.1, 4.8) * AU_KM

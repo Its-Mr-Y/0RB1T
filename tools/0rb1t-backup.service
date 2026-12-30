@@ -1,0 +1,15 @@
+[Unit]
+Description=0RB1T Online SQLite Backup (VACUUM / sqlite3_backup_step)
+After=0rb1t-server.service
+
+[Service]
+Type=oneshot
+User=orbit
+Group=orbit
+WorkingDirectory=/var/lib/0rb1t
+ExecStart=/bin/bash -c 'set -e; mkdir -p /var/lib/0rb1t/backups; OUT=/var/lib/0rb1t/backups/0rb1t-$(date -u +%%F-%%H%%M).db; /usr/local/bin/0rb1t backup /var/lib/0rb1t/0rb1t.db "$OUT"; chmod 640 "$OUT"; find /var/lib/0rb1t/backups -maxdepth 1 -name "0rb1t-*.db" -mtime +14 -delete'
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/0rb1t
+ProtectHome=yes

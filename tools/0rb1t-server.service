@@ -1,0 +1,27 @@
+[Unit]
+Description=0RB1T Native Universe & Player Accounts Server (Odin + SQLite WAL)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=orbit
+Group=orbit
+WorkingDirectory=/var/lib/0rb1t
+StateDirectory=0rb1t
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/0rb1t serve /var/lib/0rb1t/0rb1t.db 8085 --bind 127.0.0.1
+Restart=always
+RestartSec=2
+LimitNOFILE=16384
+
+# Hardening (compatible with Proxmox unprivileged LXC)
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/0rb1t
+ProtectHome=yes
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

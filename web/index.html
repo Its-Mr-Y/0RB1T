@@ -1,19 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#101214">
+  <meta name="theme-color" content="#0c0e10">
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <title>0RB1T // Deep Space Orbital Tracking Network</title>
-  <meta name="description" content="0RB1T (0RB1T.MR-Y.DEV) — Persistent Solar System orbital simulator and restricted-access aerospace workstation. Thousands of simulated objects moving in real time.">
+  <meta name="description" content="0RB1T (0RB1T.MR-Y.DEV) — Persistent Solar System orbital simulator and space-agency workstation. Observe, research, and launch your own earning satellite fleet.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="0RB1T">
   <meta property="og:url" content="https://0rb1t.mr-y.dev/">
   <meta property="og:title" content="0RB1T // Deep Space Orbital Tracking Network">
   <meta property="og:description" content="Persistent real-time Solar System orbital simulator and aerospace tracking terminal in Odin + WebGL.">
-  <meta property="og:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=3">
+  <meta property="og:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=4">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -22,7 +22,7 @@
   <meta name="twitter:title" content="0RB1T // Deep Space Orbital Tracking Network">
   <meta name="twitter:description" content="Persistent real-time Solar System orbital simulator and aerospace tracking terminal in Odin + WebGL.">
   <link rel="canonical" href="https://0rb1t.mr-y.dev/">
-  <meta name="twitter:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=3">
+  <meta name="twitter:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=4">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -30,388 +30,547 @@
     "name": "0RB1T",
     "url": "https://0rb1t.mr-y.dev/",
     "applicationCategory": "SimulationApplication",
-    "operatingSystem": "Web, Windows",
+    "operatingSystem": "Web, Windows, Linux, Android",
     "description": "Persistent real-time Solar System orbital simulator and aerospace tracking workstation built in Odin and WebGL.",
-    "image": "https://0rb1t.mr-y.dev/og-card.jpg?v=3",
+    "image": "https://0rb1t.mr-y.dev/og-card.jpg?v=4",
     "isAccessibleForFree": true,
     "author": { "@type": "Person", "name": "Yanni L. Roguski", "url": "https://mr-y.dev/" }
   }
   </script>
+  <script src="./terminal/theme.js"></script>
   <style>
     :root {
-      --void: #0a0c0d;
-      --bg: #111315;
-      --surface: #16191b;
-      --surface-hi: #1f2326;
-      --rule: #4b5054;
-      --rule-soft: #2a2e31;
-      --ink: #e5e3dd;
-      --ink-mid: #b6b8b5;
-      --ink-dim: #7c8185;
-      --ink-faint: #4c5155;
+      --void: #0c0e10;
+      --bg: #0f1215;
+      --surface: #14171a;
+      --surface-hi: #1c2024;
+      --rule: #2b3036;
+      --rule-soft: #1f2429;
+      --ink: #e8e6e0;
+      --ink-mid: #a7acb0;
+      --ink-dim: #73797f;
       --ivory: #e8e6e0;
-      --ivory-ink: #111315;
+      --ivory-ink: #0f1215;
       --signal: #e27d4c;
+      --signal-rgb: 226,125,76;
+      --signal-ink: #111315;
+      --ok: #88b594;
       --mono: ui-monospace, "Cascadia Mono", "IBM Plex Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif;
     }
-    * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+
+    html[data-theme="light"],
+    html[data-theme="paper"] {
+      --void: #f5f3ed;
+      --bg: #f5f3ed;
+      --surface: #fbfaf7;
+      --surface-hi: #eeebe2;
+      --rule: #d5d1c7;
+      --rule-soft: #e4e0d6;
+      --ink: #141618;
+      --ink-mid: #4a5056;
+      --ink-dim: #6f767d;
+      --ivory: #141618;
+      --ivory-ink: #faf9f5;
+      --ok: #2d7a53;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
     html, body {
+      min-height: 100%;
       background: var(--void);
       color: var(--ink);
       font-family: var(--mono);
+      font-size: 13px;
       line-height: 1.55;
-      overflow-x: hidden;
       -webkit-font-smoothing: antialiased;
+      transition: background-color 0.2s ease, color 0.2s ease;
     }
-    .meta-strip {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 5px 20px;
-      background: #101214;
-      border-bottom: 1px solid var(--rule-soft);
-      font-size: 10px;
-      letter-spacing: 0.14em;
-      color: var(--ink-faint);
-      text-transform: uppercase;
-    }
+
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; }
+
+    /* Ultra-clean top bar (Style 04 / 04D) */
     .topbar {
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      padding: 12px 20px;
-      background: var(--surface);
-      border-bottom: 1px solid var(--rule);
-      font-size: 12px;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 28px;
+      border-bottom: 1px solid var(--rule-soft);
+      background: var(--bg);
       position: sticky;
       top: 0;
-      z-index: 20;
+      z-index: 30;
     }
-    .brand { display: flex; align-items: center; gap: 10px; color: var(--ivory); text-decoration: none; }
-    .brand-mark { display: inline-flex; flex-direction: column; align-items: center; gap: 3px; width: 22px; }
-    .brand-mark span { display: block; height: 3px; background: var(--ivory); }
-    .brand-mark span:nth-child(1) { width: 22px; }
-    .brand-mark span:nth-child(2) { width: 14px; }
-    .brand-mark span:nth-child(3) { width: 6px; }
-    .brand-name { font-family: var(--sans); font-size: 18px; font-weight: 700; letter-spacing: 0.1em; }
-    .topbar .ctx { color: var(--ink-dim); font-size: 11px; letter-spacing: 0.12em; }
-    .topbar .nav-cta {
-      background: var(--ivory);
-      color: var(--ivory-ink);
-      padding: 6px 14px;
-      text-decoration: none;
-      font-weight: 700;
-      font-size: 11px;
-      letter-spacing: 0.1em;
-    }
-    .topbar .nav-cta:hover { background: #f4f2ec; }
-
-    .hero {
-      position: relative;
-      min-height: 540px;
-      display: flex;
-      align-items: center;
-      border-bottom: 1px solid var(--rule);
-      overflow: hidden;
-      background: var(--void);
-    }
-    #hero-canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-    }
-    .hero-inner {
-      position: relative;
-      z-index: 2;
-      max-width: 1140px;
-      width: 100%;
-      margin: 0 auto;
-      padding: 64px 24px;
-    }
-    .clearance {
-      display: inline-block;
-      color: var(--ink-dim);
-      font-size: 11px;
-      letter-spacing: 0.14em;
-      border: 1px solid var(--rule);
-      background: rgba(10, 12, 13, 0.9);
-      padding: 4px 12px;
-      margin-bottom: 20px;
-      text-transform: uppercase;
-    }
-    h1 {
-      font-family: var(--sans);
-      font-size: clamp(54px, 8.5vw, 92px);
-      letter-spacing: 0.18em;
-      color: var(--ivory);
-      line-height: 1.02;
-      margin-bottom: 16px;
-    }
-    .tagline {
-      max-width: 680px;
-      font-size: 15px;
-      color: var(--ink);
-      margin-bottom: 12px;
-      background: rgba(10, 12, 13, 0.85);
-      padding: 12px 14px;
-      border-left: 2px solid var(--signal);
-    }
-    .subtag {
-      max-width: 660px;
-      font-size: 13px;
-      color: var(--ink-dim);
-      margin-bottom: 28px;
-      background: rgba(10, 12, 13, 0.72);
-      padding: 6px 10px;
-    }
-    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-    .btn-primary {
+    .brand {
       display: inline-flex;
       align-items: center;
       gap: 10px;
-      padding: 14px 30px;
+      flex-shrink: 0;
+    }
+    .brand-mark {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      width: 20px;
+    }
+    .brand-mark span { display: block; height: 2.5px; background: var(--ivory); }
+    .brand-mark span:nth-child(1) { width: 20px; }
+    .brand-mark span:nth-child(2) { width: 13px; }
+    .brand-mark span:nth-child(3) { width: 6px; }
+    .brand-name {
+      font-family: var(--sans);
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      color: var(--ivory);
+    }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      color: var(--ink-dim);
+      text-transform: uppercase;
+    }
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--ok);
+      box-shadow: 0 0 8px var(--ok);
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .meta-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: transparent;
+      border: 1px solid var(--rule);
+      color: var(--ink-mid);
+      padding: 6px 11px;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      cursor: pointer;
+      border-radius: 2px;
+      transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+    }
+    .meta-btn:hover { border-color: var(--ivory); color: var(--ivory); }
+    .meta-btn.on-theme { background: var(--ivory); color: var(--ivory-ink); border-color: var(--ivory); font-weight: 700; }
+
+    .swatch-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--signal);
+      border: 1px solid rgba(255,255,255,0.28);
+      display: inline-block;
+    }
+
+    .cta-top {
+      display: inline-flex;
+      align-items: center;
       background: var(--ivory);
       color: var(--ivory-ink);
-      text-decoration: none;
-      font-weight: 700;
-      font-size: 13px;
-      letter-spacing: 0.14em;
       border: 1px solid var(--ivory);
+      padding: 6px 14px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      border-radius: 2px;
     }
-    .btn-primary:hover { background: #f4f2ec; }
+    .cta-top:hover { opacity: 0.9; }
+
+    /* Spacious asymmetric split hero */
+    .hero {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 56px 28px 44px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 1fr);
+      gap: 44px;
+      align-items: center;
+      min-height: calc(100dvh - 146px);
+    }
+    .hero-copy { max-width: 540px; }
+    .hero-kicker {
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: var(--signal);
+      text-transform: uppercase;
+      margin-bottom: 14px;
+    }
+    h1 {
+      font-family: var(--sans);
+      font-size: clamp(50px, 7vw, 84px);
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      line-height: 0.96;
+      color: var(--ivory);
+      margin-bottom: 22px;
+    }
+    .lead {
+      font-size: 14.5px;
+      line-height: 1.72;
+      color: var(--ink-mid);
+      margin-bottom: 28px;
+    }
+    .lead strong { color: var(--ink); font-weight: 600; }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--ivory);
+      color: var(--ivory-ink);
+      border: 1px solid var(--ivory);
+      padding: 12px 22px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      border-radius: 2px;
+    }
+    .btn-primary:hover { opacity: 0.9; }
     .btn-secondary {
       display: inline-flex;
       align-items: center;
-      padding: 14px 22px;
-      background: rgba(16, 18, 20, 0.92);
+      gap: 8px;
+      background: transparent;
       color: var(--ink);
-      text-decoration: none;
-      font-size: 12px;
-      letter-spacing: 0.08em;
       border: 1px solid var(--rule);
+      padding: 12px 18px;
+      font-size: 12px;
+      letter-spacing: 0.06em;
+      border-radius: 2px;
     }
     .btn-secondary:hover { border-color: var(--ivory); color: var(--ivory); }
-    .route-note { margin-top: 14px; font-size: 11px; color: var(--ink-dim); }
-    .route-note code { color: var(--signal); }
 
-    .container { max-width: 1140px; margin: 0 auto; padding: 48px 24px; }
-    .sec-head {
+    /* Compact ORBI Welcome Card */
+    .orbi-intro {
       display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      border-bottom: 1px solid var(--rule);
-      padding-bottom: 8px;
-      margin-bottom: 20px;
-    }
-    .sec-head h2 { font-size: 13px; letter-spacing: 0.14em; color: var(--ivory); text-transform: uppercase; }
-    .sec-head span { font-size: 11px; color: var(--ink-dim); }
-
-    .grid-3 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 0;
-      border-top: 1px solid var(--rule-soft);
-      border-left: 1px solid var(--rule-soft);
-      margin-bottom: 44px;
-    }
-    .card {
+      align-items: center;
+      gap: 14px;
+      padding: 12px 15px;
       background: var(--surface);
-      border-right: 1px solid var(--rule-soft);
-      border-bottom: 1px solid var(--rule-soft);
-      padding: 16px 18px;
-    }
-    .card .k { font-size: 11px; letter-spacing: 0.12em; color: var(--ivory); margin-bottom: 6px; font-weight: 700; }
-    .card p { font-size: 12px; color: var(--ink-mid); }
-
-    .apps-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 0;
-      border-top: 1px solid var(--rule-soft);
-      border-left: 1px solid var(--rule-soft);
-      margin-bottom: 44px;
-    }
-    .app-chip {
-      background: var(--surface);
-      border-right: 1px solid var(--rule-soft);
-      border-bottom: 1px solid var(--rule-soft);
-      padding: 14px 16px;
-      text-decoration: none;
-      color: var(--ink);
-      display: block;
-    }
-    .app-chip:hover { background: var(--surface-hi); }
-    .app-chip .app-name { color: var(--ivory); font-weight: 700; font-size: 12px; letter-spacing: 0.1em; }
-    .app-chip .app-desc { color: var(--ink-dim); font-size: 11px; margin-top: 4px; }
-
-    .feed-box {
-      background: var(--surface);
-      border: 1px solid var(--rule-soft);
-      padding: 18px 20px;
-      margin-bottom: 44px;
-    }
-    .feed-item {
-      padding: 8px 0;
-      border-bottom: 1px solid var(--rule-soft);
-      font-size: 12px;
-      color: var(--ink-mid);
-    }
-    .feed-item:last-child { border-bottom: none; }
-    .tag { display: inline-block; width: 96px; font-weight: 700; font-size: 11px; color: var(--ivory); }
-    .tag.sig { color: var(--signal); }
-
-    .manifesto {
       border: 1px solid var(--rule);
-      background: var(--surface);
-      padding: 28px;
-      text-align: center;
-      margin-bottom: 36px;
+      border-left: 2px solid var(--signal);
+      border-radius: 2px;
+      max-width: 470px;
     }
-    .manifesto p { font-size: 15px; color: var(--ink-mid); margin-bottom: 8px; }
-    .manifesto .accent { color: var(--ivory); font-weight: 700; letter-spacing: 0.14em; }
+    .orbi-intro-txt { font-size: 12px; color: var(--ink-mid); line-height: 1.5; }
+    .orbi-intro-txt b {
+      display: block;
+      font-size: 11px;
+      letter-spacing: 0.12em;
+      color: var(--signal);
+      margin-bottom: 2px;
+    }
 
-    footer {
-      border-top: 1px solid var(--rule);
-      padding: 18px 24px;
-      text-align: center;
+    .route-note {
+      margin-top: 16px;
       font-size: 11px;
       color: var(--ink-dim);
-      background: var(--surface);
+      letter-spacing: 0.04em;
     }
-    footer a { color: var(--ink); text-decoration: none; }
-    footer a:hover { color: var(--ivory); text-decoration: underline; }
-    @media (max-width: 700px) {
-      .meta-strip { padding: 5px 12px; font-size: 9px; letter-spacing: 0.08em; }
-      .meta-strip span:last-child { display: none; }
-      .topbar { padding: 10px 12px; }
-      .topbar .ctx { display: none; }
-      .hero { min-height: 440px; }
-      .hero-inner { padding: 40px 16px; }
-      .cta-row { flex-direction: column; align-items: stretch; }
-      .btn-primary, .btn-secondary { justify-content: center; }
-      .container { padding: 32px 14px; }
-      .sec-head { flex-direction: column; gap: 4px; }
-      .grid-3, .apps-grid { grid-template-columns: 1fr; }
+    .route-note code {
+      color: var(--ink-mid);
+      background: var(--surface);
+      border: 1px solid var(--rule-soft);
+      padding: 1px 5px;
+    }
+
+    /* Live Orbital Globe Canvas */
+    .hero-visual {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1.12 / 1;
+      max-height: 540px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #hero-canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* Quiet 4-module bar + 3-step footer strip */
+    .module-rail {
+      border-top: 1px solid var(--rule-soft);
+      border-bottom: 1px solid var(--rule-soft);
+      background: var(--bg);
+    }
+    .module-rail-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+    }
+    .mod-link {
+      padding: 16px 20px;
+      text-align: center;
+      font-size: 11.5px;
+      letter-spacing: 0.14em;
+      color: var(--ink-mid);
+      border-right: 1px solid var(--rule-soft);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .mod-link:last-child { border-right: none; }
+    .mod-link:hover { background: var(--surface); color: var(--ivory); }
+
+    .steps-band {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 36px 28px 44px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 24px;
+    }
+    .step-col {
+      padding-top: 14px;
+      border-top: 1px solid var(--rule-soft);
+    }
+    .step-num {
+      font-size: 10.5px;
+      letter-spacing: 0.14em;
+      color: var(--signal);
+      margin-bottom: 6px;
+    }
+    .step-col h2 {
+      font-family: var(--sans);
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ivory);
+      margin-bottom: 6px;
+    }
+    .step-col p {
+      font-size: 12.5px;
+      color: var(--ink-mid);
+      line-height: 1.6;
+    }
+
+    footer {
+      border-top: 1px solid var(--rule-soft);
+      padding: 16px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      color: var(--ink-dim);
+      text-transform: uppercase;
+    }
+    footer a:hover { color: var(--ivory); }
+
+    /* Shared Accent Color Popover */
+    .accent-popover {
+      position: fixed;
+      z-index: 200;
+      width: 236px;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      padding: 10px 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      border-radius: 2px;
+    }
+    .ap-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      color: var(--ink-dim);
+      margin-bottom: 8px;
+    }
+    .ap-head code { color: var(--ivory); font-weight: 700; }
+    .ap-swatches {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 7px;
+      margin-bottom: 10px;
+    }
+    .ap-dot {
+      height: 24px;
+      border: 1px solid rgba(255,255,255,0.18);
+      cursor: pointer;
+      border-radius: 2px;
+    }
+    .ap-dot.on { outline: 2px solid var(--ivory); outline-offset: 2px; }
+    .ap-custom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--rule-soft);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+      color: var(--ink-dim);
+      margin-bottom: 8px;
+    }
+    .ap-custom input[type="color"] {
+      width: 44px;
+      height: 24px;
+      border: 1px solid var(--rule);
+      background: transparent;
+      cursor: pointer;
+      padding: 0;
+    }
+    .ap-themes {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding-top: 8px;
+      border-top: 1px solid var(--rule-soft);
+    }
+    .ap-themes .meta-btn { justify-content: center; padding: 4px 4px; font-size: 9.5px; }
+
+    @media (max-width: 920px) {
+      .topbar { padding: 12px 16px; }
+      .live-pill { display: none; }
+      .hero { grid-template-columns: 1fr; padding: 32px 16px 24px; gap: 28px; min-height: auto; }
+      .hero-visual { max-height: 360px; }
+      .steps-band { grid-template-columns: 1fr; padding: 24px 16px; }
+      .module-rail-inner { grid-template-columns: repeat(2, 1fr); }
+      .mod-link { border-bottom: 1px solid var(--rule-soft); }
+      footer { padding: 14px 16px; }
+    }
+    @media (max-width: 520px) {
+      .hide-xs { display: none; }
     }
   </style>
 </head>
 <body>
-  <div class="meta-strip">
-    <span>0RB1T DEEP SPACE NETWORK // OPERATIONS · v3</span>
-    <span>RELEASE v3 · 1,540+ TRACKED OBJECTS</span>
-  </div>
-
   <header class="topbar">
     <a class="brand" href="./">
       <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
       <span class="brand-name">0RB1T</span>
     </a>
-    <div class="ctx">SOLAR SYSTEM / STN 01 / SHIFT B</div>
-    <a class="nav-cta" href="./terminal/">OPEN TERMINAL ▸</a>
+    <div class="live-pill">
+      <span class="live-dot" aria-hidden="true"></span>
+      <span>0RB1T DEEP SPACE NETWORK // OPERATIONS · v4</span>
+    </div>
+    <div class="top-actions">
+      <button class="meta-btn" type="button" data-accent-btn title="Customize highlight color">
+        <span class="swatch-dot" data-accent-swatch></span>
+        <span class="hide-xs">ACCENT</span>
+      </button>
+      <button class="meta-btn" type="button" data-theme-toggle title="Cycle Dark / Light / Paper theme">☾ DARK</button>
+      <a class="meta-btn hide-xs" href="./terminal/#account">SIGN IN</a>
+      <a class="cta-top" href="./terminal/">OPEN TERMINAL ▸</a>
+    </div>
   </header>
 
   <section class="hero">
-    <canvas id="hero-canvas"></canvas>
-    <div class="hero-inner">
-      <div class="clearance">RESTRICTED-ACCESS AEROSPACE WORKSTATION // 0RB1T.MR-Y.DEV</div>
+    <div class="hero-copy">
+      <div class="hero-kicker">RELEASE v4 · 1,540+ LIVE SOLAR SYSTEM ORBITS</div>
       <h1>0RB1T</h1>
-      <p class="tagline">
-        You've acquired access to the world's most comprehensive orbital tracking network.
-        Thousands of satellites, asteroids, comets, debris fields, derelicts, and unidentified tracks are physically simulated in 3D — whether anyone is watching or not.
-      </p>
-      <p class="subtag">
-        Rotate the Solar System in 3D. Zoom in on any tracked dot to watch it move through space. Everything takes real time. Everything continues while you're offline.
+      <p class="lead">
+        Persistent real-time Solar System tracking &amp; space agency simulation.
+        Start immediately as a guest or sync across devices — <strong>everything keeps moving while you're offline.</strong>
       </p>
       <div class="cta-row">
-        <a class="btn-primary" href="./terminal/">PLAY NOW &nbsp;▸</a>
-        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T/releases" target="_blank" rel="noopener">DESKTOP RELEASES (WIN / LINUX)</a>
-        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T" target="_blank" rel="noopener">ODIN + SDL3 SOURCE</a>
+        <a class="btn-primary" href="./terminal/">PLAY IN BROWSER &nbsp;▸</a>
+        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T/releases" target="_blank" rel="noopener">Desktop (Win / Linux)</a>
+        <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T" target="_blank" rel="noopener">Source</a>
+      </div>
+      <div class="orbi-intro">
+        <svg viewBox="0 0 64 58" width="44" height="40" aria-hidden="true" style="flex-shrink:0;">
+          <line x1="32" y1="13" x2="32" y2="18" stroke="currentColor" stroke-width="2"/>
+          <path d="M26 12 Q32 16 38 12" stroke="currentColor" stroke-width="2" fill="none"/>
+          <circle cx="32" cy="10" r="2.3" fill="var(--signal)"/>
+          <rect x="4" y="22" width="12" height="16" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <rect x="48" y="22" width="12" height="16" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <line x1="16" y1="30" x2="18" y2="30" stroke="currentColor" stroke-width="1.8"/>
+          <line x1="46" y1="30" x2="48" y2="30" stroke="currentColor" stroke-width="1.8"/>
+          <rect x="18" y="18" width="28" height="25" fill="var(--bg)" stroke="currentColor" stroke-width="1.8"/>
+          <rect x="23" y="26" width="5" height="6" rx="1" fill="var(--signal)"/>
+          <rect x="36" y="26" width="5" height="6" rx="1" fill="var(--signal)"/>
+        </svg>
+        <div class="orbi-intro-txt">
+          <b>ORBI · DOCKBOT-SERIES ORBITAL DIVISION</b>
+          New director? I'll guide you from your first scan to launching an earning satellite in 5 quick steps.
+        </div>
       </div>
       <div class="route-note">
-        0RB1T <code>v3</code> · Terminal mounts at <code>0rb1t.mr-y.dev/terminal</code> · Persists locally across real wall-clock time.
+        0RB1T <code>v4</code> · Self-hosted cloud sync at <code>0rb1t.mr-y.dev</code> · Zero scripted storyline.
       </div>
+    </div>
+
+    <div class="hero-visual">
+      <canvas id="hero-canvas" aria-label="Animated 3D orbital wireframe preview"></canvas>
     </div>
   </section>
 
-  <main class="container">
-    <div class="sec-head">
-      <h2>01 // Workstation Suite</h2>
-      <span>CLICK ANY MODULE TO LAUNCH /terminal</span>
+  <nav class="module-rail" aria-label="Workstation modules">
+    <div class="module-rail-inner">
+      <a class="mod-link" href="./terminal/#track">TRACK</a>
+      <a class="mod-link" href="./terminal/#flight">OPS</a>
+      <a class="mod-link" href="./terminal/#agency">AGENCY</a>
+      <a class="mod-link" href="./terminal/#catlog">RECORDS</a>
     </div>
-    <div class="apps-grid">
-      <a class="app-chip" href="./terminal/#track"><div class="app-name">01 · TRACK</div><div class="app-desc">3D Solar System & planetary viewport with close-up target follow zoom.</div></a>
-      <a class="app-chip" href="./terminal/#catlog"><div class="app-name">02 · CATLOG</div><div class="app-desc">Searchable database with UNID fog-of-knowledge & field dossiers.</div></a>
-      <a class="app-chip" href="./terminal/#flight"><div class="app-name">03 · FLIGHT</div><div class="app-desc">Fleet command, speed-of-light latency & autonomous flight rules.</div></a>
-      <a class="app-chip" href="./terminal/#traject"><div class="app-name">04 · TRAJECT</div><div class="app-desc">Hohmann & patched-conic maneuver and interplanetary transfer planner.</div></a>
-      <a class="app-chip" href="./terminal/#spectra"><div class="app-name">05 · SPECTRA</div><div class="app-desc">Optical reflectance, RF transponder decoding & material assays.</div></a>
-      <a class="app-chip" href="./terminal/#launch"><div class="app-name">06 · LAUNCH</div><div class="app-desc">Modular vehicle assembly, Tsiolkovsky delta-v budgets & deployment.</div></a>
-      <a class="app-chip" href="./terminal/#network"><div class="app-name">07 · NETWORK</div><div class="app-desc">Ground stations, light-time latency & cost-cutting player relays.</div></a>
-      <a class="app-chip" href="./terminal/#agency"><div class="app-name">08 · AGENCY</div><div class="app-desc">Budgets, government & commercial contracts, staff & orbital stations.</div></a>
-      <a class="app-chip" href="./terminal/#archive"><div class="app-name">09 · ARCHIVE</div><div class="app-desc">Historical observations, discovery credits & overnight event logs.</div></a>
-    </div>
+  </nav>
 
-    <div class="sec-head">
-      <h2>02 // Simulated Classes</h2>
-      <span>9 OBJECT CATEGORIES PROPAGATING CONTINUOUSLY</span>
+  <section class="steps-band">
+    <div class="step-col">
+      <div class="step-num">01 // OBSERVE</div>
+      <h2>1,540+ Real-Time Orbits</h2>
+      <p>Track satellites, asteroids, comets, debris, and unidentified objects propagating under continuous 3D Keplerian physics.</p>
     </div>
-    <div class="grid-3">
-      <div class="card"><div class="k">ARTIFICIAL SATELLITES</div><p>Track, identify, intercept, and service degraded spacecraft across LEO, MEO, GEO, Luna, and Mars.</p></div>
-      <div class="card"><div class="k">ASTEROIDS</div><p>Discover NEAs, Main Belt bodies, and Trojans. Survey spectra, mine platinum-rich ore, or redirect orbits.</p></div>
-      <div class="card"><div class="k">COMETS</div><p>Predict high-eccentricity perihelion encounters and collect volatile coma samples.</p></div>
-      <div class="card"><div class="k">SPACE DEBRIS</div><p>Catalogue tracked shards, salvage alloy hazards, and execute conjunction avoidance burns.</p></div>
-      <div class="card"><div class="k">DERELICT SPACECRAFT</div><p>Investigate silent graveyard hulls, decode transponders, recover hardware, or repurpose into relays.</p></div>
-      <div class="card"><div class="k">SPACE STATIONS</div><p>Construct orbital hubs, supply consumables, and expand refineries, shipyards, and fuel depots.</p></div>
-      <div class="card"><div class="k">UNIDENTIFIED OBJECTS</div><p>Observe anomalous UNID tracks across multiple epochs, fit trajectories, and classify what's out there.</p></div>
-      <div class="card"><div class="k">OTHER PLAYERS' PROBES</div><p>Track active agency vehicles, link across light-time, share relays, and cooperate in deep space.</p></div>
-      <div class="card"><div class="k">NATURAL MOONS</div><p>Map Luna, Phobos, Europa, Titan, and Enceladus, explore ice shelves, and establish infrastructure.</p></div>
+    <div class="step-col">
+      <div class="step-num">02 // RESEARCH</div>
+      <h2>Spectral Assays &amp; Contracts</h2>
+      <p>Decode mysterious signals, sell calibrated Level-4 science packages, and complete verified orbital contracts.</p>
     </div>
-
-    <div class="sec-head">
-      <h2 id="feed-heading">03 // Emergent Simulation Mechanics</h2>
-      <span id="feed-sub">EXAMPLE OUTCOMES · NO SCRIPTED STORYLINE</span>
+    <div class="step-col">
+      <div class="step-num">03 // LAUNCH &amp; EARN</div>
+      <h2>Self-Sustaining Relay Fleets</h2>
+      <p>Use your -$1.00M First-Launch Grant to deploy a passive-income Relay Satellite, expand refineries, and push to Jupiter.</p>
     </div>
-    <div class="feed-box" id="live-feed-box">
-      <div class="feed-item"><span class="tag sig">[COLLISION]</span> Close approaches in crowded LEO shells are solved analytically; catastrophic impacts spawn debris fields scaled by colliding mass &amp; kinetic energy.</div>
-      <div class="feed-item"><span class="tag">[MINING]</span> Automated mining shuttles survey rare metallic veins and haul finite asteroid ore back to your orbital refineries while you're offline.</div>
-      <div class="feed-item"><span class="tag">[RELAY]</span> Deep-space relays — yours or other agencies synced over the shared universe server — cut launch costs across their orbital zone.</div>
-      <div class="feed-item"><span class="tag sig">[GRAVITY]</span> Near-Earth asteroids and comets entering planetary spheres of influence undergo real hyperbolic gravity deflections onto new orbits.</div>
-      <div class="feed-item"><span class="tag">[ARRIVAL]</span> Interplanetary transfers propagate continuously in real time and execute autonomous capture burns when they arrive weeks or months later.</div>
-    </div>
-
-    <div class="manifesto">
-      <p>Zero mandatory storyline. Zero main character. No predetermined ending.</p>
-      <p class="accent">THE UNIVERSE IS THE PROTAGONIST.</p>
-    </div>
-  </main>
+  </section>
 
   <footer>
-    <strong>0RB1T</strong> · <a href="./terminal/">Open Terminal (/terminal)</a> · <a href="https://github.com/Its-Mr-Y/0RB1T">GitHub (Its-Mr-Y/0RB1T)</a> · Precision Orbital Systems.
+    <span><strong>0RB1T</strong> · Precision Orbital Systems · No user-serviceable parts in orbit</span>
+    <span><a href="./terminal/">/terminal</a> · <a href="https://github.com/Its-Mr-Y/0RB1T">GitHub</a></span>
   </footer>
 
   <script>
-    // Archival monochrome 3D tilted orbital backdrop (DPR-capped, pauses offscreen/hidden/reduced-motion)
+    // Calm Style 04 3D wireframe globe + dashed accent transfer arc (live-synced with OrbitTheme Dark/Light/Paper & Accent!)
     (function () {
       const c = document.getElementById("hero-canvas");
-      const ctx = c.getContext("2d", { alpha: false });
+      const ctx = c.getContext("2d");
       const reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      let w = 0, h = 0, visible = true;
-      const dots = [];
-      for (let i = 0; i < 150; i++) {
-        dots.push({
-          r: 55 + Math.pow(Math.random(), 1.25) * 380,
-          a: Math.random() * Math.PI * 2,
-          inc: (Math.random() - 0.5) * 0.45,
-          spd: (0.04 + Math.random() * 0.2) * (Math.random() < 0.08 ? -1 : 1),
-          sig: i % 27 === 0,
-          sz: i % 14 === 0 ? 2.5 : 1.5
-        });
-      }
+      let w = 0, h = 0, visible = true, t = 0;
+
       function resize() {
-        const dpr = Math.min(window.devicePixelRatio || 1, window.innerWidth < 640 ? 1.5 : 2);
-        w = c.clientWidth || 800; h = c.clientHeight || 520;
-        c.width = Math.round(w * dpr); c.height = Math.round(h * dpr);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        w = c.clientWidth || 520;
+        h = c.clientHeight || 460;
+        c.width = Math.round(w * dpr);
+        c.height = Math.round(h * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
       window.addEventListener("resize", resize);
@@ -419,104 +578,117 @@
         new IntersectionObserver(es => { visible = es[0].isIntersecting; }).observe(c);
       }
       resize();
-      let t = 0;
-      function drawOnce() {
-        ctx.fillStyle = "#0a0c0d";
-        ctx.fillRect(0, 0, w, h);
 
-        ctx.strokeStyle = "rgba(130,138,144,0.16)";
+      function drawOnce() {
+        const T = window.OrbitTheme;
+        const pal = T ? T.getPalette() : { isLightUi: false, signal: "#e27d4c", signalRgb: "226,125,76" };
+        const isLight = pal.isLightUi;
+        ctx.clearRect(0, 0, w, h);
+
+        const cx = w * 0.5, cy = h * 0.5;
+        const R = Math.min(w, h) * 0.255;
+        const ringColor = isLight ? "rgba(20,22,24,0.22)" : "rgba(232,230,224,0.22)";
+        const gridColor = isLight ? "rgba(20,22,24,0.16)" : "rgba(232,230,224,0.15)";
+        const mainInk = isLight ? "#141618" : "#e8e6e0";
+        const accent = pal.signal;
+
+        // Outer reference circle + subtle azimuth ticks
+        const outerR = R * 1.72;
+        ctx.strokeStyle = isLight ? "rgba(20,22,24,0.14)" : "rgba(232,230,224,0.12)";
         ctx.lineWidth = 1;
         ctx.beginPath();
-        for (let gx = 28; gx < w; gx += 52) {
-          for (let gy = 28; gy < h; gy += 52) {
-            ctx.moveTo(gx - 3, gy); ctx.lineTo(gx + 3, gy);
-            ctx.moveTo(gx, gy - 3); ctx.lineTo(gx, gy + 3);
-          }
+        ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = isLight ? "rgba(20,22,24,0.28)" : "rgba(232,230,224,0.26)";
+        ctx.beginPath();
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          const len = i % 3 === 0 ? 9 : 4;
+          ctx.moveTo(cx + Math.cos(a) * (outerR - len), cy + Math.sin(a) * (outerR - len));
+          ctx.lineTo(cx + Math.cos(a) * (outerR + 2), cy + Math.sin(a) * (outerR + 2));
         }
         ctx.stroke();
 
-        const cx = w < 640 ? w * 0.62 : w * 0.74, cy = h * 0.54;
-        ctx.strokeStyle = "rgba(150,156,160,0.22)";
-        for (let rr = 65; rr <= 390; rr += 65) {
+        // Concentric tilted orbital ellipses
+        ctx.strokeStyle = ringColor;
+        ctx.lineWidth = 1.1;
+        for (const [rxM, ryM, rot] of [[1.55, 0.56, -0.26], [1.84, 0.72, 0.16], [1.34, 0.44, 0.34]]) {
           ctx.beginPath();
-          ctx.ellipse(cx, cy, rr, rr * 0.42, -0.18, 0, Math.PI * 2);
+          ctx.ellipse(cx, cy, R * rxM, R * ryM, rot, 0, Math.PI * 2);
           ctx.stroke();
         }
 
-        ctx.strokeStyle = "rgba(232,230,224,0.85)";
+        // Clean wireframe globe
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
+        ctx.fillStyle = isLight ? "#faf8f2" : "#111417";
+        ctx.fill();
+        ctx.clip();
+
+        ctx.strokeStyle = gridColor;
+        ctx.lineWidth = 1;
+        for (const lat of [-0.66, -0.35, 0, 0.35, 0.66]) {
+          const rad = R * Math.sqrt(Math.max(0.02, 1 - lat * lat));
+          ctx.beginPath();
+          ctx.ellipse(cx, cy + lat * R, rad, rad * 0.24, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        for (let m = 0; m < 6; m++) {
+          const ang = ((m / 6) * Math.PI + t * 0.08) % Math.PI;
+          const wFrac = Math.abs(Math.cos(ang));
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, Math.max(2, R * wFrac), R, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Crisp globe rim
+        ctx.strokeStyle = isLight ? "#141618" : "rgba(232,230,224,0.68)";
         ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.ellipse(cx, cy, 195, 195 * 0.42, -0.18, Math.PI * 0.85, Math.PI * 1.45);
+        ctx.arc(cx, cy, R, 0, Math.PI * 2);
         ctx.stroke();
 
+        // Signature dashed accent transfer arc + glowing tracked satellite dots
         ctx.save();
-        ctx.strokeStyle = "#e27d4c";
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.8;
         ctx.setLineDash([6, 5]);
         ctx.beginPath();
-        ctx.ellipse(cx, cy, 195, 195 * 0.42, -0.18, Math.PI * 1.45, Math.PI * 2.15);
+        ctx.ellipse(cx, cy, R * 1.55, R * 0.56, -0.26, -Math.PI * 0.35, Math.PI * 0.72);
         ctx.stroke();
         ctx.restore();
 
-        const grad = ctx.createRadialGradient(cx - 10, cy - 10, 3, cx, cy, 34);
-        grad.addColorStop(0, "#e8e6e0");
-        grad.addColorStop(0.65, "#6b7074");
-        grad.addColorStop(1, "#0d0f10");
-        ctx.fillStyle = grad;
-        ctx.beginPath(); ctx.arc(cx, cy, 34, 0, Math.PI * 2); ctx.fill();
-
-        for (let i = 0; i < dots.length; i++) {
-          const d = dots[i];
-          const ang = d.a + t * d.spd * (85 / Math.max(55, d.r));
-          const x3 = d.r * Math.cos(ang), y3 = d.r * Math.sin(ang), z3 = y3 * Math.sin(d.inc);
-          const sx = cx + x3 * Math.cos(-0.18) - y3 * 0.42 * Math.sin(-0.18);
-          const sy = cy + x3 * Math.sin(-0.18) + y3 * 0.42 * Math.cos(-0.18) - z3 * 0.5;
-          ctx.fillStyle = d.sig ? "#e27d4c" : "rgba(229,227,221,0.72)";
-          ctx.fillRect(sx - d.sz * 0.5, sy - d.sz * 0.5, d.sz, d.sz);
+        const a1 = -Math.PI * 0.35 + (Math.sin(t * 0.35) * 0.14);
+        const a2 = Math.PI * 0.72 + (Math.cos(t * 0.28) * 0.12);
+        for (const [ang, col] of [[a1, accent], [a2, accent], [t * 0.22 + 1.4, mainInk]]) {
+          const rx = R * 1.55, ry = R * 0.56, rot = -0.26;
+          const lx = rx * Math.cos(ang), ly = ry * Math.sin(ang);
+          const px = cx + lx * Math.cos(rot) - ly * Math.sin(rot);
+          const py = cy + lx * Math.sin(rot) + ly * Math.cos(rot);
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(px, py, col === accent ? 4 : 3, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
-      function frame() {
-        if (!document.hidden && visible) {
-          t += 0.014;
-          drawOnce();
-        }
-        if (!reduceMotion) requestAnimationFrame(frame);
+
+      if (window.OrbitTheme) window.OrbitTheme.subscribe(drawOnce);
+
+      let last = performance.now();
+      function loop(now) {
+        requestAnimationFrame(loop);
+        if (document.hidden || !visible || reduceMotion) return;
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        t += dt;
+        drawOnce();
       }
       drawOnce();
-      if (!reduceMotion) requestAnimationFrame(frame);
+      if (!reduceMotion) requestAnimationFrame(loop);
     })();
-
-    // Populate Section 03 with REAL events from this browser's live 0RB1T workstation save (if any exist!)
-    (function loadRealStationFeed() {
-      try {
-        const raw = localStorage.getItem("0rb1t_workstation_save_v2") || localStorage.getItem("0rb1t_workstation_save_v1");
-        if (!raw) return;
-        const st = JSON.parse(raw);
-        if (!st || !Array.isArray(st.events) || st.events.length === 0) return;
-        const box = document.getElementById("live-feed-box");
-        const hd = document.getElementById("feed-heading");
-        const sub = document.getElementById("feed-sub");
-        if (!box) return;
-        const recent = st.events.slice(-6).reverse();
-        if (hd) hd.textContent = "03 // Live Station Log";
-        if (sub) sub.textContent = `PULLED LIVE FROM YOUR WORKSTATION (${st.events.length} RECORDED EVENTS)`;
-        box.innerHTML = "";
-        for (const ev of recent) {
-          const row = document.createElement("div");
-          row.className = "feed-item";
-          const tag = document.createElement("span");
-          tag.className = "tag" + (ev.kind === "COLLISION" || ev.kind === "GRAVITY" || ev.kind === "INTERSTELLAR" ? " sig" : "");
-          tag.textContent = `[${ev.kind || "EVENT"}]`;
-          const txt = document.createTextNode(` ${ev.headline} — ${ev.detail}`);
-          row.appendChild(tag);
-          row.appendChild(txt);
-          box.appendChild(row);
-        }
-      } catch (_) {}
-    })();
-
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js").catch(() => {});
-    }
   </script>
 </body>
 </html>

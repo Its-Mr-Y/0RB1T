@@ -257,7 +257,7 @@ CREATE TABLE IF NOT EXISTS shared_agencies (
     agency_id   TEXT PRIMARY KEY,
     name        TEXT NOT NULL,
     last_seen_s INTEGER NOT NULL,
-    funds_usd   INTEGER NOT NULL DEFAULT 18000000
+    funds_usd   INTEGER NOT NULL DEFAULT 4500000
 );
 CREATE TABLE IF NOT EXISTS shared_objects (
     sync_key       TEXT PRIMARY KEY,

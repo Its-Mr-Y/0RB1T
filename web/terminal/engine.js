@@ -3,7 +3,7 @@
 (function (global) {
   "use strict";
 
-  const VERSION = "v3"; const VERSION_NUM = 3;
+  const VERSION = "v4"; const VERSION_NUM = 4;
   const AU_KM = 149597870.7;
   const C_KM_S = 299792.458;
   const G0 = 9.80665;
@@ -17,6 +17,91 @@
   const SOLAR_ARRAY_COST_USD = 600000;
   const RESUPPLY_COST_USD = 180000;
   const OFFLINE_GRACE_FLOOR_USD = 500000;
+  const FIRST_LAUNCH_GRANT_USD = 1000000;
+
+  const PROGRESS_RANKS = ["CADET", "OBSERVER", "ANALYST", "CONTRACTOR", "DIRECTOR", "ORBITAL MAGNATE"];
+
+  function defaultProgress() {
+    return {
+      rank: "CADET",
+      milestones: {
+        observe: false,
+        research: false,
+        contract: false,
+        launchSat: false,
+        profitable: false,
+      },
+      firstLaunchGrantUsed: false,
+      firstSatName: "",
+      stats: {
+        opsDone: 0,
+        scienceSoldCount: 0,
+        contractsClaimed: 0,
+        satsLaunched: 0,
+      },
+    };
+  }
+
+  function computeDailyCashflow(st) {
+    if (!st || !st.agency) {
+      return { probes: 0, stations: 0, refineries: 0, relays: 0, burnDaily: 45000, refineryDaily: 0, tollDaily: 0, incomeDaily: 0, netDaily: -45000 };
+    }
+    let probes = 0, stations = 0, refineries = 0, relays = 0;
+    for (const o of (st.objects || [])) {
+      if (!o.alive || o.owner !== st.agency.id) continue;
+      if (o.kind === "PRB") probes++;
+      if (o.kind === "STN") {
+        stations++;
+        const refCnt = o.modules?.refinery || 0;
+        if (refCnt > 0 && (o.modules?.supply == null ? 100 : o.modules.supply) > 10) refineries += refCnt;
+      }
+      if (o.isRelay && !o.inSafeMode) relays++;
+    }
+    const burnDaily = (st.agency.dailyBurn || 45000) + probes * 15000 + stations * 45000;
+    const refineryDaily = refineries * 65000;
+    const tollDaily = relays * 22000;
+    const incomeDaily = refineryDaily + tollDaily;
+    return {
+      probes, stations, refineries, relays,
+      burnDaily, refineryDaily, tollDaily, incomeDaily,
+      netDaily: incomeDaily - burnDaily,
+    };
+  }
+
+  function evaluateProgress(st) {
+    if (!st) return defaultProgress();
+    if (!st.progress || typeof st.progress !== "object") st.progress = defaultProgress();
+    const pr = st.progress;
+    if (!pr.milestones || typeof pr.milestones !== "object") pr.milestones = defaultProgress().milestones;
+    if (!pr.stats || typeof pr.stats !== "object") pr.stats = defaultProgress().stats;
+
+    const m = pr.milestones;
+    const s = pr.stats;
+    if (s.opsDone > 0 || (st.scienceQueue && st.scienceQueue.length > 0)) {
+      m.observe = true;
+    }
+    const legacyAssaySold = Object.keys(st.scienceClaimed || {}).length > 0 && (st.scienceQueue || []).length === 0 && (st.agency?.scienceSold || 0) > 0;
+    if (s.scienceSoldCount > 0 || legacyAssaySold) {
+      m.observe = true;
+      m.research = true;
+    }
+    if (s.contractsClaimed > 0 || (st.agency?.contracts || []).some(c => c.completed)) {
+      m.contract = true;
+    }
+    const launchedSat = (st.objects || []).find(o => o.alive && o.owner === st.agency?.id && (o.kind === "PRB" || o.kind === "STN") && /^0RB1T-/.test(o.designation || ""));
+    if (s.satsLaunched > 0 || pr.firstLaunchGrantUsed || launchedSat) {
+      m.launchSat = true;
+      if (!pr.firstSatName && launchedSat) pr.firstSatName = launchedSat.designation;
+    }
+    const cf = computeDailyCashflow(st);
+    if (m.launchSat && (cf.netDaily >= 0 || (st.agency?.passiveRevenue || 0) >= 120000 || (cf.relays >= 2 && cf.refineries >= 1))) {
+      m.profitable = true;
+    }
+
+    const doneCount = (m.observe ? 1 : 0) + (m.research ? 1 : 0) + (m.contract ? 1 : 0) + (m.launchSat ? 1 : 0) + (m.profitable ? 1 : 0);
+    pr.rank = PROGRESS_RANKS[Math.min(PROGRESS_RANKS.length - 1, doneCount)];
+    return pr;
+  }
 
   const BODIES = {
     Sun:       { id:"Sun", name:"Sun", parent:"Sun", mu:1.3271244e11, r:696340, soi:1e13, isMoon:false, j2:2e-7, atmoTop:0, atmoScale:0, atmoRho0:0, radPeakKradDay:0 },
@@ -578,6 +663,7 @@
       cmdQueue: [],
       shuttleLoops: [],
       warnings: [],
+      progress: defaultProgress(),
       agency,
     };
 
@@ -597,9 +683,11 @@
       st.agency.totalBurnPaid = 0;
       st.agency.passiveRevenue = 0;
       st.agency.relayTollRev = 0;
+      st.progress = defaultProgress();
       st.lastWallMs = Date.now();
     }
     refreshContracts(st);
+    evaluateProgress(st);
     return st;
   }
 
@@ -627,6 +715,7 @@
       }
     }
     refreshContracts(st);
+    evaluateProgress(st);
     return st;
   }
 
@@ -957,6 +1046,13 @@
       return { ok: false, msg: `${prb.designation} is already running an active shuttle loop.` };
     }
     const plan = P ? P.planPhysicalMiningHaul(prb, ast, stn) : { roundTripDvMs: 180, tripDays: 1, kgPerTrip: 2500 };
+    const depotKg = stn.modules?.depotKg || 0;
+    if ((prb.dv || 0) < plan.roundTripDvMs && depotKg < 250) {
+      return {
+        ok: false,
+        msg: `${prb.designation} needs ${Math.round(plan.roundTripDvMs)} m/s Δv for ${ast.designation} ↔ ${stn.designation} (has ${Math.round(prb.dv || 0)} m/s and depot is low).`,
+      };
+    }
     const loop = {
       id: st.nextShuttleId++,
       probeId, asteroidId, stationId,
@@ -1418,6 +1514,9 @@
     if (!Array.isArray(st.lastOpResults)) st.lastOpResults = [];
     st.lastOpResults.push(res);
     if (st.lastOpResults.length > 10) st.lastOpResults.splice(0, st.lastOpResults.length - 10);
+    if (!st.progress) st.progress = defaultProgress();
+    st.progress.stats.opsDone = (st.progress.stats.opsDone || 0) + 1;
+    evaluateProgress(st);
     return res;
   }
 
@@ -1454,6 +1553,9 @@
     st.scienceQueue = [];
     st.agency.funds += total;
     st.agency.scienceSold += total;
+    if (!st.progress) st.progress = defaultProgress();
+    st.progress.stats.scienceSoldCount = (st.progress.stats.scienceSoldCount || 0) + count;
+    evaluateProgress(st);
     pushEvent(st, st.nowS, "DISCOVERY", 0, `Sold ${count} calibrated science package${count === 1 ? "" : "s"} (+$${Math.round(total / 1000)}k)`, "Verified Level-4 spectral assay data brokered to research consortia.");
     return { ok: true, count, total, msg: `Sold ${count} calibrated science package${count === 1 ? "" : "s"} for +$${Math.round(total / 1000)}k.` };
   }
@@ -1510,10 +1612,13 @@
         });
       }
     }
-    const ctr = (st.agency.contracts || []).find(c => !c.completed);
+    const ctr = (st.agency.contracts || []).find(c => !c.completed && !c.accepted)
+      || (st.agency.contracts || []).find(c => !c.completed);
     if (ctr) {
+      const ready = contractFulfilled(st, ctr);
       items.push({
         kind: "CONTRACT", objId: ctr.targetId, contractId: ctr.id,
+        accepted: Boolean(ctr.accepted), ready,
         title: `Contract: ${ctr.title}`,
         sub: `${ctr.client}${ctr.rival ? ` · Rival ${ctr.rival} (+25% race)` : ""}`,
         payout: `+$${Math.round(ctr.reward / 1000)}k`, action: "contract",
@@ -1829,9 +1934,36 @@
         const ast = getObjectById(st, sh.asteroidId);
         const stn = getObjectById(st, sh.stationId);
         if (!prb || !prb.alive || !ast || !ast.alive || !stn || !stn.alive) { sh.active = false; continue; }
-        const trips = Math.floor((targetS - sh.lastHaulS) / sh.intervalS);
-        if (trips <= 0) continue;
-        sh.lastHaulS += trips * sh.intervalS;
+        const maxTrips = Math.floor((targetS - sh.lastHaulS) / sh.intervalS);
+        if (maxTrips <= 0) continue;
+        sh.lastHaulS += maxTrips * sh.intervalS;
+        const dvPerTrip = Math.max(80, sh.roundTripDvMs || 180);
+        let trips = 0;
+        let outOfFuel = false;
+        for (let t = 0; t < maxTrips; t++) {
+          if ((prb.dv || 0) < dvPerTrip) {
+            // Auto-refuel from destination station's ISRU propellant depot if stocked!
+            if (stn.modules && (stn.modules.depotKg || 0) >= 200) {
+              const xfer = Math.min(stn.modules.depotKg, Math.max(250, (prb.propCapKg || 2400) * 0.35));
+              stn.modules.depotKg -= xfer;
+              prb.propKg = Math.min(prb.propCapKg || 2400, (prb.propKg || 0) + xfer);
+              prb.dv = Math.min(6000, (prb.dv || 0) + xfer * 2.2);
+            }
+          }
+          if ((prb.dv || 0) < dvPerTrip) {
+            outOfFuel = true;
+            break;
+          }
+          prb.dv = Math.max(0, (prb.dv || 0) - dvPerTrip);
+          trips++;
+        }
+        if (trips <= 0) {
+          sh.active = false;
+          pushEvent(st, targetS, "SHUTTLE", prb.id,
+            `Shuttle ${prb.designation} halted: low propellant (${Math.round(prb.dv || 0)}/${Math.round(dvPerTrip)} m/s)`,
+            `Refuel ${prb.designation} or add ISRU refineries at ${stn.designation} to resume automated hauls.`);
+          continue;
+        }
         const rem = ast.oreRemKg != null ? ast.oreRemKg : 40000;
         const bon = staffBonuses(st);
         const hauled = Math.min(Math.round(trips * sh.kgPerTrip * bon.shuttleMult), Math.max(0, rem));
@@ -1861,6 +1993,11 @@
           pushEvent(st, targetS, "SHUTTLE", ast.id,
             `Shuttle ${prb.designation} finished mining ${ast.designation} (vein depleted)`,
             `Final haul ${Math.round(hauled).toLocaleString()} kg (+$${Math.round(val / 1000)}k) to ${stn.designation}.`);
+        } else if (outOfFuel) {
+          sh.active = false;
+          pushEvent(st, targetS, "SHUTTLE", prb.id,
+            `Shuttle ${prb.designation} paused after ${trips} haul(s): propellant exhausted`,
+            `Delivered ${Math.round(hauled).toLocaleString()} kg (+$${Math.round(val / 1000)}k). Refuel at ${stn.designation} to resume.`);
         } else if (trips >= 3) {
           pushEvent(st, targetS, "SHUTTLE", ast.id,
             `Shuttle ${prb.designation}: ${trips} hauls from ${ast.designation} (+$${Math.round(val / 1000)}k)`,
@@ -1872,6 +2009,7 @@
     st.nowS = targetS;
     st.lastWallMs = Date.now();
     refreshContracts(st);
+    if (!isWarmup) evaluateProgress(st);
     const newEvents = st.events.filter(e => e.seq > prevEventSeq && !e.historical);
     const newDecisions = (st.decisions || []).slice(prevDecCount).filter(d => !d.resolved);
     return {
@@ -1919,23 +2057,27 @@
     const rel = bestRelayDiscount(st, targetBody);
     const dsnSavings = Math.round(dsnBase * (rel.pct / 100));
     const baseCost = hardwareCost + dsnBase;
-    const finalCost = hardwareCost + (dsnBase - dsnSavings);
+    const preGrantCost = hardwareCost + (dsnBase - dsnSavings);
+    const grantEligible = Boolean(st && (!st.progress || !st.progress.firstLaunchGrantUsed));
+    const firstLaunchGrant = grantEligible ? Math.min(FIRST_LAUNCH_GRANT_USD, Math.max(0, preGrantCost - 450000)) : 0;
+    const finalCost = preGrantCost - firstLaunchGrant;
     const thrustN = P ? P.effectiveThrustN(bp.prop, bp.powerSource || "Solar", 1.0) : 450;
 
     return {
       dry, wet, isp: p[0], dv, baseCost, hardwareCost, dsnBase, dsnSavings,
-      relayPct: rel.pct, relayProv: rel.provider, finalCost,
+      relayPct: rel.pct, relayProv: rel.provider, firstLaunchGrant, finalCost,
       maxCap: l[0], fits: wet <= l[0], yard, thrustN, power1AuW: pw[2],
       propBonusPct: Math.round((bon.launchDvMult - 1) * 100),
     };
   }
 
   global.OrbitEngine = {
-    VERSION, VERSION_NUM, STARTING_FUNDS_USD, LOCAL_HELIO_REACH_AU, REFINERY_COST_USD, SOLAR_ARRAY_COST_USD, RESUPPLY_COST_USD,
+    VERSION, VERSION_NUM, STARTING_FUNDS_USD, LOCAL_HELIO_REACH_AU, REFINERY_COST_USD, SOLAR_ARRAY_COST_USD, RESUPPLY_COST_USD, FIRST_LAUNCH_GRANT_USD,
     AU_KM, C_KM_S, G0, DAY_S, DEG2RAD, RAD2DEG, SOLAR_EPOCH, BODIES, KINDS, KIND_NAMES,
     vAdd, vSub, vScale, vDot, vCross, vLen, vDist, vNorm, clamp, wrap2Pi, makeRng, rngRange,
     keplerPeriod, periapsis, apoapsis, getOrbitCache, getObjectById, keplerPosInto, computeAllBodyHelio, keplerToState,
     stateToKepler, bodyHelio, objHelio, hohmann, tsiolkovsky, seedState, hydratePhysicsState, migrateState,
+    defaultProgress, computeDailyCashflow, evaluateProgress,
     advanceUniverse, pushEvent, visibleName, bestRelayDiscount, refreshContracts,
     evalBlueprint, hasLocalCraft, dispatchFee, dispatchInfo, findSupportingCraft,
     checkVisibility, staffBonuses, hasShipyard, contractFulfilled, queueCommand,

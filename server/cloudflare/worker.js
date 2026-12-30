@@ -81,7 +81,7 @@ export default {
       }
 
       const agencyName = cleanStr(body.name, 64) || agencyId;
-      const fundsUsd = Math.round(cleanNum(body.funds_usd, 18000000));
+      const fundsUsd = Math.round(cleanNum(body.funds_usd, 4500000));
       await db.prepare(
         "INSERT INTO shared_agencies (agency_id, name, last_seen_s, funds_usd) VALUES (?, ?, ?, ?) ON CONFLICT(agency_id) DO UPDATE SET name=excluded.name, last_seen_s=excluded.last_seen_s, funds_usd=excluded.funds_usd"
       ).bind(agencyId, agencyName, nowS, fundsUsd).run();

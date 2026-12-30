@@ -8,42 +8,103 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="../manifest.json">
   <link rel="icon" href="../icon.svg" type="image/svg+xml">
-  <title>0RB1T v3 // Deep Space Tracking Terminal</title>
-  <meta name="description" content="Live browser orbital tracking terminal for 0RB1T v3 — real-time Solar System ephemeris, orbital operations, and space agency workstation.">
+  <title>0RB1T v4 // Deep Space Tracking Terminal</title>
+  <meta name="description" content="Live browser orbital tracking terminal for 0RB1T v4 — real-time Solar System ephemeris, orbital operations, and space agency workstation.">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="0RB1T">
   <meta property="og:url" content="https://0rb1t.mr-y.dev/terminal/">
-  <meta property="og:title" content="0RB1T v3 // Deep Space Tracking Terminal">
+  <meta property="og:title" content="0RB1T v4 // Deep Space Tracking Terminal">
   <meta property="og:description" content="Live browser orbital tracking terminal — real-time Solar System ephemeris and aerospace telemetry.">
-  <meta property="og:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=3">
+  <meta property="og:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=4">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="0RB1T — Deep Space Tracking Terminal">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="0RB1T v3 // Deep Space Tracking Terminal">
+  <meta name="twitter:title" content="0RB1T v4 // Deep Space Tracking Terminal">
   <meta name="twitter:description" content="Live browser orbital tracking terminal — real-time Solar System ephemeris and aerospace telemetry.">
   <link rel="canonical" href="https://0rb1t.mr-y.dev/terminal/">
-  <meta name="twitter:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=3">
+  <meta name="twitter:image" content="https://0rb1t.mr-y.dev/og-card.jpg?v=4">
+  <script src="./theme.js"></script>
   <style>
     :root {
-      --void: #0a0c0d;
-      --bg: #111315;
-      --surface: #16191b;
-      --surface-hi: #1e2225;
-      --rule: #4b5054;
-      --rule-soft: #2a2e31;
-      --ink: #e5e3dd;
-      --ink-mid: #b6b8b5;
-      --ink-dim: #8a9095;
-      --ink-faint: #575d62;
+      --void: #0a0c0e;
+      --bg: #0e1114;
+      --surface: #131619;
+      --surface-hi: #1b2025;
+      --rule: #2d3339;
+      --rule-soft: #20252a;
+      --ink: #e8e6e0;
+      --ink-mid: #aeb3b7;
+      --ink-dim: #7b8288;
+      --ink-faint: #50565c;
       --ivory: #e8e6e0;
-      --ivory-ink: #111315;
+      --ivory-ink: #0f1215;
+      --ivory-hover: #f4f2ec;
       --signal: #e27d4c;
+      --signal-rgb: 226,125,76;
+      --signal-ink: #111315;
       --alert: #d85a4a;
       --ok: #88b594;
+      --vp-void: #0a0c0d;
+      --vp-ink: #e8e6e0;
+      --vp-dim: #8a9095;
+      --vp-btn-bg: rgba(19, 22, 25, 0.92);
+      --vp-rule: #343a40;
+      --vp-hud-bg: rgba(10, 12, 14, 0.86);
+      --modal-scrim: rgba(10, 12, 14, 0.88);
       --mono: ui-monospace, "Cascadia Mono", "IBM Plex Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", system-ui, sans-serif;
+    }
+
+    html[data-theme="light"] {
+      --void: #ebe8e0;
+      --bg: #f4f2ec;
+      --surface: #fbfaf7;
+      --surface-hi: #efece3;
+      --rule: #d3cfc4;
+      --rule-soft: #e3dfd5;
+      --ink: #141618;
+      --ink-mid: #474d53;
+      --ink-dim: #6c737a;
+      --ink-faint: #989fa6;
+      --ivory: #141618;
+      --ivory-ink: #faf9f5;
+      --ivory-hover: #282c30;
+      --alert: #c94035;
+      --ok: #2d7a53;
+      --vp-void: #0b0d10;
+      --vp-ink: #e8e6e0;
+      --vp-dim: #9aa0a6;
+      --vp-btn-bg: rgba(16, 19, 22, 0.90);
+      --vp-rule: #394047;
+      --vp-hud-bg: rgba(10, 12, 14, 0.86);
+      --modal-scrim: rgba(20, 22, 24, 0.56);
+    }
+
+    html[data-theme="paper"] {
+      --void: #ece9e0;
+      --bg: #f6f4ee;
+      --surface: #fbfaf6;
+      --surface-hi: #efece2;
+      --rule: #d2cec3;
+      --rule-soft: #e3dfd5;
+      --ink: #141618;
+      --ink-mid: #474d53;
+      --ink-dim: #6c737a;
+      --ink-faint: #989fa6;
+      --ivory: #141618;
+      --ivory-ink: #faf9f5;
+      --ivory-hover: #282c30;
+      --alert: #c94035;
+      --ok: #246e48;
+      --vp-void: #f6f4ee;
+      --vp-ink: #141618;
+      --vp-dim: #5d646b;
+      --vp-btn-bg: rgba(251, 250, 246, 0.94);
+      --vp-rule: #c8c4b8;
+      --vp-hud-bg: rgba(246, 244, 238, 0.92);
+      --modal-scrim: rgba(20, 22, 24, 0.52);
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; -webkit-tap-highlight-color: transparent; }
@@ -84,7 +145,7 @@
       justify-content: space-between;
       align-items: center;
       padding: 4px 14px;
-      background: #101214;
+      background: var(--bg);
       border-bottom: 1px solid var(--rule-soft);
       font-size: 11px;
       letter-spacing: 0.1em;
@@ -113,6 +174,121 @@
       flex-shrink: 0;
     }
     .meta-btn:hover { border-color: var(--ivory); color: var(--ivory); }
+    .meta-btn.ok-pill { border-color: var(--ok); color: var(--ok); }
+    .meta-btn.warn-pill { border-color: var(--signal); color: var(--signal); }
+    .meta-btn.sig-pill { border-color: var(--alert); color: var(--alert); font-weight: 700; }
+    .meta-btn.on-orbi { border-color: var(--signal); color: var(--ivory); }
+    .meta-btn.pulse-orbi { animation: orbiPulse 1.4s ease-in-out infinite; border-color: var(--ok); color: var(--ok); }
+
+    /* ORBI Companion Ribbon (Dockbot-Series Orbital Division — inline, zero overlap!) */
+    .orbi-strip {
+      flex-shrink: 0;
+      background: var(--bg);
+      border-bottom: 1px solid var(--rule);
+      border-left: 3px solid var(--signal);
+      padding: 6px 14px;
+    }
+    .orbi-strip.hidden { display: none; }
+    .orbi-strip.celebrating { border-left-color: var(--ok); background: var(--surface-hi); }
+    .orbi-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .orbi-avatar {
+      flex: 0 0 46px;
+      height: 42px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--void);
+      border: 1px solid var(--rule-soft);
+    }
+    .orbi-avatar svg { width: 44px; height: 40px; }
+    .orbi-main { min-width: 0; flex: 1; }
+    .orbi-topline {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 2px;
+    }
+    .orbi-name { font-weight: 700; font-size: 11px; letter-spacing: 0.12em; color: var(--signal); }
+    .orbi-strip.celebrating .orbi-name { color: var(--ok); }
+    .orbi-rank { font-size: 10px; letter-spacing: 0.08em; color: var(--ink-dim); white-space: nowrap; }
+    .orbi-dots { display: inline-flex; gap: 3px; align-items: center; }
+    .orbi-dot { width: 6px; height: 6px; border: 1px solid var(--rule); background: transparent; display: inline-block; }
+    .orbi-dot.done { background: var(--ok); border-color: var(--ok); }
+    .orbi-dot.cur { background: var(--signal); border-color: var(--signal); }
+    .orbi-title { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; color: var(--ivory); }
+    .orbi-strip.celebrating .orbi-title { color: var(--ok); }
+    .orbi-text { font-size: 11.5px; color: var(--ink-mid); line-height: 1.4; }
+    .orbi-text b { color: var(--ivory); font-weight: 600; }
+    .orbi-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .orbi-cf { font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: 4px; }
+    .orbi-svg { animation: orbiFloat 3.4s ease-in-out infinite; transform-origin: center; }
+    .orbi-svg.mood-celebrating { animation: orbiBounce 0.9s ease-in-out infinite; }
+    .orbi-svg .orbi-eyes { animation: orbiBlink 5.2s infinite; transform-origin: 32px 30px; }
+    .orbi-svg .orbi-puff { animation: orbiPuff 1.3s ease-in-out infinite; transform-origin: 32px 45px; }
+    .orbi-svg .orbi-wave { animation: orbiWave 1.4s ease-out infinite; }
+    .orbi-svg .orbi-wave.w2 { animation-delay: 0.35s; }
+    @keyframes orbiFloat { 0%, 100% { transform: translateY(0px); } 50% { transform: translateY(-2.5px); } }
+    @keyframes orbiBounce { 0%, 100% { transform: translateY(0px) rotate(0deg); } 50% { transform: translateY(-4px) rotate(-2deg); } }
+    @keyframes orbiBlink { 0%, 92%, 100% { transform: scaleY(1); } 95%, 97% { transform: scaleY(0.12); } }
+    @keyframes orbiPuff { 0%, 100% { opacity: 0.25; transform: scaleY(0.7); } 50% { opacity: 0.78; transform: scaleY(1.1); } }
+    @keyframes orbiWave { 0% { opacity: 0.95; } 100% { opacity: 0.15; } }
+    @keyframes orbiPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(var(--signal-rgb), 0.78); }
+      50% { box-shadow: 0 0 0 6px rgba(var(--signal-rgb), 0); }
+    }
+    .orbi-spotlight {
+      outline: 2px solid var(--signal) !important;
+      outline-offset: 2px !important;
+      animation: orbiPulse 1.15s ease-in-out infinite !important;
+      position: relative;
+      z-index: 40;
+    }
+
+    /* Account & Recovery Key Modal styles */
+    .acct-field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 9px; }
+    .acct-field label { font-size: 10.5px; letter-spacing: 0.08em; color: var(--ink-dim); }
+    .acct-field input { width: 100%; }
+    .acct-msg {
+      padding: 7px 9px;
+      font-size: 11.5px;
+      border: 1px solid var(--rule);
+      background: var(--void);
+      margin-bottom: 8px;
+      color: var(--ink);
+    }
+    .acct-msg.ok { border-color: var(--ok); color: var(--ok); }
+    .acct-msg.warn { border-color: var(--signal); color: var(--signal); }
+    .acct-msg.crit { border-color: var(--alert); color: var(--alert); }
+    .recovery-box {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: var(--void);
+      border: 1px solid var(--signal);
+      padding: 10px 12px;
+      margin: 10px 0 12px;
+      flex-wrap: wrap;
+    }
+    .recovery-box code {
+      font-family: var(--mono);
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--ivory);
+      user-select: all;
+    }
 
     /* 2. Primary console header bar */
     .console-bar {
@@ -214,7 +390,7 @@
       align-items: center;
       gap: 4px;
       padding: 6px 14px;
-      background: #121517;
+      background: var(--bg);
       border-bottom: 1px solid var(--rule-soft);
       overflow-x: auto;
       scrollbar-width: none;
@@ -277,7 +453,7 @@
       background: var(--surface);
       overflow: hidden;
     }
-    .pane.viewport-pane { background: var(--void); }
+    .pane.viewport-pane { background: var(--vp-void); }
     .pane + .pane { border-left: 1px solid var(--rule); }
 
     .pane-head {
@@ -315,9 +491,22 @@
       position: relative;
       flex: 1;
       min-height: 0;
-      background: var(--void);
+      background: var(--vp-void);
       overflow: hidden;
     }
+    .vp-wrap button.btn {
+      background: var(--vp-btn-bg);
+      color: var(--vp-ink);
+      border-color: var(--vp-rule);
+    }
+    .vp-wrap button.btn:hover:not(:disabled) { border-color: var(--vp-ink); color: var(--vp-ink); }
+    .vp-wrap button.btn.on {
+      background: var(--vp-ink);
+      color: var(--vp-void);
+      border-color: var(--vp-ink);
+    }
+    .vp-wrap button.btn.signal { border-color: var(--signal); color: var(--signal); }
+    .vp-wrap button.btn.signal:hover:not(:disabled) { background: var(--signal); color: var(--signal-ink); }
     canvas.space-canvas {
       width: 100%;
       height: 100%;
@@ -342,16 +531,16 @@
     .vp-title {
       font-size: 11px;
       letter-spacing: 0.09em;
-      color: var(--ink);
+      color: var(--vp-ink);
       text-transform: uppercase;
-      background: rgba(10, 12, 13, 0.86);
+      background: var(--vp-hud-bg);
       padding: 4px 8px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
       max-width: 56%;
     }
-    .vp-title .slash { color: var(--ink-dim); margin: 0 5px; }
+    .vp-title .slash { color: var(--vp-dim); margin: 0 5px; }
     .vp-controls {
       display: flex;
       flex-wrap: nowrap;
@@ -394,8 +583,8 @@
       align-items: center;
       gap: 5px;
       flex-wrap: wrap;
-      background: rgba(10, 12, 13, 0.92);
-      border: 1px solid var(--rule);
+      background: var(--vp-hud-bg);
+      border: 1px solid var(--vp-rule);
       padding: 5px 8px;
       pointer-events: auto;
       max-width: 100%;
@@ -403,13 +592,13 @@
     .vp-quickbar .qb-name {
       font-size: 11px;
       font-weight: 700;
-      color: var(--ivory);
+      color: var(--vp-ink);
       letter-spacing: 0.06em;
       margin-right: 4px;
     }
     .vp-quickbar .qb-role {
       font-size: 10px;
-      color: var(--ink-dim);
+      color: var(--vp-dim);
       margin-right: 4px;
     }
 
@@ -439,7 +628,7 @@
       justify-content: space-between;
       align-items: center;
       padding: 6px 14px;
-      background: #101214;
+      background: var(--bg);
       border-top: 1px solid var(--rule-soft);
       font-size: 10px;
       letter-spacing: 0.08em;
@@ -455,7 +644,7 @@
 
     /* Monochrome Buttons & Segmented Strips */
     button.btn {
-      background: rgba(22, 25, 27, 0.94);
+      background: var(--surface);
       color: var(--ink);
       border: 1px solid var(--rule);
       padding: 6px 11px;
@@ -474,6 +663,11 @@
       border-color: var(--ivory);
       font-weight: 700;
     }
+    button.btn.on:hover:not(:disabled) {
+      background: var(--ivory-hover);
+      color: var(--ivory-ink);
+      border-color: var(--ivory);
+    }
     button.btn.cta {
       width: 100%;
       padding: 11px 14px;
@@ -487,9 +681,9 @@
       white-space: normal;
       line-height: 1.35;
     }
-    button.btn.cta:hover:not(:disabled) { background: #f4f2ec; }
+    button.btn.cta:hover:not(:disabled) { background: var(--ivory-hover); color: var(--ivory-ink); border-color: var(--ivory); }
     button.btn.signal { border-color: var(--signal); color: var(--signal); }
-    button.btn.signal:hover:not(:disabled) { background: var(--signal); color: var(--ivory-ink); }
+    button.btn.signal:hover:not(:disabled) { background: var(--signal); color: var(--signal-ink); }
     button.btn.ok-btn { border-color: var(--ok); color: var(--ok); }
     button.btn.ok-btn:hover:not(:disabled) { background: var(--ok); color: var(--ivory-ink); }
     button.btn.danger { border-color: var(--alert); color: var(--alert); }
@@ -562,15 +756,15 @@
       text-decoration: none;
       padding: 0 1px;
     }
-    .gloss:hover { background: rgba(226, 125, 76, 0.16); }
+    .gloss:hover { background: rgba(var(--signal-rgb), 0.18); }
     .gloss-pop {
       position: fixed;
       z-index: 120;
       max-width: 310px;
-      background: #141719;
+      background: var(--surface);
       border: 1px solid var(--signal);
       padding: 10px 12px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.72);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
       font-size: 12px;
       line-height: 1.5;
       color: var(--ink);
@@ -679,7 +873,7 @@
     .table-scroll { flex: 1; min-height: 0; overflow: auto; -webkit-overflow-scrolling: touch; }
     table.tbl { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; min-width: 520px; }
     table.tbl th {
-      text-align: left; padding: 7px 8px; background: #131618; color: var(--ink-dim);
+      text-align: left; padding: 7px 8px; background: var(--bg); color: var(--ink-dim);
       font-weight: 600; letter-spacing: 0.08em; border-bottom: 1px solid var(--rule);
       position: sticky; top: 0; z-index: 2; white-space: nowrap;
     }
@@ -776,12 +970,13 @@
 
     /* 4. Simplified Bottom Time & Orbit Preview Deck */
     .tape-deck {
-      background: #141719;
+      background: var(--bg);
       border-top: 1px solid var(--rule);
       padding: 8px 14px 8px;
       flex-shrink: 0;
       user-select: none;
       position: relative;
+      z-index: 30;
     }
     .tape-top {
       display: flex;
@@ -808,15 +1003,15 @@
       position: absolute;
       right: 0;
       bottom: calc(100% + 8px);
-      background: #141719;
+      background: var(--surface);
       border: 1px solid var(--rule);
       padding: 8px;
       display: none;
       flex-direction: column;
       gap: 5px;
       min-width: 210px;
-      z-index: 40;
-      box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.72);
+      z-index: 80;
+      box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.52);
     }
     .adv-popover.open { display: flex; }
     .adv-popover .adv-head { font-size: 10px; letter-spacing: 0.1em; color: var(--ink-dim); padding-bottom: 4px; border-bottom: 1px solid var(--rule-soft); }
@@ -866,10 +1061,153 @@
     /* Modals: Handover (no auto-dismiss!), Shift Guide, Settings, Return Digest */
     .handover-banner, .modal-backdrop {
       position: fixed; inset: 0; z-index: 90;
-      background: rgba(10, 12, 13, 0.92);
+      background: var(--modal-scrim);
       display: flex; align-items: center; justify-content: center;
       padding: 16px;
       transition: opacity 0.2s ease;
+    }
+
+    /* Accent Color Swatch & Popover */
+    .swatch-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50% !important;
+      background: var(--signal);
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      display: inline-block;
+      vertical-align: middle;
+    }
+    .accent-popover {
+      position: fixed;
+      z-index: 200;
+      width: 236px;
+      background: var(--surface);
+      border: 1px solid var(--rule);
+      padding: 10px 12px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+    }
+    .ap-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 10px; letter-spacing: 0.1em; color: var(--ink-dim); margin-bottom: 8px;
+    }
+    .ap-head code { color: var(--ivory); font-weight: 700; }
+    .ap-swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-bottom: 10px; }
+    .ap-dot { height: 24px; border: 1px solid rgba(128,128,128,0.35); cursor: pointer; }
+    .ap-dot.on { outline: 2px solid var(--ivory); outline-offset: 2px; }
+    .ap-custom {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding-top: 8px; border-top: 1px solid var(--rule-soft);
+      font-size: 10px; letter-spacing: 0.08em; color: var(--ink-dim); margin-bottom: 8px;
+    }
+    .ap-custom input[type="color"] { width: 44px; height: 24px; border: 1px solid var(--rule); background: transparent; cursor: pointer; padding: 0; }
+    .ap-themes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding-top: 8px; border-top: 1px solid var(--rule-soft); }
+    .ap-themes .meta-btn { text-align: center; padding: 4px 3px; font-size: 9.5px; }
+    .meta-btn.on-theme { background: var(--ivory); color: var(--ivory-ink); border-color: var(--ivory); font-weight: 700; }
+
+    /* Style 04E Launch Bay Blueprint Schematic */
+    .launch-schematic {
+      background: var(--void);
+      border: 1px solid var(--rule-soft);
+      padding: 10px 14px;
+      margin: 8px 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .launch-schematic .ls-cap { font-size: 10.5px; letter-spacing: 0.09em; color: var(--ink-dim); text-transform: uppercase; }
+    .launch-schematic .ls-cap b { display: block; color: var(--ivory); font-size: 12px; margin-top: 2px; }
+
+    /* Style 04G Zero-Tab All-in-One Mission Control Cockpit Grid */
+    .workspace.mc-grid {
+      display: grid;
+      grid-template-columns: minmax(250px, 26%) minmax(420px, 46%) minmax(270px, 28%);
+      gap: 0;
+      min-height: 0;
+      overflow: hidden;
+      background: var(--void);
+    }
+    .mc-col {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      overflow: hidden;
+      background: var(--surface);
+    }
+    .mc-col + .mc-col { border-left: 1px solid var(--rule); }
+    .mc-panel {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      border-bottom: 1px solid var(--rule);
+      background: var(--surface);
+    }
+    .mc-panel:last-child { border-bottom: none; }
+    .mc-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--rule-soft);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--ivory);
+      flex-shrink: 0;
+    }
+    .mc-head .dim { font-weight: 500; }
+    .mc-body {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 7px 9px;
+      font-size: 11.5px;
+    }
+    .mc-body.flush { padding: 0; overflow: hidden; display: flex; flex-direction: column; }
+    .mc-center-bot {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      flex: 0 0 38%;
+      min-height: 190px;
+      border-top: 1px solid var(--rule);
+      background: var(--surface);
+    }
+    .mc-center-bot .mc-panel { border-bottom: none; }
+    .mc-center-bot .mc-panel + .mc-panel { border-left: 1px solid var(--rule); }
+    .mc-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-bottom: 1px solid var(--rule-soft);
+      cursor: pointer;
+      font-size: 11px;
+    }
+    .mc-row:hover { background: var(--surface-hi); }
+    .mc-row.sel { background: var(--ivory); color: var(--ivory-ink); font-weight: 700; }
+    .mc-row.sel .dim, .mc-row.sel .sig, .mc-row.sel .ok { color: var(--ivory-ink); }
+    .mc-mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-bottom: 6px; }
+    .mc-badge-pill {
+      font-size: 10px; letter-spacing: 0.1em; color: var(--signal);
+      border: 1px solid var(--signal); padding: 4px 9px; font-weight: 700; white-space: nowrap;
+    }
+    @media (max-width: 1120px) {
+      .workspace.mc-grid {
+        display: flex;
+        flex-direction: column;
+        overflow-y: auto;
+      }
+      .mc-col { overflow: visible; flex: 0 0 auto; }
+      .mc-col + .mc-col { border-left: none; border-top: 1px solid var(--rule); }
+      .mc-panel { overflow: visible; flex: 0 0 auto !important; }
+      .mc-center-bot { grid-template-columns: 1fr; flex: 0 0 auto; }
+      .mc-center-bot .mc-panel + .mc-panel { border-left: none; border-top: 1px solid var(--rule); }
     }
     .handover-banner.hidden, .modal-backdrop.hidden { opacity: 0; pointer-events: none; }
     .handover-card, .modal-card {
@@ -909,6 +1247,11 @@
       .tape-controls::-webkit-scrollbar { display: none; }
       .vp-zoom-pad button { width: 38px; height: 36px; font-size: 17px; }
       .vp-quickbar { right: 10px; bottom: 44px; }
+      .orbi-strip { padding: 6px 10px; }
+      .orbi-row { flex-wrap: wrap; gap: 8px; }
+      .orbi-actions { width: 100%; justify-content: space-between; }
+      .orbi-avatar { flex: 0 0 40px; height: 36px; }
+      .orbi-avatar svg { width: 38px; height: 34px; }
     }
 
     @media (max-width: 560px) {
@@ -933,10 +1276,14 @@
 <body>
   <div class="frame">
     <div class="meta-strip">
-      <div>0RB1T DSN <span class="sep">//</span> OPS · <span class="ver-pill" id="ver-pill">v2</span></div>
+      <div>0RB1T DSN <span class="sep">//</span> OPS · <span class="ver-pill" id="ver-pill">v4</span></div>
       <div class="meta-right">
-        <span id="meta-stats">1,540 TRACKS</span>
-        <span class="hide-xs"><span class="sep">·</span> RELEASE v2</span>
+        <span class="hide-xs" id="meta-stats">1,540 TRACKS</span>
+        <span class="hide-xs"><span class="sep">·</span> RELEASE v4</span>
+        <button class="meta-btn" id="btn-accent" type="button" data-accent-btn title="Customize highlight color"><span class="swatch-dot" data-accent-swatch></span></button>
+        <button class="meta-btn" id="btn-theme" type="button" data-theme-toggle title="Cycle Dark / Light / Paper theme">☾ DARK</button>
+        <button class="meta-btn" id="btn-orbi" type="button" title="Toggle ORBI companion">ORBI 0/5</button>
+        <button class="meta-btn" id="btn-account" type="button" title="Account &amp; Cloud Sync">GUEST · SIGN IN</button>
         <button class="meta-btn" id="btn-guide" type="button" title="Open Shift Guide">GUIDE</button>
         <button class="meta-btn" id="btn-sys" type="button" title="Settings, Audio &amp; Save Reset">SYS</button>
         <span class="hide-xs"><span class="sep">·</span><a href="../">0RB1T.MR-Y.DEV</a></span>
@@ -951,6 +1298,8 @@
       <div class="station-ctx" id="station-ctx">EARTH LEO <span class="slash">/</span> STN 01 <span class="slash">/</span> SHIFT B</div>
       <nav class="app-nav" id="app-dock" aria-label="Workstation applications"></nav>
     </header>
+
+    <aside id="orbi-companion" class="orbi-strip hidden" aria-label="ORBI Orbital Companion"></aside>
 
     <main class="workspace split-ref" id="workspace"></main>
 
@@ -997,6 +1346,8 @@
   <script src="./physics.js"></script>
   <script src="./viewport3d.js"></script>
   <script src="./audio.js"></script>
+  <script src="./account.js"></script>
+  <script src="./companion.js"></script>
   <script src="./app.js"></script>
   <script>
     if ("serviceWorker" in navigator) {

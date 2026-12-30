@@ -281,13 +281,29 @@ main :: proc() {
             s.next_pass_in, s.next_orbit.orbit, s.next_orbit.sensor,
             s.next_orbit.overridden ? "override" : "auto")
     case "serve":
-        db_path := len(a) >= 3 ? a[2] : "0rb1t.db"
-        port := len(a) >= 4 ? number(a[3]) : 8080
+        db_path := "0rb1t.db"
+        port := 8085
+        bind_all := false
+        pos_idx := 0
+        for i := 2; i < len(a); i += 1 {
+            if a[i] == "--bind" && i + 1 < len(a) {
+                bind_all = a[i + 1] == "0.0.0.0" || a[i + 1] == "*"
+                i += 1
+                continue
+            }
+            if pos_idx == 0 {
+                db_path = a[i]
+                pos_idx += 1
+            } else if pos_idx == 1 {
+                port = number(a[i])
+                pos_idx += 1
+            }
+        }
         store, serr := sim.store_open(db_path)
         if serr != .None { fail(fmt.tprintf("Cannot open station database %s (%v).", db_path, serr)) }
         defer sim.store_close(store)
-        if !sim.server_run_blocking(store, port, clk) {
-            fail(fmt.tprintf("Unable to listen on 127.0.0.1:%d.", port))
+        if !sim.server_run_blocking(store, port, clk, bind_all) {
+            fail(fmt.tprintf("Unable to listen on %s:%d.", bind_all ? "0.0.0.0" : "127.0.0.1", port))
         }
     case "backup":
         if len(a) != 4 { fail("Usage: telemetry backup SOURCE_DB BACKUP_FILE") }

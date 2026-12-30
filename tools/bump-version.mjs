@@ -26,6 +26,7 @@ ORBIT_VERSION_NUM :: ${nextNum}
 fs.writeFileSync(path.join(root, "src", "sim", "version.odin"), odinVer, "utf8");
 
 const replacements = [
+  ["README.md", /# 0RB1T `v\d+`/g, `# 0RB1T \`${nextTag}\``],
   ["web/sw.js", /const CACHE_NAME = "0rb1t-v\d+";/g, `const CACHE_NAME = "0rb1t-${nextTag}";`],
   ["web/terminal/engine.js", /const VERSION = "v\d+";\s*const VERSION_NUM = \d+;/g, `const VERSION = "${nextTag}"; const VERSION_NUM = ${nextNum};`],
   ["web/index.html", /OPERATIONS · v\d+/g, `OPERATIONS · ${nextTag}`],
@@ -33,7 +34,8 @@ const replacements = [
   ["web/index.html", /0RB1T <code>v\d+<\/code>/g, `0RB1T <code>${nextTag}</code>`],
   ["web/index.html", /og-card\.jpg\?v=\d+/g, `og-card.jpg?v=${nextNum}`],
   ["web/terminal/index.html", /0RB1T v\d+/g, `0RB1T ${nextTag}`],
-  ["web/terminal/index.html", /OPS · v\d+/g, `OPS · ${nextTag}`],
+  ["web/terminal/index.html", /id="ver-pill">v\d+</g, `id="ver-pill">${nextTag}<`],
+  ["web/terminal/index.html", /RELEASE v\d+/g, `RELEASE ${nextTag}`],
   ["web/terminal/index.html", /og-card\.jpg\?v=\d+/g, `og-card.jpg?v=${nextNum}`]
 ];
 

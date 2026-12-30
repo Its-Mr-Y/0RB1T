@@ -6,10 +6,24 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
+
+MAX_HTTP_HEADER_BYTES :: 16_384
+MAX_HTTP_BODY_BYTES   :: 4_194_304 // 4 MiB cap for full 1,540+ object cloud saves
+AUTH_RATE_LIMIT_MAX   :: 25
+AUTH_RATE_WINDOW_S    :: i64(300)  // 25 auth requests per 5 minutes per IP
 
 HTTP_Response :: struct {
     status: int,
     body:   string,
+}
+
+@(private="file")
+Rate_Entry :: struct {
+    ip_buf:   [64]byte,
+    ip_len:   int,
+    window_s: i64,
+    count:    int,
 }
 
 Station_Server :: struct {
@@ -20,6 +34,9 @@ Station_Server :: struct {
     clk:        Clock,
     running:    bool,
     worker:     ^thread.Thread,
+    rl_mu:      sync.Mutex,
+    rate_ring:  [64]Rate_Entry,
+    rate_next:  int,
 }
 
 server_set_clock :: proc(srv: ^Station_Server, clk: Clock) {
@@ -35,20 +52,88 @@ server_now :: proc(srv: ^Station_Server) -> i64 {
     return read_clock(c)
 }
 
-// Tiny flat JSON string/int field extractors for simple HTTP command bodies (no external deps).
+@(private="file")
+check_auth_rate_limit :: proc(srv: ^Station_Server, client_ip: string, now_s: i64) -> bool {
+    if srv == nil || len(client_ip) == 0 { return true }
+    sync.mutex_lock(&srv.rl_mu)
+    defer sync.mutex_unlock(&srv.rl_mu)
+
+    for &e in srv.rate_ring {
+        if e.ip_len > 0 && string(e.ip_buf[:e.ip_len]) == client_ip {
+            if now_s - e.window_s >= AUTH_RATE_WINDOW_S {
+                e.window_s = now_s
+                e.count = 1
+                return true
+            }
+            if e.count >= AUTH_RATE_LIMIT_MAX {
+                return false
+            }
+            e.count += 1
+            return true
+        }
+    }
+    slot := srv.rate_next % len(srv.rate_ring)
+    srv.rate_next += 1
+    entry := Rate_Entry{
+        window_s = now_s,
+        count    = 1,
+    }
+    n := min(len(client_ip), len(entry.ip_buf))
+    copy(entry.ip_buf[:n], transmute([]byte)client_ip[:n])
+    entry.ip_len = n
+    srv.rate_ring[slot] = entry
+    return true
+}
+
+// JSON string extractor supporting backslash escapes (`\"`, `\\`, `\n`, `\r`, `\t`).
 json_extract_string :: proc(body, key: string, allocator := context.temp_allocator) -> (string, bool) {
     needle := fmt.tprintf(`"%s"`, key)
-    idx := strings.index(body, needle)
-    if idx < 0 { return "", false }
-    rest := body[idx + len(needle):]
-    colon := strings.index_byte(rest, ':')
-    if colon < 0 { return "", false }
-    rest = strings.trim_left_space(rest[colon + 1:])
-    if len(rest) == 0 || rest[0] != '"' { return "", false }
-    rest = rest[1:]
-    end := strings.index_byte(rest, '"')
-    if end < 0 { return "", false }
-    return strings.clone(rest[:end], allocator), true
+    search_off := 0
+    for search_off < len(body) {
+        rel := strings.index(body[search_off:], needle)
+        if rel < 0 { return "", false }
+        pos := search_off + rel + len(needle)
+        for pos < len(body) && (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\r' || body[pos] == '\n') {
+            pos += 1
+        }
+        if pos >= len(body) || body[pos] != ':' {
+            search_off = search_off + rel + len(needle)
+            continue
+        }
+        pos += 1
+        for pos < len(body) && (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\r' || body[pos] == '\n') {
+            pos += 1
+        }
+        if pos >= len(body) || body[pos] != '"' { return "", false }
+        pos += 1
+        b: strings.Builder
+        strings.builder_init(&b, allocator)
+        for pos < len(body) {
+            ch := body[pos]
+            if ch == '\\' && pos + 1 < len(body) {
+                nxt := body[pos + 1]
+                switch nxt {
+                case '"':  strings.write_byte(&b, '"')
+                case '\\': strings.write_byte(&b, '\\')
+                case '/':  strings.write_byte(&b, '/')
+                case 'n':  strings.write_byte(&b, '\n')
+                case 'r':  strings.write_byte(&b, '\r')
+                case 't':  strings.write_byte(&b, '\t')
+                case:      strings.write_byte(&b, nxt)
+                }
+                pos += 2
+                continue
+            }
+            if ch == '"' {
+                return strings.to_string(b), true
+            }
+            strings.write_byte(&b, ch)
+            pos += 1
+        }
+        strings.builder_destroy(&b)
+        return "", false
+    }
+    return "", false
 }
 
 json_extract_i64 :: proc(body, key: string) -> (i64, bool) {
@@ -100,15 +185,38 @@ status_reason :: proc(code: int) -> string {
     case 201: return "Created"
     case 204: return "No Content"
     case 400: return "Bad Request"
+    case 401: return "Unauthorized"
     case 404: return "Not Found"
     case 409: return "Conflict"
+    case 413: return "Payload Too Large"
     case 422: return "Unprocessable Entity"
+    case 429: return "Too Many Requests"
     case:     return "Internal Server Error"
     }
 }
 
+@(private="file")
+cors_origin_for :: proc(req_origin, path: string) -> string {
+    if len(req_origin) > 0 {
+        if req_origin == "https://0rb1t.mr-y.dev" ||
+           req_origin == "https://app.0rb1t.mr-y.dev" ||
+           req_origin == "https://opengame.io" ||
+           strings.has_prefix(req_origin, "http://127.0.0.1:") ||
+           strings.has_prefix(req_origin, "http://localhost:") ||
+           (strings.has_prefix(req_origin, "https://") && strings.has_suffix(req_origin, ".opengame.io")) ||
+           (strings.has_prefix(req_origin, "https://") && strings.has_suffix(req_origin, ".opengame.dev")) {
+            return req_origin
+        }
+    }
+    // Keep wildcard for public non-account routes so legacy clients keep working
+    if strings.has_prefix(path, "/api/v1/auth/") || strings.has_prefix(path, "/api/v1/account/") {
+        return "https://0rb1t.mr-y.dev"
+    }
+    return "*"
+}
+
 @(private)
-dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, allocator := context.temp_allocator) -> HTTP_Response {
+dispatch_http :: proc(srv: ^Station_Server, method, target, body, bearer_token, client_ip: string, allocator := context.temp_allocator) -> HTTP_Response {
     path := target
     query := ""
     if q := strings.index_byte(target, '?'); q >= 0 {
@@ -122,13 +230,13 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
     }
 
     if method == "GET" && path == "/health" {
-        return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"sqlite":"%s"}}`, sqlite_version_string(), allocator = allocator)}
+        return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"version":"%s","sqlite":"%s"}}`, ORBIT_VERSION, sqlite_version_string(), allocator = allocator)}
     }
 
     // Shared 0RB1T multiplayer universe routes (CORS-enabled for 0RB1T.MR-Y.DEV & local terminal)
     if method == "GET" && path == "/api/v1/universe/health" {
-        return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"service":"0rb1t-universe","sqlite":"%s","serverTimeS":%d}}`,
-            sqlite_version_string(), now, allocator = allocator)}
+        return HTTP_Response{200, fmt.aprintf(`{{"ok":true,"service":"0rb1t-universe","version":"%s","sqlite":"%s","accounts":true,"serverTimeS":%d}}`,
+            ORBIT_VERSION, sqlite_version_string(), now, allocator = allocator)}
     }
     if method == "GET" && path == "/api/v1/universe/state" {
         code, resp, _ := shared_universe_state_json(srv.store, now, allocator)
@@ -139,6 +247,42 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
         aid, _ := json_extract_string(body, "agency_id")
         rkey, _ := json_extract_string(body, "request_key")
         code, resp, _ := shared_universe_apply_action(srv.store, act, aid, rkey, body, now, allocator)
+        return HTTP_Response{code, resp}
+    }
+
+    // Player Accounts & Cloud Progress Sync routes (self-hosted Proxmox SQLite WAL)
+    if strings.has_prefix(path, "/api/v1/auth/") {
+        if method == "POST" && path == "/api/v1/auth/logout" {
+            code, resp := account_logout_json(srv.store, bearer_token, allocator)
+            return HTTP_Response{code, resp}
+        }
+        if !check_auth_rate_limit(srv, client_ip, now) {
+            return HTTP_Response{429, strings.clone(`{"ok":false,"error":"rate_limited","message":"Too many auth attempts. Wait a few minutes and try again."}`, allocator)}
+        }
+        if method == "POST" && path == "/api/v1/auth/register" {
+            code, resp := account_register_json(srv.store, body, now, allocator)
+            return HTTP_Response{code, resp}
+        }
+        if method == "POST" && path == "/api/v1/auth/login" {
+            code, resp := account_login_json(srv.store, body, now, allocator)
+            return HTTP_Response{code, resp}
+        }
+        if method == "POST" && path == "/api/v1/auth/recover" {
+            code, resp := account_recover_json(srv.store, body, now, allocator)
+            return HTTP_Response{code, resp}
+        }
+    }
+
+    if path == "/api/v1/account/me" && method == "GET" {
+        code, resp := account_me_json(srv.store, bearer_token, now, allocator)
+        return HTTP_Response{code, resp}
+    }
+    if path == "/api/v1/account/save" && method == "GET" {
+        code, resp := account_get_save_json(srv.store, bearer_token, now, allocator)
+        return HTTP_Response{code, resp}
+    }
+    if path == "/api/v1/account/save" && (method == "PUT" || method == "POST") {
+        code, resp := account_put_save_json(srv.store, bearer_token, body, now, allocator)
         return HTTP_Response{code, resp}
     }
 
@@ -304,62 +448,113 @@ dispatch_http :: proc(srv: ^Station_Server, method, target, body: string, alloca
     return HTTP_Response{404, strings.clone(`{"error":"not_found"}`, allocator)}
 }
 
+@(private="file")
+send_all_tcp :: proc(sock: net.TCP_Socket, data: []byte) {
+    sent := 0
+    for sent < len(data) {
+        n, serr := net.send_tcp(sock, data[sent:])
+        if n <= 0 || serr != nil { break }
+        sent += n
+    }
+}
+
 @(private)
-handle_client :: proc(srv: ^Station_Server, client: net.TCP_Socket) {
+handle_client :: proc(srv: ^Station_Server, client: net.TCP_Socket, remote_ip := "127.0.0.1") {
     defer net.close(client)
     defer free_all(context.temp_allocator)
 
-    buf: [32768]byte
-    total := 0
+    _ = net.set_option(client, .Receive_Timeout, 5 * time.Second)
+    _ = net.set_option(client, .Send_Timeout, 5 * time.Second)
+
+    raw := make([dynamic]byte, 0, 4096)
+    defer delete(raw)
+    chunk: [8192]byte
+
     header_end := -1
     content_len := 0
+    bearer_token := ""
+    req_origin := ""
+    fwd_ip := ""
 
-    for total < len(buf) {
-        n, rerr := net.recv_tcp(client, buf[total:])
+    for len(raw) < MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
+        n, rerr := net.recv_tcp(client, chunk[:])
         if n <= 0 || rerr != nil { break }
-        total += n
+        append(&raw, ..chunk[:n])
         if header_end < 0 {
-            if idx := strings.index(string(buf[:total]), "\r\n\r\n"); idx >= 0 {
+            if len(raw) > MAX_HTTP_HEADER_BYTES {
+                wire := "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":\"headers_too_large\"}"
+                send_all_tcp(client, transmute([]byte)wire)
+                return
+            }
+            if idx := strings.index(string(raw[:]), "\r\n\r\n"); idx >= 0 {
                 header_end = idx + 4
-                hdrs := string(buf[:idx])
+                hdrs := string(raw[:idx])
                 for line in strings.split_lines(hdrs, context.temp_allocator) {
-                    lower := strings.to_lower(line, context.temp_allocator)
-                    if strings.has_prefix(lower, "content-length:") {
-                        if v, ok := strconv.parse_int(strings.trim_space(line[15:]), 10); ok && v > 0 {
+                    colon := strings.index_byte(line, ':')
+                    if colon <= 0 { continue }
+                    hkey := strings.to_lower(strings.trim_space(line[:colon]), context.temp_allocator)
+                    hval := strings.trim_space(line[colon + 1:])
+                    if hkey == "content-length" {
+                        if v, ok := strconv.parse_int(hval, 10); ok && v > 0 {
                             content_len = v
                         }
+                    } else if hkey == "authorization" {
+                        if len(hval) > 7 && strings.to_lower(hval[:7], context.temp_allocator) == "bearer " {
+                            bearer_token = strings.clone(strings.trim_space(hval[7:]), context.temp_allocator)
+                        }
+                    } else if hkey == "origin" {
+                        req_origin = strings.clone(hval, context.temp_allocator)
+                    } else if hkey == "x-real-ip" && len(fwd_ip) == 0 {
+                        fwd_ip = strings.clone(hval, context.temp_allocator)
+                    } else if hkey == "x-forwarded-for" && len(fwd_ip) == 0 {
+                        first_ip := hval
+                        if comma := strings.index_byte(hval, ','); comma > 0 {
+                            first_ip = strings.trim_space(hval[:comma])
+                        }
+                        fwd_ip = strings.clone(first_ip, context.temp_allocator)
                     }
+                }
+                if content_len > MAX_HTTP_BODY_BYTES {
+                    wire := "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"error\":\"payload_too_large\"}"
+                    send_all_tcp(client, transmute([]byte)wire)
+                    return
+                }
+                if header_end + content_len > cap(raw) {
+                    reserve(&raw, header_end + content_len)
                 }
             }
         }
-        if header_end >= 0 && total - header_end >= content_len {
+        if header_end >= 0 && len(raw) - header_end >= content_len {
             break
         }
     }
     if header_end < 0 { return }
 
-    req_head := string(buf[:header_end])
+    req_head := string(raw[:header_end])
     first_nl := strings.index(req_head, "\r\n")
     if first_nl <= 0 { return }
     parts := strings.fields(req_head[:first_nl], context.temp_allocator)
     if len(parts) < 2 { return }
     method := parts[0]
     target := parts[1]
-    body_end := min(total, header_end + content_len)
-    body := string(buf[header_end:body_end])
+    body_end := min(len(raw), header_end + content_len)
+    body := string(raw[header_end:body_end])
 
-    res := dispatch_http(srv, method, target, body, context.temp_allocator)
+    eff_ip := len(fwd_ip) > 0 ? fwd_ip : remote_ip
+    res := dispatch_http(srv, method, target, body, bearer_token, eff_ip, context.temp_allocator)
+    cors_org := cors_origin_for(req_origin, target)
+    vary_hdr := cors_org != "*" ? "Vary: Origin\r\n" : ""
     wire := fmt.tprintf(
-        "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-        res.status, status_reason(res.status), len(res.body), res.body)
-    _, _ = net.send_tcp(client, transmute([]byte)wire)
+        "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: %s\r\n%sAccess-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        res.status, status_reason(res.status), cors_org, vary_hdr, len(res.body), res.body)
+    send_all_tcp(client, transmute([]byte)wire)
 }
 
 @(private)
 server_loop :: proc(data: rawptr) {
     srv := cast(^Station_Server)data
     for sync.atomic_load(&srv.running) {
-        client, _, err := net.accept_tcp(srv.listener)
+        client, client_ep, err := net.accept_tcp(srv.listener)
         if err != nil {
             if !sync.atomic_load(&srv.running) { break }
             continue
@@ -368,7 +563,8 @@ server_loop :: proc(data: rawptr) {
             net.close(client)
             break
         }
-        handle_client(srv, client)
+        ip_str := net.address_to_string(client_ep.address, context.temp_allocator)
+        handle_client(srv, client, ip_str)
     }
 }
 
@@ -409,31 +605,39 @@ server_stop :: proc(srv: ^Station_Server) {
     free(srv)
 }
 
-// Blocking single-threaded serve helper for `telemetry serve`.
-server_run_blocking :: proc(store: ^Station_Store, port: int, clk: Clock) -> bool {
-    ep := net.Endpoint{address = net.IP4_Loopback, port = port}
+// Blocking serve helper for `0rb1t serve [DB] [PORT] [--bind 127.0.0.1|0.0.0.0]`.
+server_run_blocking :: proc(store: ^Station_Store, port: int, clk: Clock, bind_all := false) -> bool {
+    addr: net.Address = bind_all ? net.IP4_Any : net.IP4_Loopback
+    ep := net.Endpoint{address = addr, port = port}
     sock, err := net.listen_tcp(ep)
     if err != nil { return false }
     defer net.close(sock)
     srv := Station_Server{store = store, listener = sock, port = port, clk = clk, running = true}
-    fmt.printf("0RB1T UNIVERSE HOST listening on http://127.0.0.1:%d  (SQLite %s)\n", port, sqlite_version_string())
+    fmt.printf("0RB1T UNIVERSE & ACCOUNTS HOST (%s) listening on http://%s:%d  (SQLite %s)\n",
+        ORBIT_VERSION, bind_all ? "0.0.0.0" : "127.0.0.1", port, sqlite_version_string())
     for {
-        client, _, aerr := net.accept_tcp(sock)
+        client, client_ep, aerr := net.accept_tcp(sock)
         if aerr != nil { break }
-        handle_client(&srv, client)
+        ip_str := net.address_to_string(client_ep.address, context.temp_allocator)
+        handle_client(&srv, client, ip_str)
     }
     return true
 }
 
 // Simple HTTP/1.1 client for remote CLI commands and end-to-end tests.
 http_request :: proc(host_port, method, path, body: string, allocator := context.allocator) -> (resp: HTTP_Response, ok: bool) {
+    return http_request_auth(host_port, method, path, body, "", allocator)
+}
+
+http_request_auth :: proc(host_port, method, path, body, bearer_token: string, allocator := context.allocator) -> (resp: HTTP_Response, ok: bool) {
     sock, err := net.dial_tcp_from_hostname_and_port_string(host_port)
     if err != nil { return {}, false }
     defer net.close(sock)
 
+    auth_hdr := len(bearer_token) > 0 ? fmt.tprintf("Authorization: Bearer %s\r\n", bearer_token) : ""
     req := fmt.tprintf(
-        "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-        method, path, host_port, len(body), body)
+        "%s %s HTTP/1.1\r\nHost: %s\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+        method, path, host_port, auth_hdr, len(body), body)
     sent_total := 0
     raw_req := transmute([]byte)req
     for sent_total < len(raw_req) {
@@ -444,7 +648,7 @@ http_request :: proc(host_port, method, path, body: string, allocator := context
 
     raw: [dynamic]byte
     defer delete(raw)
-    chunk: [4096]byte
+    chunk: [8192]byte
     for {
         n, rerr := net.recv_tcp(sock, chunk[:])
         if n > 0 {

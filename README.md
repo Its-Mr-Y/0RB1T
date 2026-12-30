@@ -1,4 +1,4 @@
-# 0RB1T `v2` (`0RB1T.MR-Y.DEV`)
+# 0RB1T `v4` (`0RB1T.MR-Y.DEV`)
 
 **A persistent Solar System orbital simulator and space-agency workstation written in Odin & WebGL.**
 
@@ -49,11 +49,15 @@ Tested on Windows with Odin `dev-2026-12` (cross-typechecked for `linux_amd64`).
     .\0rb1t.exe preview camera 87
     .\0rb1t.exe geometry 0 102
     .\0rb1t.exe maneuver 20
-    .\0rb1t.exe serve 0rb1t.db 8080
+    .\0rb1t.exe serve 0rb1t.db 8085 --bind 127.0.0.1
+
+## Self-Hosted Accounts & ORBI Companion (`v4`)
+
+0RB1T `v4` includes optional player accounts and cloud saves served directly by the native Odin `0rb1t serve` binary + SQLite3 WAL (ready for Proxmox CT 101 behind Caddy — see [Proxmox Self-Hosting Guide](docs/PROXMOX.md)), plus **ORBI** (Dockbot-Series Orbital Division), a guided flight-director companion walking new players from first observation to their own earning satellite.
 
 ## Versioning (`v1` → `v2` → `v3` ...)
 
-0RB1T uses a monotonic integer version scheme — `v1`, `v2`, `v3`, ... ad infinitum — tracked in [`VERSION`](VERSION). Run `.\tools\bump-version.ps1` to advance all web, OpenGame, service-worker, Android, and Odin build surfaces to the next integer release.
+0RB1T uses a monotonic integer version scheme — `v1`, `v2`, `v3`, ... ad infinitum — tracked in [`VERSION`](VERSION). Run `node tools/bump-version.mjs` to advance all web, OpenGame, service-worker, Android, and Odin build surfaces to the next integer release.
 
 ## Development
 
