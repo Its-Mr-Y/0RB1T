@@ -246,7 +246,15 @@ universe_store_counts :: proc(s: ^Station_Store) -> (objects_cnt, events_cnt: in
 
 // =========================================================================
 // LIVE SHARED MULTIPLAYER UNIVERSE API STORE (SQLite WAL, Idempotent)
+// Pillar 1 (v5): Authoritative First-Discoveries, Cross-Agency Relay Tolls,
+// Live Agency Leaderboard, Shared Events & Backwards-Compatible v4 Migration.
 // =========================================================================
+
+SHARED_FIRST_DISCOVERY_BONUS_USD :: i64(150_000)
+SHARED_TOLL_MIN_USD              :: i64(1_000)
+SHARED_TOLL_MAX_USD              :: i64(250_000)
+SHARED_TOLL_RATE_LIMIT_MAX       :: 20
+SHARED_TOLL_RATE_WINDOW_S        :: i64(300)
 
 shared_universe_ensure_schema :: proc(s: ^Station_Store) -> Store_Error {
     sync.mutex_lock(&s.mu)
@@ -254,10 +262,16 @@ shared_universe_ensure_schema :: proc(s: ^Station_Store) -> Store_Error {
 
     schema := `
 CREATE TABLE IF NOT EXISTS shared_agencies (
-    agency_id   TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,
-    last_seen_s INTEGER NOT NULL,
-    funds_usd   INTEGER NOT NULL DEFAULT 4500000
+    agency_id         TEXT PRIMARY KEY,
+    name              TEXT NOT NULL,
+    last_seen_s       INTEGER NOT NULL,
+    funds_usd         INTEGER NOT NULL DEFAULT 4500000,
+    discoveries_count INTEGER NOT NULL DEFAULT 0,
+    tolls_earned_usd  INTEGER NOT NULL DEFAULT 0,
+    tolls_paid_usd    INTEGER NOT NULL DEFAULT 0,
+    pending_tolls_usd INTEGER NOT NULL DEFAULT 0,
+    relays_online     INTEGER NOT NULL DEFAULT 0,
+    fleet_count       INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS shared_objects (
     sync_key       TEXT PRIMARY KEY,
@@ -278,11 +292,25 @@ CREATE TABLE IF NOT EXISTS shared_objects (
     updated_s      INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS shared_discoveries (
-    object_key    TEXT PRIMARY KEY,
-    unid_code     TEXT NOT NULL,
-    true_name     TEXT NOT NULL,
-    discovered_by TEXT NOT NULL,
-    discovered_at INTEGER NOT NULL
+    object_key     TEXT PRIMARY KEY,
+    unid_code      TEXT NOT NULL,
+    true_name      TEXT NOT NULL,
+    discovered_by  TEXT NOT NULL,
+    discovered_at  INTEGER NOT NULL,
+    bonus_usd      INTEGER NOT NULL DEFAULT 150000,
+    spectral_class TEXT NOT NULL DEFAULT '',
+    parent_body    TEXT NOT NULL DEFAULT 'Sun'
+);
+CREATE TABLE IF NOT EXISTS shared_relay_tolls (
+    toll_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_key       TEXT NOT NULL UNIQUE,
+    payer_agency      TEXT NOT NULL,
+    owner_agency      TEXT NOT NULL,
+    relay_sync_key    TEXT NOT NULL,
+    relay_designation TEXT NOT NULL,
+    op_kind           TEXT NOT NULL,
+    amount_usd        INTEGER NOT NULL,
+    created_s         INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS shared_events (
     seq        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -298,26 +326,57 @@ CREATE TABLE IF NOT EXISTS shared_requests (
     response_json TEXT NOT NULL,
     created_at    INTEGER NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_shared_tolls_payer_time ON shared_relay_tolls(payer_agency, created_s);
+CREATE INDEX IF NOT EXISTS idx_shared_tolls_owner      ON shared_relay_tolls(owner_agency);
 `
     if ok, _ := sql_exec(s.api, s.db, schema); !ok {
         return .Schema_Failed
     }
+    // Safe idempotent migrations for existing v4 CT 101 databases (ignore duplicate-column errors).
+    migrations := [?]string{
+        "ALTER TABLE shared_agencies ADD COLUMN discoveries_count INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE shared_agencies ADD COLUMN tolls_earned_usd INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE shared_agencies ADD COLUMN tolls_paid_usd INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE shared_agencies ADD COLUMN pending_tolls_usd INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE shared_agencies ADD COLUMN relays_online INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE shared_agencies ADD COLUMN fleet_count INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE shared_discoveries ADD COLUMN bonus_usd INTEGER NOT NULL DEFAULT 150000;",
+        "ALTER TABLE shared_discoveries ADD COLUMN spectral_class TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE shared_discoveries ADD COLUMN parent_body TEXT NOT NULL DEFAULT 'Sun';",
+    }
+    for m in migrations {
+        _, _ = sql_exec(s.api, s.db, m)
+    }
     return .None
 }
 
-shared_universe_state_json :: proc(s: ^Station_Store, now_s: i64, allocator := context.temp_allocator) -> (int, string, Store_Error) {
+shared_universe_state_json :: proc(s: ^Station_Store, now_s: i64, agency_filter := "", allocator := context.temp_allocator) -> (int, string, Store_Error) {
     if err := shared_universe_ensure_schema(s); err != .None {
         return 500, strings.clone(`{"error":"schema_failed"}`, allocator), err
     }
     sync.mutex_lock(&s.mu)
     defer sync.mutex_unlock(&s.mu)
 
+    my_pending_tolls: i64 = 0
+    if len(agency_filter) > 0 {
+        if st_p, ok_p := sql_prepare(s.api, s.db, "SELECT pending_tolls_usd FROM shared_agencies WHERE agency_id = ?"); ok_p {
+            sql_bind_str(s.api, st_p, 1, agency_filter)
+            if s.api.step(st_p) == SQLITE_ROW {
+                my_pending_tolls = s.api.column_int64(st_p, 0)
+            }
+            _ = s.api.finalize(st_p)
+        }
+    }
+
     b: strings.Builder
     strings.builder_init(&b, allocator)
-    fmt.sbprintf(&b, `{{"ok":true,"serverTimeS":%d,"agencies":[`, now_s)
+    fmt.sbprintf(&b, `{{"ok":true,"version":"%s","serverTimeS":%d,"my_pending_tolls_usd":%d,"agencies":[`,
+        ORBIT_VERSION, now_s, my_pending_tolls)
 
     first := true
-    if st, ok := sql_prepare(s.api, s.db, "SELECT agency_id, name, last_seen_s, funds_usd FROM shared_agencies ORDER BY last_seen_s DESC LIMIT 100"); ok {
+    if st, ok := sql_prepare(s.api, s.db,
+        `SELECT agency_id, name, last_seen_s, funds_usd, discoveries_count, tolls_earned_usd, tolls_paid_usd, pending_tolls_usd, relays_online, fleet_count
+         FROM shared_agencies ORDER BY last_seen_s DESC LIMIT 100`); ok {
         defer _ = s.api.finalize(st)
         for s.api.step(st) == SQLITE_ROW {
             if !first { strings.write_byte(&b, ',') }
@@ -326,8 +385,40 @@ shared_universe_state_json :: proc(s: ^Station_Store, now_s: i64, allocator := c
             nm  := sql_col_str(s.api, st, 1, context.temp_allocator)
             ls  := s.api.column_int64(st, 2)
             fn  := s.api.column_int64(st, 3)
-            fmt.sbprintf(&b, `{{"agency_id":"%s","name":"%s","last_seen_s":%d,"funds_usd":%d}}`,
-                json_escape(aid), json_escape(nm), ls, fn)
+            dc  := s.api.column_int64(st, 4)
+            te  := s.api.column_int64(st, 5)
+            tp  := s.api.column_int64(st, 6)
+            pt  := s.api.column_int64(st, 7)
+            ro  := s.api.column_int64(st, 8)
+            fc  := s.api.column_int64(st, 9)
+            fmt.sbprintf(&b,
+                `{{"agency_id":"%s","name":"%s","last_seen_s":%d,"funds_usd":%d,"discoveries_count":%d,"tolls_earned_usd":%d,"tolls_paid_usd":%d,"pending_tolls_usd":%d,"relays_online":%d,"fleet_count":%d}}`,
+                json_escape(aid), json_escape(nm), ls, fn, dc, te, tp, pt, ro, fc)
+        }
+    }
+
+    strings.write_string(&b, `],"leaderboard":[`)
+    first = true
+    if st, ok := sql_prepare(s.api, s.db,
+        `SELECT agency_id, name, discoveries_count, relays_online, tolls_earned_usd, fleet_count,
+                (discoveries_count * 250000 + tolls_earned_usd + relays_online * 150000 + fleet_count * 25000) AS score
+         FROM shared_agencies
+         ORDER BY score DESC, discoveries_count DESC, tolls_earned_usd DESC, last_seen_s DESC
+         LIMIT 25`); ok {
+        defer _ = s.api.finalize(st)
+        for s.api.step(st) == SQLITE_ROW {
+            if !first { strings.write_byte(&b, ',') }
+            first = false
+            aid := sql_col_str(s.api, st, 0, context.temp_allocator)
+            nm  := sql_col_str(s.api, st, 1, context.temp_allocator)
+            dc  := s.api.column_int64(st, 2)
+            ro  := s.api.column_int64(st, 3)
+            te  := s.api.column_int64(st, 4)
+            fc  := s.api.column_int64(st, 5)
+            sc  := s.api.column_int64(st, 6)
+            fmt.sbprintf(&b,
+                `{{"agency_id":"%s","name":"%s","discoveries_count":%d,"relays_online":%d,"tolls_earned_usd":%d,"fleet_count":%d,"score":%d}}`,
+                json_escape(aid), json_escape(nm), dc, ro, te, fc, sc)
         }
     }
 
@@ -365,7 +456,7 @@ shared_universe_state_json :: proc(s: ^Station_Store, now_s: i64, allocator := c
     strings.write_string(&b, `],"discoveries":[`)
     first = true
     if st, ok := sql_prepare(s.api, s.db,
-        "SELECT object_key, unid_code, true_name, discovered_by, discovered_at FROM shared_discoveries ORDER BY discovered_at DESC LIMIT 300"); ok {
+        "SELECT object_key, unid_code, true_name, discovered_by, discovered_at, bonus_usd, spectral_class, parent_body FROM shared_discoveries ORDER BY discovered_at DESC LIMIT 300"); ok {
         defer _ = s.api.finalize(st)
         for s.api.step(st) == SQLITE_ROW {
             if !first { strings.write_byte(&b, ',') }
@@ -375,8 +466,34 @@ shared_universe_state_json :: proc(s: ^Station_Store, now_s: i64, allocator := c
             tn   := sql_col_str(s.api, st, 2, context.temp_allocator)
             by   := sql_col_str(s.api, st, 3, context.temp_allocator)
             at   := s.api.column_int64(st, 4)
-            fmt.sbprintf(&b, `{{"object_key":"%s","unid_code":"%s","true_name":"%s","discovered_by":"%s","discovered_at":%d}}`,
-                json_escape(okey), json_escape(uc), json_escape(tn), json_escape(by), at)
+            bon  := s.api.column_int64(st, 5)
+            sp   := sql_col_str(s.api, st, 6, context.temp_allocator)
+            pb   := sql_col_str(s.api, st, 7, context.temp_allocator)
+            fmt.sbprintf(&b,
+                `{{"object_key":"%s","unid_code":"%s","true_name":"%s","discovered_by":"%s","discovered_at":%d,"bonus_usd":%d,"spectral_class":"%s","parent_body":"%s"}}`,
+                json_escape(okey), json_escape(uc), json_escape(tn), json_escape(by), at, bon, json_escape(sp), json_escape(pb))
+        }
+    }
+
+    strings.write_string(&b, `],"tolls":[`)
+    first = true
+    if st, ok := sql_prepare(s.api, s.db,
+        "SELECT toll_id, payer_agency, owner_agency, relay_sync_key, relay_designation, op_kind, amount_usd, created_s FROM shared_relay_tolls ORDER BY toll_id DESC LIMIT 40"); ok {
+        defer _ = s.api.finalize(st)
+        for s.api.step(st) == SQLITE_ROW {
+            if !first { strings.write_byte(&b, ',') }
+            first = false
+            tid  := s.api.column_int64(st, 0)
+            pay  := sql_col_str(s.api, st, 1, context.temp_allocator)
+            own  := sql_col_str(s.api, st, 2, context.temp_allocator)
+            rsk  := sql_col_str(s.api, st, 3, context.temp_allocator)
+            rdes := sql_col_str(s.api, st, 4, context.temp_allocator)
+            opk  := sql_col_str(s.api, st, 5, context.temp_allocator)
+            amt  := s.api.column_int64(st, 6)
+            crs  := s.api.column_int64(st, 7)
+            fmt.sbprintf(&b,
+                `{{"toll_id":%d,"payer_agency":"%s","owner_agency":"%s","relay_sync_key":"%s","relay_designation":"%s","op_kind":"%s","amount_usd":%d,"created_s":%d}}`,
+                tid, json_escape(pay), json_escape(own), json_escape(rsk), json_escape(rdes), json_escape(opk), amt, crs)
         }
     }
 
@@ -417,23 +534,44 @@ shared_insert_event_locked :: proc(s: ^Station_Store, now_s: i64, kind, agency_i
     }
 }
 
+@(private)
+shared_refresh_agency_fleet_counts_locked :: proc(s: ^Station_Store, agency_id: string) {
+    if st, ok := sql_prepare(s.api, s.db,
+        `UPDATE shared_agencies
+         SET fleet_count   = (SELECT COUNT(*) FROM shared_objects WHERE owner_agency = ?),
+             relays_online = (SELECT COUNT(*) FROM shared_objects WHERE owner_agency = ? AND is_relay != 0)
+         WHERE agency_id = ?`); ok {
+        sql_bind_str(s.api, st, 1, agency_id)
+        sql_bind_str(s.api, st, 2, agency_id)
+        sql_bind_str(s.api, st, 3, agency_id)
+        _ = s.api.step(st)
+        _ = s.api.finalize(st)
+    }
+}
+
 shared_universe_apply_action :: proc(
     s: ^Station_Store,
     action, agency_id, request_key, body: string,
     now_s: i64,
     allocator := context.temp_allocator,
 ) -> (int, string, Store_Error) {
-    if len(action) == 0 || len(agency_id) == 0 {
-        return 400, strings.clone(`{"error":"action and agency_id required"}`, allocator), .Invalid_Argument
+    if len(action) == 0 || len(agency_id) == 0 || len(agency_id) > 48 {
+        return 400, strings.clone(`{"ok":false,"error":"action and valid agency_id required"}`, allocator), .Invalid_Argument
     }
     if err := shared_universe_ensure_schema(s); err != .None {
-        return 500, strings.clone(`{"error":"schema_failed"}`, allocator), err
+        return 500, strings.clone(`{"ok":false,"error":"schema_failed"}`, allocator), err
     }
 
     sync.mutex_lock(&s.mu)
     defer sync.mutex_unlock(&s.mu)
 
-    // Idempotency check if request_key supplied
+    if ok_b, _ := sql_exec(s.api, s.db, "BEGIN IMMEDIATE"); !ok_b {
+        return 500, strings.clone(`{"ok":false,"error":"db_busy"}`, allocator), .IO_Error
+    }
+    committed := false
+    defer if !committed { _, _ = sql_exec(s.api, s.db, "ROLLBACK") }
+
+    // Atomic idempotency check inside BEGIN IMMEDIATE so concurrent retries with the same request_key never double-apply!
     if len(request_key) > 0 {
         if st, ok := sql_prepare(s.api, s.db, "SELECT status_code, response_json FROM shared_requests WHERE request_key = ?"); ok {
             sql_bind_str(s.api, st, 1, request_key)
@@ -441,46 +579,66 @@ shared_universe_apply_action :: proc(
                 code := int(s.api.column_int(st, 0))
                 resp := sql_col_str(s.api, st, 1, allocator)
                 _ = s.api.finalize(st)
+                _, _ = sql_exec(s.api, s.db, "COMMIT")
+                committed = true
                 return code, resp, .None
             }
             _ = s.api.finalize(st)
         }
     }
 
-    if ok_b, _ := sql_exec(s.api, s.db, "BEGIN IMMEDIATE"); !ok_b {
-        return 500, strings.clone(`{"error":"db_busy"}`, allocator), .IO_Error
-    }
-    committed := false
-    defer if !committed { _, _ = sql_exec(s.api, s.db, "ROLLBACK") }
-
-    // Always heartbeat agency row
+    // Always heartbeat agency row (preserves discoveries_count, tolls_earned_usd, pending_tolls_usd, name & funds when omitted!)
     ag_name, has_name := json_extract_string(body, "name")
-    if !has_name || len(ag_name) == 0 { ag_name = agency_id }
+    has_real_name := has_name && len(ag_name) > 0
+    if !has_real_name { ag_name = agency_id }
+    if len(ag_name) > 64 { ag_name = ag_name[:64] }
     funds, has_funds := json_extract_i64(body, "funds_usd")
-    if !has_funds { funds = 18_000_000 }
+    if !has_funds { funds = 4_500_000 }
     if st_ag, ok_ag := sql_prepare(s.api, s.db,
-        "INSERT INTO shared_agencies (agency_id, name, last_seen_s, funds_usd) VALUES (?, ?, ?, ?) ON CONFLICT(agency_id) DO UPDATE SET name=excluded.name, last_seen_s=excluded.last_seen_s, funds_usd=excluded.funds_usd"); ok_ag {
+        `INSERT INTO shared_agencies (agency_id, name, last_seen_s, funds_usd) VALUES (?, ?, ?, ?)
+         ON CONFLICT(agency_id) DO UPDATE SET
+            name = CASE WHEN ? != 0 THEN excluded.name ELSE shared_agencies.name END,
+            last_seen_s = excluded.last_seen_s,
+            funds_usd = CASE WHEN ? != 0 THEN excluded.funds_usd ELSE shared_agencies.funds_usd END`); ok_ag {
         sql_bind_str(s.api, st_ag, 1, agency_id)
         sql_bind_str(s.api, st_ag, 2, ag_name)
         _ = s.api.bind_int64(st_ag, 3, now_s)
         _ = s.api.bind_int64(st_ag, 4, funds)
+        _ = s.api.bind_int(st_ag, 5, has_real_name ? 1 : 0)
+        _ = s.api.bind_int(st_ag, 6, has_funds ? 1 : 0)
         _ = s.api.step(st_ag)
         _ = s.api.finalize(st_ag)
     }
 
     status := 200
     resp_json := ""
+    cache_request := true
 
     switch action {
     case "register_agency":
-        resp_json = fmt.aprintf(`{{"ok":true,"action":"register_agency","agency_id":"%s","serverTimeS":%d}}`,
-            json_escape(agency_id), now_s, allocator = allocator)
+        pending_t: i64 = 0
+        earned_t: i64 = 0
+        disc_c: i64 = 0
+        if st_q, ok_q := sql_prepare(s.api, s.db,
+            "SELECT pending_tolls_usd, tolls_earned_usd, discoveries_count FROM shared_agencies WHERE agency_id = ?"); ok_q {
+            sql_bind_str(s.api, st_q, 1, agency_id)
+            if s.api.step(st_q) == SQLITE_ROW {
+                pending_t = s.api.column_int64(st_q, 0)
+                earned_t  = s.api.column_int64(st_q, 1)
+                disc_c    = s.api.column_int64(st_q, 2)
+            }
+            _ = s.api.finalize(st_q)
+        }
+        resp_json = fmt.aprintf(
+            `{{"ok":true,"action":"register_agency","agency_id":"%s","pending_tolls_usd":%d,"tolls_earned_usd":%d,"discoveries_count":%d,"serverTimeS":%d}}`,
+            json_escape(agency_id), pending_t, earned_t, disc_c, now_s, allocator = allocator)
 
     case "sync_craft", "deploy_relay":
         des, ok_d := json_extract_string(body, "designation")
         if !ok_d || len(des) == 0 {
-            return 400, strings.clone(`{"error":"designation required"}`, allocator), .Invalid_Argument
+            return 400, strings.clone(`{"ok":false,"error":"designation required"}`, allocator), .Invalid_Argument
         }
+        if len(des) > 48 { des = des[:48] }
         sync_key, has_sk := json_extract_string(body, "sync_key")
         if !has_sk || len(sync_key) == 0 {
             sync_key = fmt.tprintf("%s:%s", agency_id, des)
@@ -490,8 +648,9 @@ shared_universe_apply_action :: proc(
         parent, has_p := json_extract_string(body, "parent")
         if !has_p || len(parent) == 0 { parent = "Earth" }
         a_km, has_a := json_extract_f64(body, "a_km")
-        if !has_a || a_km <= 0 { a_km = 7000.0 }
+        if !has_a || a_km <= 100.0 { a_km = 7000.0 }
         ecc, _ := json_extract_f64(body, "e")
+        ecc = clamp(ecc, 0.0, 0.99)
         inc, _ := json_extract_f64(body, "i_rad")
         lan, _ := json_extract_f64(body, "lan_rad")
         argp, _ := json_extract_f64(body, "argp_rad")
@@ -502,6 +661,7 @@ shared_universe_apply_action :: proc(
         is_relay := action == "deploy_relay" || (has_rel && rel_i != 0)
         disc, has_disc := json_extract_f64(body, "relay_disc")
         if !has_disc { disc = is_relay ? 28.0 : 0.0 }
+        disc = clamp(disc, 0.0, 45.0)
         dv_ms, _ := json_extract_f64(body, "dv_ms")
 
         existed := false
@@ -534,76 +694,232 @@ shared_universe_apply_action :: proc(
             _ = s.api.step(st_o)
             _ = s.api.finalize(st_o)
         }
-        if action == "deploy_relay" || (!existed && is_relay) {
+        shared_refresh_agency_fleet_counts_locked(s, agency_id)
+
+        if !existed && is_relay {
             shared_insert_event_locked(s, now_s, "RELAY", agency_id,
-                fmt.tprintf("%s brought relay %s online (%s, %.0f%% savings)", agency_id, des, parent, disc),
-                fmt.tprintf("Shared deep-space relay transponder synchronized across the 0RB1T network."))
+                fmt.tprintf("@%s brought public relay %s online (%s, %.0f%% DSN savings)", agency_id, des, parent, disc),
+                "Shared deep-space relay transponder live across Shared Sky — cross-agency routing & passive tolls enabled.")
         } else if !existed {
             shared_insert_event_locked(s, now_s, "RIVAL", agency_id,
-                fmt.tprintf("%s launched %s into %s orbit", agency_id, des, parent),
+                fmt.tprintf("@%s launched %s into %s orbit", agency_id, des, parent),
                 fmt.tprintf("Live telemetry beacon synced (a=%.0f km, e=%.3f).", a_km, ecc))
         }
-        resp_json = fmt.aprintf(`{{"ok":true,"action":"%s","sync_key":"%s","is_relay":%s}}`,
-            json_escape(action), json_escape(sync_key), is_relay ? "true" : "false", allocator = allocator)
+        resp_json = fmt.aprintf(`{{"ok":true,"action":"%s","sync_key":"%s","is_relay":%s,"relay_disc":%.2f}}`,
+            json_escape(action), json_escape(sync_key), is_relay ? "true" : "false", disc, allocator = allocator)
 
     case "claim_discovery":
         okey, ok_k := json_extract_string(body, "object_key")
-        if !ok_k || len(okey) == 0 {
-            return 400, strings.clone(`{"error":"object_key required"}`, allocator), .Invalid_Argument
+        if !ok_k || len(okey) == 0 || len(okey) > 64 {
+            return 400, strings.clone(`{"ok":false,"error":"object_key required"}`, allocator), .Invalid_Argument
         }
         uc, has_u := json_extract_string(body, "unid_code")
         if !has_u || len(uc) == 0 { uc = okey }
         tn, has_t := json_extract_string(body, "true_name")
         if !has_t || len(tn) == 0 { tn = uc }
+        sp_cls, _ := json_extract_string(body, "spectral_class")
+        par_b, has_pb := json_extract_string(body, "parent_body")
+        if !has_pb || len(par_b) == 0 { par_b = "Sun" }
 
         existing_owner := ""
-        if st_f, ok_f := sql_prepare(s.api, s.db, "SELECT discovered_by FROM shared_discoveries WHERE object_key = ?"); ok_f {
+        existing_at: i64 = 0
+        if st_f, ok_f := sql_prepare(s.api, s.db, "SELECT discovered_by, discovered_at FROM shared_discoveries WHERE object_key = ?"); ok_f {
             sql_bind_str(s.api, st_f, 1, okey)
             if s.api.step(st_f) == SQLITE_ROW {
                 existing_owner = sql_col_str(s.api, st_f, 0, context.temp_allocator)
+                existing_at    = s.api.column_int64(st_f, 1)
             }
             _ = s.api.finalize(st_f)
         }
 
         claimed := false
         owner := existing_owner
+        bonus: i64 = 0
+        disc_at := existing_at
         if len(existing_owner) == 0 {
             if st_i, ok_i := sql_prepare(s.api, s.db,
-                "INSERT OR IGNORE INTO shared_discoveries (object_key, unid_code, true_name, discovered_by, discovered_at) VALUES (?, ?, ?, ?, ?)"); ok_i {
+                "INSERT OR IGNORE INTO shared_discoveries (object_key, unid_code, true_name, discovered_by, discovered_at, bonus_usd, spectral_class, parent_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"); ok_i {
                 sql_bind_str(s.api, st_i, 1, okey)
                 sql_bind_str(s.api, st_i, 2, uc)
                 sql_bind_str(s.api, st_i, 3, tn)
                 sql_bind_str(s.api, st_i, 4, agency_id)
                 _ = s.api.bind_int64(st_i, 5, now_s)
+                _ = s.api.bind_int64(st_i, 6, SHARED_FIRST_DISCOVERY_BONUS_USD)
+                sql_bind_str(s.api, st_i, 7, sp_cls)
+                sql_bind_str(s.api, st_i, 8, par_b)
                 _ = s.api.step(st_i)
                 _ = s.api.finalize(st_i)
             }
+            if st_u, ok_u := sql_prepare(s.api, s.db,
+                "UPDATE shared_agencies SET discoveries_count = discoveries_count + 1 WHERE agency_id = ?"); ok_u {
+                sql_bind_str(s.api, st_u, 1, agency_id)
+                _ = s.api.step(st_u)
+                _ = s.api.finalize(st_u)
+            }
             claimed = true
             owner = agency_id
+            bonus = SHARED_FIRST_DISCOVERY_BONUS_USD
+            disc_at = now_s
             shared_insert_event_locked(s, now_s, "DISCOVERY", agency_id,
-                fmt.tprintf("%s claimed first discovery on %s (%s)", agency_id, uc, tn),
-                "Shared catalog discovery priority locked across all participating stations.")
+                fmt.tprintf("FIRST OBSERVED BY @%s: %s (%s)", agency_id, uc, tn),
+                fmt.tprintf("Permanent Shared Sky discovery credit locked (+$%dk First-Discovery Bonus).", bonus / 1000))
         }
-        resp_json = fmt.aprintf(`{{"ok":true,"action":"claim_discovery","object_key":"%s","claimed":%s,"owner":"%s"}}`,
-            json_escape(okey), claimed ? "true" : "false", json_escape(owner), allocator = allocator)
+        resp_json = fmt.aprintf(
+            `{{"ok":true,"action":"claim_discovery","object_key":"%s","claimed":%s,"owner":"%s","discovered_at":%d,"bonus_usd":%d}}`,
+            json_escape(okey), claimed ? "true" : "false", json_escape(owner), disc_at, bonus, allocator = allocator)
+
+    case "pay_relay_toll":
+        if len(request_key) == 0 {
+            return 400, strings.clone(`{"ok":false,"error":"request_key_required","message":"Idempotent request_key required for relay tolls."}`, allocator), .Invalid_Argument
+        }
+        rsk, ok_rsk := json_extract_string(body, "relay_sync_key")
+        amt, ok_amt := json_extract_i64(body, "amount_usd")
+        op_kind, has_op := json_extract_string(body, "op_kind")
+        if !has_op || len(op_kind) == 0 { op_kind = "RELAY_ROUTING" }
+        if len(op_kind) > 32 { op_kind = op_kind[:32] }
+
+        if !ok_rsk || len(rsk) == 0 {
+            return 400, strings.clone(`{"ok":false,"error":"relay_sync_key_required"}`, allocator), .Invalid_Argument
+        }
+        if !ok_amt || amt < SHARED_TOLL_MIN_USD || amt > SHARED_TOLL_MAX_USD {
+            return 400, strings.clone(`{"ok":false,"error":"invalid_toll_amount","message":"Toll must be between $1,000 and $250,000."}`, allocator), .Invalid_Argument
+        }
+
+        // Verify relay exists & is public
+        owner_ag := ""
+        relay_des := ""
+        found_relay := false
+        if st_rl, ok_rl := sql_prepare(s.api, s.db,
+            "SELECT owner_agency, designation FROM shared_objects WHERE sync_key = ? AND is_relay != 0"); ok_rl {
+            sql_bind_str(s.api, st_rl, 1, rsk)
+            if s.api.step(st_rl) == SQLITE_ROW {
+                found_relay = true
+                owner_ag  = sql_col_str(s.api, st_rl, 0, context.temp_allocator)
+                relay_des = sql_col_str(s.api, st_rl, 1, context.temp_allocator)
+            }
+            _ = s.api.finalize(st_rl)
+        }
+        if !found_relay {
+            status = 404
+            resp_json = strings.clone(`{"ok":false,"error":"relay_not_found"}`, allocator)
+            break
+        }
+        // Reject self-tolls cleanly (case-insensitive)
+        if strings.equal_fold(owner_ag, agency_id) {
+            status = 400
+            resp_json = strings.clone(`{"ok":false,"error":"self_toll_rejected","message":"Cannot pay relay tolls to your own agency."}`, allocator)
+            break
+        }
+        // Per-payer rolling rate limit (anti-spam / wash-trading guard)
+        recent_cnt := 0
+        if st_cnt, ok_cnt := sql_prepare(s.api, s.db,
+            "SELECT COUNT(*) FROM shared_relay_tolls WHERE payer_agency = ? AND created_s > ?"); ok_cnt {
+            sql_bind_str(s.api, st_cnt, 1, agency_id)
+            _ = s.api.bind_int64(st_cnt, 2, now_s - SHARED_TOLL_RATE_WINDOW_S)
+            if s.api.step(st_cnt) == SQLITE_ROW {
+                recent_cnt = int(s.api.column_int(st_cnt, 0))
+            }
+            _ = s.api.finalize(st_cnt)
+        }
+        if recent_cnt >= SHARED_TOLL_RATE_LIMIT_MAX {
+            status = 429
+            cache_request = false
+            resp_json = strings.clone(`{"ok":false,"error":"toll_rate_limited","message":"Relay toll rate limit reached; retry shortly."}`, allocator)
+            break
+        }
+
+        // Record toll row + atomically credit owner & debit payer ledger
+        toll_id: i64 = 0
+        if st_ins, ok_ins := sql_prepare(s.api, s.db,
+            `INSERT INTO shared_relay_tolls (request_key, payer_agency, owner_agency, relay_sync_key, relay_designation, op_kind, amount_usd, created_s)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`); ok_ins {
+            sql_bind_str(s.api, st_ins, 1, request_key)
+            sql_bind_str(s.api, st_ins, 2, agency_id)
+            sql_bind_str(s.api, st_ins, 3, owner_ag)
+            sql_bind_str(s.api, st_ins, 4, rsk)
+            sql_bind_str(s.api, st_ins, 5, relay_des)
+            sql_bind_str(s.api, st_ins, 6, op_kind)
+            _ = s.api.bind_int64(st_ins, 7, amt)
+            _ = s.api.bind_int64(st_ins, 8, now_s)
+            rc_t := s.api.step(st_ins)
+            _ = s.api.finalize(st_ins)
+            if rc_t != SQLITE_DONE {
+                return 500, strings.clone(`{"ok":false,"error":"toll_write_failed"}`, allocator), .IO_Error
+            }
+            toll_id = s.api.last_insert_rowid(s.db)
+        }
+
+        // Ensure owner agency exists, then credit tolls_earned_usd + pending_tolls_usd
+        if st_own, ok_own := sql_prepare(s.api, s.db,
+            `INSERT INTO shared_agencies (agency_id, name, last_seen_s, funds_usd, tolls_earned_usd, pending_tolls_usd)
+             VALUES (?, ?, ?, 4500000, ?, ?)
+             ON CONFLICT(agency_id) DO UPDATE SET
+                tolls_earned_usd = tolls_earned_usd + excluded.tolls_earned_usd,
+                pending_tolls_usd = pending_tolls_usd + excluded.pending_tolls_usd`); ok_own {
+            sql_bind_str(s.api, st_own, 1, owner_ag)
+            sql_bind_str(s.api, st_own, 2, owner_ag)
+            _ = s.api.bind_int64(st_own, 3, now_s)
+            _ = s.api.bind_int64(st_own, 4, amt)
+            _ = s.api.bind_int64(st_own, 5, amt)
+            _ = s.api.step(st_own)
+            _ = s.api.finalize(st_own)
+        }
+        if st_pay, ok_pay := sql_prepare(s.api, s.db,
+            "UPDATE shared_agencies SET tolls_paid_usd = tolls_paid_usd + ? WHERE agency_id = ?"); ok_pay {
+            _ = s.api.bind_int64(st_pay, 1, amt)
+            sql_bind_str(s.api, st_pay, 2, agency_id)
+            _ = s.api.step(st_pay)
+            _ = s.api.finalize(st_pay)
+        }
+
+        shared_insert_event_locked(s, now_s, "TOLL", agency_id,
+            fmt.tprintf("@%s routed via @%s's %s (+$%dk toll)", agency_id, owner_ag, relay_des, amt / 1000),
+            fmt.tprintf("Cross-agency %s traffic credited to @%s pending relay balance.", op_kind, owner_ag))
+
+        resp_json = fmt.aprintf(
+            `{{"ok":true,"action":"pay_relay_toll","toll_id":%d,"payer":"%s","owner":"%s","relay":"%s","amount_usd":%d}}`,
+            toll_id, json_escape(agency_id), json_escape(owner_ag), json_escape(relay_des), amt, allocator = allocator)
+
+    case "claim_pending_tolls":
+        pending_amt: i64 = 0
+        if st_q, ok_q := sql_prepare(s.api, s.db, "SELECT pending_tolls_usd FROM shared_agencies WHERE agency_id = ?"); ok_q {
+            sql_bind_str(s.api, st_q, 1, agency_id)
+            if s.api.step(st_q) == SQLITE_ROW {
+                pending_amt = s.api.column_int64(st_q, 0)
+            }
+            _ = s.api.finalize(st_q)
+        }
+        if pending_amt > 0 {
+            if st_z, ok_z := sql_prepare(s.api, s.db, "UPDATE shared_agencies SET pending_tolls_usd = 0 WHERE agency_id = ?"); ok_z {
+                sql_bind_str(s.api, st_z, 1, agency_id)
+                _ = s.api.step(st_z)
+                _ = s.api.finalize(st_z)
+            }
+        }
+        resp_json = fmt.aprintf(
+            `{{"ok":true,"action":"claim_pending_tolls","agency_id":"%s","claimed_usd":%d,"serverTimeS":%d}}`,
+            json_escape(agency_id), pending_amt, now_s, allocator = allocator)
 
     case "broadcast_event":
         hl, ok_h := json_extract_string(body, "headline")
         if !ok_h || len(hl) == 0 {
-            return 400, strings.clone(`{"error":"headline required"}`, allocator), .Invalid_Argument
+            return 400, strings.clone(`{"ok":false,"error":"headline required"}`, allocator), .Invalid_Argument
         }
+        if len(hl) > 160 { hl = hl[:160] }
         dt, _ := json_extract_string(body, "detail")
+        if len(dt) > 320 { dt = dt[:320] }
         ek, has_ek := json_extract_string(body, "kind")
         if !has_ek || len(ek) == 0 { ek = "RIVAL" }
+        if len(ek) > 24 { ek = ek[:24] }
         shared_insert_event_locked(s, now_s, ek, agency_id, hl, dt)
-        resp_json = fmt.aprintf(`{{"ok":true,"action":"broadcast_event","agency_id":"%s"}}`,
-            json_escape(agency_id), allocator = allocator)
+        resp_json = fmt.aprintf(`{{"ok":true,"action":"broadcast_event","agency_id":"%s","kind":"%s"}}`,
+            json_escape(agency_id), json_escape(ek), allocator = allocator)
 
     case:
-        return 400, strings.clone(`{"error":"unknown_action"}`, allocator), .Invalid_Argument
+        return 400, strings.clone(`{"ok":false,"error":"unknown_action"}`, allocator), .Invalid_Argument
     }
 
-    if len(request_key) > 0 {
+    if cache_request && len(request_key) > 0 {
         if st_r, ok_r := sql_prepare(s.api, s.db,
             "INSERT OR REPLACE INTO shared_requests (request_key, status_code, response_json, created_at) VALUES (?, ?, ?, ?)"); ok_r {
             sql_bind_str(s.api, st_r, 1, request_key)
@@ -617,7 +933,7 @@ shared_universe_apply_action :: proc(
 
     if ok_cm, _ := sql_exec(s.api, s.db, "COMMIT"); !ok_cm {
         delete(resp_json, allocator)
-        return 500, strings.clone(`{"error":"commit_failed"}`, allocator), .IO_Error
+        return 500, strings.clone(`{"ok":false,"error":"commit_failed"}`, allocator), .IO_Error
     }
     committed = true
     return status, resp_json, .None

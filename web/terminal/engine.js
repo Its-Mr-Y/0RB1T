@@ -3,7 +3,7 @@
 (function (global) {
   "use strict";
 
-  const VERSION = "v4"; const VERSION_NUM = 4;
+  const VERSION = "v5"; const VERSION_NUM = 5;
   const AU_KM = 149597870.7;
   const C_KM_S = 299792.458;
   const G0 = 9.80665;

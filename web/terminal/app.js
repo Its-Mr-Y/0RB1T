@@ -3,6 +3,7 @@
   "use strict";
   const E = window.OrbitEngine;
   const P = window.OrbitPhysics || null;
+  const RS = window.OrbitRealSky || null;
   const V3 = window.OrbitViewport3D;
   const A = window.OrbitAudio || {
     isOn: () => false, setEnabled: () => false, toggle: () => false, playClick: () => {},
@@ -230,12 +231,27 @@
     try { localStorage.setItem(SURFACE_KEY, ui.surfaceMode); } catch (_) {}
   }
 
+  function detectDefaultSharedApi() {
+    if (window.ORBIT_STANDALONE) return "";
+    const h = (location && location.hostname || "").toLowerCase();
+    if (h === "0rb1t.mr-y.dev" || h === "localhost" || h === "127.0.0.1") {
+      return location.origin;
+    }
+    return "https://0rb1t.mr-y.dev";
+  }
+
   function loadMpConfig() {
     try {
       const r = JSON.parse(localStorage.getItem(MP_KEY) || "null");
-      if (r && typeof r === "object") return r;
+      if (r && typeof r === "object") {
+        return {
+          url: window.ORBIT_STANDALONE ? "" : (r.url || detectDefaultSharedApi()),
+          callsign: r.callsign || stInit.agency.id || "POS-ALPHA",
+          connected: window.ORBIT_STANDALONE ? false : Boolean(r.connected),
+        };
+      }
     } catch (_) {}
-    return { url: "", callsign: stInit.agency.id || "POS-ALPHA", connected: false };
+    return { url: detectDefaultSharedApi(), callsign: stInit.agency.id || "POS-ALPHA", connected: false };
   }
   function saveMpConfig() {
     try { localStorage.setItem(MP_KEY, JSON.stringify({ url: ui.mp.url, callsign: ui.mp.callsign, connected: ui.mp.connected })); } catch (_) {}
@@ -259,6 +275,7 @@
     lastOpsSub: "flight",
     lastRecSub: "catlog",
     selectedObjId: wren.id,
+    selectedRealId: null,
     selectedProbeId: wren.id,
     selectedOpKind: null,
     opMode: "standard",             // "standard" | "deep"
@@ -287,11 +304,16 @@
     wl: loadWatchlistPrefs(),
     latestRewardCard: null,         // Shows unlocked dossier + payout after an op completes
     mp: {
-      url: mpInit.url || "",
+      url: mpInit.url || detectDefaultSharedApi(),
       callsign: stInit.agency.id || "POS-ALPHA",
-      connected: Boolean(mpInit.connected && mpInit.url),
-      status: mpInit.connected && mpInit.url ? "CONNECTING..." : "SOLO OFFLINE",
+      connected: Boolean(!window.ORBIT_STANDALONE && mpInit.connected && (mpInit.url || detectDefaultSharedApi())),
+      status: (!window.ORBIT_STANDALONE && mpInit.connected) ? "CONNECTING..." : "SOLO SANDBOX",
       agencies: [],
+      leaderboard: [],
+      discoveries: [],
+      tolls: [],
+      events: [],
+      pendingTollsUsd: 0,
       lastSyncMs: 0,
       seenRemoteSeq: 0,
     },
@@ -299,6 +321,7 @@
     msg: "Tap any object in 3D or pick a live opportunity from Shift B Watchlist.",
   };
   if (!ALL_APPS.some(a => a.id === ui.app)) ui.app = "track";
+  if (ui.mp.connected) { ui.st.clockPolicy = "MULTIPLAYER_REALTIME"; ui.timeRate = 1; }
 
   function markStep(key) {
     if (!ui.wl[key]) {
@@ -316,8 +339,25 @@
     renderAll();
   }
 
-  // ---- LIVE SHARED MULTIPLAYER UNIVERSE CLIENT ----
-  function mpBaseUrl() { return String(ui.mp.url || "").trim().replace(/\/+$/, ""); }
+  // ---- LIVE SHARED MULTIPLAYER UNIVERSE CLIENT (Pillar 1: Shared Sky) ----
+  function mpBaseUrl() {
+    if (window.ORBIT_STANDALONE) return "";
+    const raw = String(ui.mp.url || detectDefaultSharedApi() || "").trim().replace(/\/+$/, "");
+    return raw;
+  }
+
+  function syncAgencyCallsignFromAccount() {
+    if (!Acct || !Acct.getSession) return;
+    const sess = Acct.getSession();
+    if (!sess || !sess.handle) return;
+    const targetCs = String(sess.handle).trim().toUpperCase().slice(0, 24);
+    if (targetCs && targetCs !== ui.st.agency.id) {
+      const old = ui.st.agency.id;
+      ui.st.agency.id = targetCs;
+      ui.mp.callsign = targetCs;
+      for (const o of ui.st.objects) if (o.owner === old) o.owner = targetCs;
+    }
+  }
 
   async function mpPostAction(payload) {
     const base = mpBaseUrl();
@@ -332,8 +372,67 @@
           funds_usd: Math.round(ui.st.agency.funds),
         }, payload)),
       });
-      return res.ok ? await res.json() : null;
+      let data = null;
+      try { data = await res.json(); } catch (_) {}
+      return data ? Object.assign({ _status: res.status }, data) : null;
     } catch (_) { return null; }
+  }
+
+  async function mpPayRelayTollIfRemote(targetZone, opKind, savingsUsd, refId) {
+    if (!ui.mp.connected) return null;
+    const remoteRelays = ui.st.objects
+      .filter(o => o.alive && o.isRelay && o.remoteSyncKey && o.owner !== ui.st.agency.id && (o.orbit.parent === targetZone || o.orbit.parent === "Sun" || o.orbit.parent === "Earth"))
+      .sort((a, b) => ((b.orbit.parent === targetZone ? 100 : 0) + (b.relayDisc || 0)) - ((a.orbit.parent === targetZone ? 100 : 0) + (a.relayDisc || 0)));
+    const relay = remoteRelays[0];
+    if (!relay) return null;
+    const tollUsd = Math.max(5000, Math.min(45000, Math.round((savingsUsd > 0 ? savingsUsd * 0.25 : 12000))));
+    if (ui.st.agency.funds < tollUsd) return null;
+    const rkey = `toll-${ui.st.agency.id}-${relay.remoteSyncKey}-${refId || Date.now()}`;
+    const res = await mpPostAction({
+      action: "pay_relay_toll",
+      request_key: rkey,
+      relay_sync_key: relay.remoteSyncKey,
+      amount_usd: tollUsd,
+      op_kind: opKind || "RELAY_OP",
+    });
+    if (res && res.ok) {
+      ui.st.agency.funds -= tollUsd;
+      E.pushEvent(ui.st, ui.st.nowS, "RELAY", relay.id,
+        `Paid ${fmtMoney(tollUsd)} relay toll to @${relay.owner} (${relay.designation})`,
+        `Cross-agency ${opKind || "routing"} savings unlocked via Shared Sky public relay.`);
+      saveState();
+      return res;
+    }
+    return null;
+  }
+
+  async function mpClaimDiscovery(obj) {
+    if (!ui.mp.connected || !obj || obj.kind === "MOON" || obj.kind === "STN") return null;
+    const res = await mpPostAction({
+      action: "claim_discovery",
+      request_key: `disc-${ui.st.agency.id}-${obj.unid}`,
+      object_key: obj.unid,
+      unid_code: obj.unid,
+      true_name: obj.designation,
+      spectral_class: obj.spectral || "",
+      parent_body: obj.orbit?.parent || "Sun",
+    });
+    if (res && res.ok) {
+      obj.discoveredBy = res.owner || ui.st.agency.id;
+      if (res.claimed && res.bonus_usd > 0) {
+        ui.st.agency.funds += Number(res.bonus_usd);
+        ui.st.agency.scienceSold = (ui.st.agency.scienceSold || 0) + Number(res.bonus_usd);
+        E.pushEvent(ui.st, ui.st.nowS, "DISCOVERY", obj.id,
+          `★ FIRST OBSERVED BY @${obj.discoveredBy}: ${obj.designation} (+${fmtMoney(res.bonus_usd)})`,
+          "Server-authoritative Shared Sky first-discovery priority locked permanently.");
+        setMsg(`★ FIRST OBSERVED BY @${obj.discoveredBy}! Permanent Shared Sky credit +${fmtMoney(res.bonus_usd)} bonus.`);
+      } else if (!res.claimed && res.owner) {
+        setMsg(`${obj.designation} was already FIRST OBSERVED BY @${res.owner}.`);
+      }
+      saveState();
+      if (ui.app === "track") updateTrackInspector();
+    }
+    return res;
   }
 
   async function mpPushOwnFleet() {
@@ -352,18 +451,44 @@
 
   async function mpSyncNow(pushFleet = false) {
     const base = mpBaseUrl();
-    if (!base) { ui.mp.connected = false; ui.mp.status = "SOLO OFFLINE"; return false; }
+    if (!base || window.ORBIT_STANDALONE) { ui.mp.connected = false; ui.mp.status = "SOLO SANDBOX"; return false; }
+    syncAgencyCallsignFromAccount();
     try {
       const hRes = await fetch(`${base}/api/v1/universe/health`);
       if (!hRes.ok) throw new Error("health");
       await mpPostAction({ action: "register_agency" });
       if (pushFleet) await mpPushOwnFleet();
-      const sRes = await fetch(`${base}/api/v1/universe/state`);
+      const sRes = await fetch(`${base}/api/v1/universe/state?agency_id=${encodeURIComponent(ui.st.agency.id)}`);
       if (!sRes.ok) throw new Error("state");
       const data = await sRes.json();
       ui.mp.agencies = Array.isArray(data.agencies) ? data.agencies : [];
+      ui.mp.leaderboard = Array.isArray(data.leaderboard) ? data.leaderboard : [];
+      ui.mp.discoveries = Array.isArray(data.discoveries) ? data.discoveries : [];
+      ui.mp.tolls = Array.isArray(data.tolls) ? data.tolls : [];
+      ui.mp.events = Array.isArray(data.events) ? data.events : [];
+      ui.mp.pendingTollsUsd = Number(data.my_pending_tolls_usd || 0);
       ui.mp.lastSyncMs = Date.now();
-      ui.mp.status = `UPLINK ACTIVE · ${ui.mp.agencies.length} AGENC${ui.mp.agencies.length === 1 ? "Y" : "IES"}`;
+      ui.mp.status = `SHARED SKY · ${ui.mp.agencies.length} LIVE`;
+
+      // Automatically claim any passive cross-agency relay tolls accrued while online or offline!
+      if (ui.mp.pendingTollsUsd > 0) {
+        const cl = await mpPostAction({
+          action: "claim_pending_tolls",
+          request_key: `claim-tolls-${ui.st.agency.id}-${Math.floor(Date.now() / 1000)}-${ui.mp.pendingTollsUsd}`,
+        });
+        if (cl && cl.ok && Number(cl.claimed_usd) > 0) {
+          const amt = Number(cl.claimed_usd);
+          ui.st.agency.funds += amt;
+          ui.st.agency.relayTollRev = (ui.st.agency.relayTollRev || 0) + amt;
+          ui.st.agency.passiveRevenue = (ui.st.agency.passiveRevenue || 0) + amt;
+          ui.mp.pendingTollsUsd = 0;
+          A.playSignal();
+          E.pushEvent(ui.st, ui.st.nowS, "RELAY", 0,
+            `Received +${fmtMoney(amt)} in cross-agency public relay tolls!`,
+            "Other agencies routed deep-space ops through your Shared Sky relay constellation.");
+          setMsg(`+${fmtMoney(amt)} passive relay tolls credited from Shared Sky traffic!`);
+        }
+      }
 
       for (const ro of (Array.isArray(data.objects) ? data.objects : [])) {
         if (!ro.sync_key || ro.owner_agency === ui.st.agency.id || !E.BODIES[ro.parent]) continue;
@@ -390,24 +515,82 @@
           ui.st.knowledge[nid] = { level: 3, sigma: 1.5, obsCnt: 3, cat: true, lastObs: ui.st.nowS };
         }
       }
-      for (const rd of (Array.isArray(data.discoveries) ? data.discoveries : [])) {
-        const match = ui.st.objects.find(o => o.unid === rd.unid_code || o.designation === rd.true_name);
-        if (match && !match.discoveredBy) match.discoveredBy = rd.discovered_by;
+      for (const rd of ui.mp.discoveries) {
+        const match = ui.st.objects.find(o => o.unid === rd.unid_code || o.unid === rd.object_key || o.designation === rd.true_name);
+        if (match) match.discoveredBy = rd.discovered_by;
       }
-      for (const rev of (Array.isArray(data.events) ? data.events.slice().reverse() : [])) {
+      for (const rev of ui.mp.events.slice().reverse()) {
         if ((rev.seq || 0) <= ui.mp.seenRemoteSeq) continue;
         ui.mp.seenRemoteSeq = rev.seq;
         if (rev.agency_id === ui.st.agency.id) continue;
-        E.pushEvent(ui.st, ui.st.nowS, rev.kind || "RELAY", 0, `[LIVE NET] ${rev.headline}`, rev.detail || `Synced from ${rev.agency_id}`);
+        E.pushEvent(ui.st, ui.st.nowS, rev.kind || "RELAY", 0, `[SHARED SKY] ${rev.headline}`, rev.detail || `Synced from @${rev.agency_id}`);
       }
       saveState();
-      if (ui.app === "network" || ui.app === "archive") renderAll();
+      updateChrome(true);
+      if (ui.app === "network" || ui.app === "archive" || ui.app === "track") renderAll();
       return true;
     } catch (_) {
-      ui.mp.status = "UNREACHABLE (SOLO FALLBACK)";
+      ui.mp.status = "UPLINK OFFLINE (SOLO)";
+      updateChrome(true);
       if (ui.app === "network") renderAll();
       return false;
     }
+  }
+
+  async function toggleSharedSkyMode(forceOn) {
+    if (window.ORBIT_STANDALONE) return;
+    const enable = typeof forceOn === "boolean" ? forceOn : !ui.mp.connected;
+    if (enable) {
+      syncAgencyCallsignFromAccount();
+      if (!ui.mp.url) ui.mp.url = detectDefaultSharedApi();
+      ui.mp.connected = true;
+      ui.mp.status = "CONNECTING...";
+      ui.st.clockPolicy = "MULTIPLAYER_REALTIME";
+      ui.timeRate = 1;
+      ui.previewOffsetS = 0;
+      saveMpConfig(); saveState();
+      updateChrome(true);
+      setMsg(`Connecting Shared Sky (1:1 Live) as @${ui.st.agency.id}...`);
+      const ok = await mpSyncNow(true);
+      setMsg(ok
+        ? `SHARED SKY LIVE (1:1 clock): ${ui.mp.agencies.length} agency(s) online. First discoveries & public relay tolls active!`
+        : "Shared Sky server unreachable — staying ready to reconnect.");
+      renderAll();
+    } else {
+      ui.mp.connected = false;
+      ui.mp.status = "SOLO SANDBOX";
+      ui.st.clockPolicy = "SOLO_SANDBOX";
+      saveMpConfig(); saveState();
+      setMsg("Switched to SOLO SANDBOX (time warp & fast-forward unlocked).");
+      renderAll();
+    }
+  }
+
+  function selectRealSkyObj(realId) {
+    if (!RS) return;
+    const ro = RS.getById(realId);
+    if (!ro) return;
+    if (!RS.isActive()) RS.setMode("OVERLAY");
+    ui.selectedRealId = ro.id;
+    A.playClick();
+    if (ui.surfaceMode === "mission") renderMissionControl(document.getElementById("workspace"));
+    else if (ui.app !== "track") navigateTo("track");
+    else { updateTrackInspector(); updateQuickBar(); }
+    updateChrome(true);
+  }
+
+  function focusRealSkyObj(realId) {
+    if (!RS) return;
+    const ro = RS.getById(realId);
+    if (!ro) return;
+    if (!RS.isActive()) RS.setMode("OVERLAY");
+    ui.selectedRealId = ro.id;
+    V3.focusRealObject(ui.cam, ro);
+    A.playLock();
+    setMsg(`Following REAL SKY: ${ro.name} (${ro.source}) · Real-time UTC propagation.`);
+    if (ui.surfaceMode === "mission") renderMissionControl(document.getElementById("workspace"));
+    else if (ui.app !== "track") navigateTo("track");
+    else { updateTrackInspector(); updateQuickBar(); updateChrome(true); }
   }
 
   function findObj(id) { return ui.st.objects.find(o => o.id === id); }
@@ -504,12 +687,8 @@
       dossierHtml: (last.unlockDossier && obj) ? getDossier(obj) : "",
     };
     if (ui.cam.focusObjId === last.objId && obj && !obj.alive) V3.exitFocus(ui.cam);
-    if (ui.mp.connected && last.kind === "observe" && obj && obj.discoveredBy === ui.st.agency.id) {
-      mpPostAction({
-        action: "claim_discovery",
-        request_key: `disc-${ui.st.agency.id}-${obj.unid}`,
-        object_key: obj.unid, unid_code: obj.unid, true_name: obj.designation,
-      });
+    if (ui.mp.connected && (last.kind === "observe" || last.kind === "survey") && obj && obj.kind !== "MOON" && obj.kind !== "STN") {
+      mpClaimDiscovery(obj);
     }
     setMsg(`${last.headline} — ${last.detail}`);
     saveState();
@@ -520,6 +699,10 @@
     if (!res.ok) {
       setMsg(res.msg);
       return false;
+    }
+    if (ui.mp.connected) {
+      const tgt = findObj(objId);
+      if (tgt && tgt.orbit) mpPayRelayTollIfRemote(tgt.orbit.parent, kind.toUpperCase(), res.op?.fee || 0, `op-${res.op?.id}`);
     }
     A.playSignal();
     if (ui.timeRate === 0) ui.timeRate = 1;
@@ -561,8 +744,10 @@
   function focusSelectedInTrack(objId) {
     const obj = findObj(objId || ui.selectedObjId);
     if (!obj || !obj.alive) return;
+    ui.selectedRealId = null;
     ui.selectedObjId = obj.id;
     ui.selectedOpKind = null;
+    if (RS && RS.isOnly()) RS.setMode("OVERLAY");
     V3.focusObject(ui.cam, ui.st, obj);
     markStep("stepFollow");
     A.playLock();
@@ -594,6 +779,25 @@
       if (meta) meta.textContent = metaTxt;
     }
     const isLiveLock = ui.st.clockPolicy === "MULTIPLAYER_REALTIME";
+    const skyBtn = document.getElementById("btn-sky-mode");
+    if (skyBtn) {
+      if (window.ORBIT_STANDALONE) {
+        skyBtn.style.display = "none";
+      } else {
+        skyBtn.classList.toggle("shared-pill", ui.mp.connected);
+        skyBtn.textContent = ui.mp.connected
+          ? `SHARED SKY · ${Math.max(1, ui.mp.agencies.length)} LIVE`
+          : "SOLO SANDBOX";
+        skyBtn.title = ui.mp.connected
+          ? "Shared Persistent Solar System active (1:1 Live Clock). Click to switch back to Solo Sandbox."
+          : "Click to join 0RB1T Shared Sky (1:1 Live Multiplayer: first discoveries & cross-agency relay tolls)";
+      }
+    }
+    const rsBtn = document.getElementById("btn-realsky");
+    if (rsBtn && RS) {
+      rsBtn.textContent = RS.modeLabel();
+      rsBtn.classList.toggle("real-pill", RS.isActive());
+    }
     const cpBtn = document.getElementById("btn-clock-policy");
     if (cpBtn) {
       cpBtn.textContent = isLiveLock ? "CLOCK: LIVE 1:1 (LOCKED)" : "CLOCK: SOLO SANDBOX";
@@ -605,10 +809,13 @@
     }
     if (isLiveLock && ui.timeRate !== 1) ui.timeRate = 1;
 
+    const focusReal = (ui.cam.focusRealId && RS) ? RS.getById(ui.cam.focusRealId) : null;
     const focusObj = ui.cam.focusObjId != null ? findObj(ui.cam.focusObjId) : null;
-    const modeTxt = focusObj
-      ? `FOLLOW ${E.visibleName(ui.st, focusObj)}`
-      : (V3.PRESETS[ui.cam.preset]?.label || "SOLAR NETWORK");
+    const modeTxt = focusReal
+      ? `REAL SKY · ${focusReal.name}`
+      : (focusObj
+        ? `FOLLOW ${E.visibleName(ui.st, focusObj)}`
+        : (V3.PRESETS[ui.cam.preset]?.label || "SOLAR NETWORK"));
     if (force || modeTxt !== domCache.ctx) {
       domCache.ctx = modeTxt;
       const ctxEl = document.getElementById("station-ctx");
@@ -739,6 +946,26 @@
   function updateQuickBar() {
     const qb = document.getElementById("vp-quickbar");
     if (!qb) return;
+    if (ui.selectedRealId && RS && RS.isActive()) {
+      const ro = RS.getById(ui.selectedRealId);
+      if (ro) {
+        const isFoc = ui.cam.focusRealId === ro.id;
+        qb.innerHTML = `<div class="vp-quickbar-inner" style="border-color:#3cb4d8;">
+          <span class="qb-name" style="color:#3cb4d8;">[REAL] ${ro.name}</span>
+          <span class="qb-role">${ro.category}${ro.noradId ? ` · NORAD #${ro.noradId}` : ""}</span>
+          <button class="btn sm ${isFoc ? "signal" : "on"}" id="qb-real-follow">${isFoc ? "EXIT FOLLOW" : "FOLLOW 3D"}</button>
+          <button class="btn sm" id="qb-real-clear">GAME FLEET</button>
+        </div>`;
+        const brf = document.getElementById("qb-real-follow");
+        if (brf) brf.onclick = () => {
+          if (isFoc) { V3.exitFocus(ui.cam); renderAll(); }
+          else focusRealSkyObj(ro.id);
+        };
+        const brc = document.getElementById("qb-real-clear");
+        if (brc) brc.onclick = () => { ui.selectedRealId = null; if (RS.isOnly()) RS.setMode("OVERLAY"); updateTrackInspector(); updateQuickBar(); };
+        return;
+      }
+    }
     const obj = findObj(ui.selectedObjId);
     if (!obj || !obj.alive) { qb.innerHTML = ""; return; }
     const vis = E.visibleName(ui.st, obj);
@@ -786,11 +1013,12 @@
           <div class="vp-hud-top">
             <div class="vp-title" id="vp-title">EARTH LEO <span class="slash">/</span> 3D ORBITAL PROFILE</div>
             <div class="vp-controls">
+              <button class="btn sm ${RS && RS.isActive() ? "on" : ""}" id="btn-vp-realsky" title="Cycle Real-World Sky (OFF / OVERLAY / ONLY)">${RS ? RS.modeLabel() : "REAL SKY"}</button>
               <button class="btn sm ${A.isOn() ? "on" : ""}" id="btn-audio" title="Toggle console audio">Audio ${A.isOn() ? "on" : "off"}</button>
               <button class="btn sm ${ui.cam.gridOn ? "on" : ""}" id="btn-grid">Grid ${ui.cam.gridOn ? "on" : "off"}</button>
               <button class="btn sm ${ui.cam.orbitsOn ? "on" : ""}" id="btn-orbits">Orbits ${ui.cam.orbitsOn ? "on" : "off"}</button>
               <button class="btn sm" id="btn-reset3d">Reset 3D</button>
-              <button class="btn sm ${ui.cam.focusObjId != null ? "signal" : ""}" id="btn-exit-focus" style="${ui.cam.focusObjId != null ? "" : "display:none"}">Exit Follow</button>
+              <button class="btn sm ${(ui.cam.focusObjId != null || ui.cam.focusRealId != null) ? "signal" : ""}" id="btn-exit-focus" style="${(ui.cam.focusObjId != null || ui.cam.focusRealId != null) ? "" : "display:none"}">Exit Follow</button>
             </div>
           </div>
           <div class="vp-views" id="tv-bar"></div>
@@ -820,6 +1048,15 @@
       bar.appendChild(b);
     }
 
+    const btnVpRs = document.getElementById("btn-vp-realsky");
+    if (btnVpRs && RS) btnVpRs.onclick = () => {
+      A.playClick();
+      const m = RS.cycleMode();
+      if (m !== "OFF" && !window.ORBIT_STANDALONE) RS.refreshFromServer(mpBaseUrl());
+      if (m === "OFF") { ui.selectedRealId = null; if (ui.cam.focusRealId) V3.exitFocus(ui.cam); }
+      setMsg(`Real-World Sky set to ${m} (${RS.getMeta().count} real spacecraft & NASA/JPL NEOs).`);
+      renderAll();
+    };
     document.getElementById("btn-audio").onclick = () => {
       const on = A.toggle();
       setMsg(on ? "Console WebAudio synthesis online." : "Console audio muted.");
@@ -828,7 +1065,10 @@
     document.getElementById("btn-grid").onclick = () => { A.playClick(); ui.cam.gridOn = !ui.cam.gridOn; renderTrack(ws); };
     document.getElementById("btn-orbits").onclick = () => { A.playClick(); ui.cam.orbitsOn = !ui.cam.orbitsOn; renderTrack(ws); };
     document.getElementById("btn-reset3d").onclick = () => {
-      if (ui.cam.focusObjId != null) {
+      if (ui.cam.focusRealId && RS) {
+        const fro = RS.getById(ui.cam.focusRealId);
+        if (fro) V3.focusRealObject(ui.cam, fro);
+      } else if (ui.cam.focusObjId != null) {
         const fo = findObj(ui.cam.focusObjId);
         if (fo) V3.focusObject(ui.cam, ui.st, fo);
       } else V3.setPreset(ui.cam, ui.cam.preset);
@@ -846,6 +1086,7 @@
     const canvas = document.getElementById("track-canvas");
     V3.bindViewportControls(canvas, ui.cam, {
       onSelect: id => {
+        ui.selectedRealId = null;
         ui.selectedObjId = id;
         ui.selectedOpKind = null;
         const o = findObj(id);
@@ -855,11 +1096,13 @@
         updateQuickBar();
       },
       onFocus: id => focusSelectedInTrack(id),
+      onSelectReal: rid => selectRealSkyObj(rid),
+      onFocusReal: rid => focusRealSkyObj(rid),
     });
 
     updateTrackInspector();
     updateQuickBar();
-    V3.renderViewport3D(canvas, ui.st, ui.cam, ui.selectedObjId, ui.previewOffsetS);
+    V3.renderViewport3D(canvas, ui.st, ui.cam, ui.selectedObjId, ui.previewOffsetS, ui.selectedRealId);
   }
 
   function updateTrackInspector() {
@@ -894,7 +1137,90 @@
         : `${V3.PRESETS[ui.cam.preset]?.label || par.name.toUpperCase()} <span class="slash">/</span> 3D PASS PROFILE`;
     }
     const exitBtn = document.getElementById("btn-exit-focus");
-    if (exitBtn) exitBtn.style.display = ui.cam.focusObjId != null ? "" : "none";
+    if (exitBtn) exitBtn.style.display = (ui.cam.focusObjId != null || ui.cam.focusRealId != null) ? "" : "none";
+
+    // Real-World Sky Dossier Inspector when a Real Sky object is selected (or Real Sky Quick-Jump Strip when active!)
+    let realSkyCardHtml = "";
+    const selReal = (RS && RS.isActive() && ui.selectedRealId) ? RS.getById(ui.selectedRealId) : null;
+    if (RS && RS.isActive()) {
+      const meta = RS.getMeta();
+      const quickIds = [
+        ["NORAD-25544", "ISS"],
+        ["NORAD-48274", "TIANGONG"],
+        ["NORAD-20580", "HUBBLE"],
+        ["NORAD-50463", "JWST"],
+        ["JPL-99942",   "APOPHIS"],
+      ].filter(([id]) => Boolean(RS.getById(id)));
+
+      if (selReal) {
+        const nowUtcS = (Date.now() / 1000) + (ui.previewOffsetS || 0);
+        const rSt = RS.propagateState(selReal, nowUtcS);
+        const spd = E.vLen(rSt.vel);
+        const perMin = RS.periodMinutes(selReal);
+        const pa = RS.perigeeApogeeKm(selReal);
+        const isRFoc = ui.cam.focusRealId === selReal.id;
+        const earthP = E.bodyHelio("Earth", nowUtcS).p;
+        const earthDistKm = selReal.parent === "Earth" ? E.vLen(rSt.rel) : E.vDist(earthP, rSt.helio);
+        const provHtml = window.ORBIT_STANDALONE
+          ? `<span>Source: ${selReal.source} · mr-y.dev/research/</span>`
+          : `<span>Source: ${selReal.source} · <a href="${meta.researchUrl}" target="_blank" rel="noopener" style="color:var(--ivory);text-decoration:underline;">mr-y.dev/research/</a></span>`;
+
+        realSkyCardHtml = `
+          <div class="realsky-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+              <span class="realsky-tag">REAL-WORLD SKY // ${selReal.category}</span>
+              <button class="btn sm" id="rs-close-sel" style="padding:1px 6px;min-height:auto;">GAME VIEW</button>
+            </div>
+            <div class="lead-name" style="margin-bottom:4px;">${selReal.name}${selReal.pha ? ` <span class="status-pill crit">PHA</span>` : ""}</div>
+            <div class="lead-role">${selReal.note}</div>
+            <div class="kv-list" style="margin-bottom:8px;">
+              ${selReal.noradId ? `<div class="kv-row"><span class="k">NORAD / COSPAR</span><span class="v">#${selReal.noradId} · ${selReal.cospar || "—"}</span></div>` : `<div class="kv-row"><span class="k">JPL Designation</span><span class="v">${selReal.cospar || selReal.id}</span></div>`}
+              <div class="kv-row"><span class="k">Epoch (UTC)</span><span class="v">${selReal.epochUtc || "Live"}</span></div>
+              ${selReal.parent === "Earth"
+                ? `<div class="kv-row"><span class="k">Live Alt / Speed</span><span class="v ok">${Math.max(0, E.vLen(rSt.rel) - E.BODIES.Earth.r).toFixed(1)} km · ${spd.toFixed(2)} km/s</span></div>
+                   <div class="kv-row"><span class="k">Perigee × Apogee</span><span class="v">${pa.periAltKm.toFixed(0)} × ${pa.apoAltKm.toFixed(0)} km</span></div>
+                   <div class="kv-row"><span class="k">Period / Inclination</span><span class="v">${perMin.toFixed(1)} min · ${selReal.iDeg.toFixed(2)}°</span></div>`
+                : `<div class="kv-row"><span class="k">Helio / Earth Dist</span><span class="v ok">${(E.vLen(rSt.helio) / E.AU_KM).toFixed(3)} AU · ${(earthDistKm / E.AU_KM).toFixed(3)} AU</span></div>
+                   <div class="kv-row"><span class="k">Perihelion × Aphelion</span><span class="v">${pa.periAu.toFixed(3)} × ${pa.apoAu.toFixed(3)} AU</span></div>
+                   <div class="kv-row"><span class="k">Orbital Speed / Inc</span><span class="v">${spd.toFixed(2)} km/s · ${selReal.iDeg.toFixed(2)}°</span></div>`}
+              ${selReal.caDate ? `<div class="kv-row"><span class="k">Close Approach</span><span class="v sig">${selReal.caDate} UTC · ${selReal.caDistAu.toFixed(4)} AU (${selReal.vRelKms.toFixed(1)} km/s)</span></div>` : ""}
+              <div class="kv-row"><span class="k">Eccentricity</span><span class="v">${selReal.orbit.e.toFixed(5)}</span></div>
+            </div>
+            <div class="lead-actions" style="margin-bottom:8px;">
+              <button class="btn ${isRFoc ? "signal" : "on"}" id="rs-follow-3d">${isRFoc ? "EXIT 3D FOLLOW" : "FOLLOW REAL TARGET IN 3D"}</button>
+            </div>
+            <div class="toolbar" style="margin-bottom:6px;">
+              ${quickIds.map(([id, lbl]) => `<button class="btn sm ${id === selReal.id ? "on" : ""}" data-rs-jump="${id}">${lbl}</button>`).join("")}
+            </div>
+            <div class="dim" style="font-size:10px;">${provHtml} · ${meta.liveFetched ? "Live feed" : "Verified baseline"} (${meta.count} objects)</div>
+          </div>`;
+      } else {
+        realSkyCardHtml = `
+          <div class="realsky-card" style="padding:8px 10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+              <span class="realsky-tag">REAL-WORLD SKY (${RS.getMode()}) · ${meta.count} LIVE</span>
+              <span class="dim" style="font-size:10px;">${meta.liveFetched ? "LIVE FEED" : "BAKED BASELINE"}</span>
+            </div>
+            <div class="toolbar" style="margin-bottom:0;">
+              ${quickIds.map(([id, lbl]) => `<button class="btn sm" data-rs-jump="${id}">${lbl}</button>`).join("")}
+            </div>
+          </div>`;
+      }
+    }
+
+    // Shared Sky live banner inside TRACK when connected
+    let sharedBannerHtml = "";
+    if (ui.mp.connected) {
+      const topEv = ui.mp.events[0];
+      sharedBannerHtml = `
+        <div class="shared-banner">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:3px;">
+            <span class="ok"><b>● SHARED SKY (1:1 LIVE)</b> · ${Math.max(1, ui.mp.agencies.length)} AGENCIES</span>
+            <button class="btn sm" id="tr-open-net" style="padding:1px 6px;min-height:auto;">LEADERBOARD ▸</button>
+          </div>
+          <div class="dim" style="font-size:10.5px;">${topEv ? `${topEv.headline}` : `Connected as @${ui.st.agency.id} — first discoveries & cross-agency relay tolls live.`}</div>
+        </div>`;
+    }
 
     // Active operations queue
     const activeOps = (ui.st.operations || []).filter(o => !o.completed);
@@ -917,7 +1243,7 @@
     const warns = (ui.st.warnings || []).slice(0, 2);
 
     // Build HTML sections cleanly
-    let html = "";
+    let html = realSkyCardHtml + sharedBannerHtml;
 
     // 1. Unlocked Operation Result + Dossier Reward card
     if (ui.latestRewardCard) {
@@ -970,6 +1296,7 @@
           <span class="lead-name">${vis}</span>
           <span class="status-pill ${statusCls}">${statusText}</span>
         </div>
+        ${obj.discoveredBy ? `<div class="first-disc-badge">★ FIRST OBSERVED BY @${String(obj.discoveredBy).toUpperCase()}</div>` : ""}
         <div class="lead-role">${plainRoleSentence(ui.st, obj)}</div>
         <div class="lead-meta">
           ${elLink.inEclipse ? `◐ In ${gTerm("Eclipse", "Eclipse")}` : "☀ In Sunlight"} · ${elLink.linkOk ? (elLink.viaRelay ? `Via ${gTerm("Relay", elLink.viaRelay)}` : "Direct Signal") : "Signal Blocked"} · ${gTerm("LVL", `Knowledge ${know.level}/4`)}
@@ -1088,6 +1415,25 @@
 
     insp.innerHTML = html;
 
+    // Bind Real-World Sky & Shared Sky banner controls inside inspector
+    const rsCloseSel = document.getElementById("rs-close-sel");
+    if (rsCloseSel) rsCloseSel.onclick = () => {
+      ui.selectedRealId = null;
+      if (ui.cam.focusRealId) V3.exitFocus(ui.cam);
+      if (RS && RS.isOnly()) RS.setMode("OVERLAY");
+      renderAll();
+    };
+    const rsFollow = document.getElementById("rs-follow-3d");
+    if (rsFollow && selReal) rsFollow.onclick = () => {
+      if (ui.cam.focusRealId === selReal.id) { V3.exitFocus(ui.cam); renderAll(); }
+      else focusRealSkyObj(selReal.id);
+    };
+    insp.querySelectorAll("[data-rs-jump]").forEach(btn => {
+      btn.onclick = () => focusRealSkyObj(btn.getAttribute("data-rs-jump"));
+    });
+    const trOpenNet = document.getElementById("tr-open-net");
+    if (trOpenNet) trOpenNet.onclick = () => navigateTo("network");
+
     // Bind handlers inside inspector
     const rcDis = document.getElementById("rc-dismiss");
     if (rcDis) rcDis.onclick = () => { ui.latestRewardCard = null; updateTrackInspector(); };
@@ -1203,10 +1549,11 @@
         <div class="pane-head"><span class="title">FIELD DOSSIER</span><span class="meta">#${obj.id}</span></div>
         <div class="pane-body">
           <div class="insp-header"><span class="obj-name">${vis}</span><span class="obj-status">${E.KIND_NAMES[obj.kind]}</span></div>
+          ${obj.discoveredBy ? `<div class="first-disc-badge">★ FIRST OBSERVED BY @${String(obj.discoveredBy).toUpperCase()}</div>` : ""}
           <div class="readout-lines">${plainRoleSentence(ui.st, obj)}</div>
           <div class="kv-list">
             <div class="kv-row"><span class="k">${gTerm("LVL", "Knowledge")}</span><span class="v">LVL ${know.level}/4</span></div>
-            <div class="kv-row"><span class="k">Discovered by</span><span class="v">${obj.discoveredBy || "Unclaimed"}</span></div>
+            <div class="kv-row"><span class="k">First Observed By</span><span class="v ${obj.discoveredBy ? "ok" : "dim"}">${obj.discoveredBy ? `@${String(obj.discoveredBy).toUpperCase()}` : "Unclaimed (+$150k Shared Sky Bonus)"}</span></div>
             <div class="kv-row"><span class="k">Transponder</span><span class="v">${obj.transponder || "Passive"}</span></div>
           </div>
           <div class="dossier-box">${getDossier(obj)}</div>
@@ -1239,7 +1586,8 @@
       const rk = ui.st.knowledge[r.id] || { level: 0 };
       const vn = E.visibleName(ui.st, r);
       const cls = rk.level >= 3 ? r.kind : "UNID";
-      tr.innerHTML = `<td>${r.id}</td><td class="${r.kind === "UNID" ? "sig" : ""}">${vn}</td><td>${cls}</td><td>${E.BODIES[r.orbit.parent].name}</td><td>${Math.round(r.orbit.a).toLocaleString()}</td><td>${r.orbit.e.toFixed(4)}</td><td>${rk.level}</td><td>${Math.round(r.health)}%</td>`;
+      const discTag = r.discoveredBy ? ` <span class="ok" style="font-size:10px;">[@${String(r.discoveredBy).toUpperCase()}]</span>` : "";
+      tr.innerHTML = `<td>${r.id}</td><td class="${r.kind === "UNID" ? "sig" : ""}">${vn}${discTag}</td><td>${cls}</td><td>${E.BODIES[r.orbit.parent].name}</td><td>${Math.round(r.orbit.a).toLocaleString()}</td><td>${r.orbit.e.toFixed(4)}</td><td>${rk.level}</td><td>${Math.round(r.health)}%</td>`;
       tr.onclick = () => { ui.selectedObjId = r.id; ui.selectedOpKind = null; renderCatlog(ws); };
       tr.ondblclick = () => focusSelectedInTrack(r.id);
       tbody.appendChild(tr);
@@ -1848,6 +2196,9 @@
         lan_rad: 0.3, argp_rad: 0, m0_rad: 0, orbit_epoch_s: Math.round(ui.st.nowS),
         is_relay: isRel ? 1 : 0, relay_disc: isRel ? 24 : 0, dv_ms: m.dv,
       });
+      if (m.dsnSavings > 0) {
+        mpPayRelayTollIfRemote(ui.launchTarget, "LAUNCH_DSN", m.dsnSavings, `launch-${id}`);
+      }
     }
     saveState(true);
     setMsg(`Deployed ${name} into Earth LEO (dv ${Math.round(m.dv)} m/s, paid ${fmtMoney(m.finalCost)}${isRel ? ", earning +$22k/d" : ""}).`);
@@ -1955,7 +2306,7 @@
     document.getElementById("exec-launch").onclick = () => deployCurrentBlueprint();
   }
 
-  // ---- APP 7: NETWORK ----
+  // ---- APP 7: NETWORK (Pillar 1 Shared Sky Live Uplink, Leaderboard, Relay Tolls & Light-Time) ----
   function renderNetwork(ws) {
     ws.className = "sub-workspace split-even";
     const eP = E.bodyHelio("Earth", ui.st.nowS).p;
@@ -1964,26 +2315,38 @@
       const score = r => (r.remoteSyncKey ? 200 : 0) + (r.owner === ui.st.agency.id ? 100 : 0) + (r.relayDisc || 0);
       return score(b) - score(a);
     });
+    const lb = ui.mp.leaderboard || [];
+    const feed = ui.mp.events || [];
+    const isStandalone = Boolean(window.ORBIT_STANDALONE);
     ws.innerHTML = `
       <section class="pane">
-        <div class="pane-head"><span class="title">NETWORK // SHARED UNIVERSE &amp; GROUND STATIONS</span><span class="meta">c = 299,792 km/s</span></div>
+        <div class="pane-head"><span class="title">NETWORK // SHARED SKY &amp; GROUND STATIONS</span><span class="meta">c = 299,792 km/s</span></div>
         <div class="pane-body">
+          ${!isStandalone ? `
           <div class="dossier-box" style="margin-top:0;border-color:${ui.mp.connected ? "var(--ok)" : "var(--rule)"};">
             <div class="sec-label" style="margin-bottom:6px;">
-              <span>SHARED UNIVERSE UPLINK (OPTIONAL MULTIPLAYER)</span>
+              <span>SHARED SKY PERSISTENT UNIVERSE (1:1 LIVE)</span>
               <span class="${ui.mp.connected ? "ok" : "dim"}">${ui.mp.status}</span>
             </div>
+            <div class="dim" style="font-size:11px;margin-bottom:7px;">
+              Auto-routed via <b>${mpBaseUrl() || "0rb1t.mr-y.dev"}</b>. Compete for permanent <b>FIRST OBSERVED BY @CALLSIGN</b> bonuses (+$150k), earn real cross-agency public relay tolls, and track rival fleets in 3D.
+            </div>
             <div class="toolbar" style="margin-bottom:6px;">
-              <input class="search" id="mp-callsign" value="${ui.mp.callsign}" placeholder="Agency Callsign" style="min-width:110px;max-width:160px;">
-              <input class="search" id="mp-url" value="${ui.mp.url}" placeholder="Server URL (optional; blank = solo offline)">
-            </div>
-            <div class="toolbar" style="margin-bottom:4px;">
-              <button class="btn sm ${ui.mp.connected ? "" : "on"}" id="mp-connect">${ui.mp.connected ? "RECONNECT" : "CONNECT UPLINK"}</button>
+              <input class="search" id="mp-callsign" value="${ui.mp.callsign}" placeholder="Agency Callsign" style="min-width:110px;max-width:170px;">
+              <button class="btn sm ${ui.mp.connected ? "" : "on"}" id="mp-toggle-live">${ui.mp.connected ? "SWITCH TO SOLO SANDBOX" : "JOIN SHARED SKY (1:1 LIVE)"}</button>
               <button class="btn sm" id="mp-sync" ${ui.mp.connected ? "" : "disabled"}>SYNC NOW</button>
-              <button class="btn sm" id="mp-disc" ${ui.mp.connected ? "" : "disabled"}>SOLO OFFLINE</button>
+              <button class="btn sm signal" id="mp-bcast" ${ui.mp.connected ? "" : "disabled"}>BROADCAST COOP ALERT</button>
             </div>
-            ${ui.mp.agencies.length > 0 ? `<div style="margin-top:6px;font-size:11.5px;"><b>LIVE AGENCIES:</b> ${ui.mp.agencies.map(a => `${a.agency_id} (${fmtMoney(a.funds_usd || 0)})`).join(" · ")}</div>` : ""}
-          </div>
+            <details class="tech-drawer" style="margin:6px 0 0;">
+              <summary><span>CUSTOM SHARED SKY SERVER URL</span><span>▸</span></summary>
+              <div class="tech-inner">
+                <div class="toolbar" style="margin-bottom:0;">
+                  <input class="search" id="mp-url" value="${ui.mp.url}" placeholder="Auto: ${detectDefaultSharedApi()}">
+                  <button class="btn sm" id="mp-connect">APPLY &amp; CONNECT</button>
+                </div>
+              </div>
+            </details>
+          </div>` : `<div class="dossier-box" style="margin-top:0;"><b>SOLO SANDBOX MODE:</b> Standalone build with offline Real-World Sky baseline &amp; full time-warp controls.</div>`}
           ${ui.st.agency.groundStations.map(g => `<div class="ev-row"><div class="h">${g.name}</div><div class="d">Lon ${g.lon}° · Dish ${g.dishM}m · Range ${(g.rangeKm / 1000).toFixed(0)}k km</div></div>`).join("")}
           <div class="sec-rule">
             <div class="sec-label"><span>LIVE ONE-WAY ${gTerm("LT", "LIGHT-TIME")} FROM EARTH</span></div>
@@ -1994,6 +2357,7 @@
           </div>
           <div class="sec-rule">
             <div class="kv-row" style="margin-bottom:6px;"><span class="k">70m Deep Space Dishes</span><span class="v ok">${ui.st.agency.deepDishes || 0} (+${(ui.st.agency.deepDishes || 0) * 25}% science)</span></div>
+            <div class="kv-row" style="margin-bottom:6px;"><span class="k">Relay tolls earned</span><span class="v ok">+${fmtMoney(ui.st.agency.relayTollRev || 0)}</span></div>
             <div class="kv-row" style="margin-bottom:10px;"><span class="k">Best deep-space ${gTerm("Relay", "relay")} discount</span><span class="v ok">${rel.pct}% (${rel.provider})</span></div>
             <div style="display:flex;flex-direction:column;gap:6px;">
               <button class="btn cta" id="net-dish" ${ui.st.agency.funds >= 18000000 ? "" : "disabled"}>BUILD 70m DSN DISH ($18M · +25% SCIENCE)</button>
@@ -2003,36 +2367,73 @@
         </div>
       </section>
       <aside class="pane">
-        <div class="pane-head"><span class="title">RELAY DIRECTORY</span><span class="meta">${relays.length} ONLINE</span></div>
-        <div class="pane-body"><div class="table-scroll">
-          <table class="tbl"><thead><tr><th>RELAY</th><th>OWNER</th><th>ZONE</th><th>SAVINGS</th></tr></thead>
-          <tbody>${relays.slice(0, 32).map(r => `<tr><td>${r.designation}</td><td class="${r.remoteSyncKey ? "ok" : "dim"}">${r.owner}${r.remoteSyncKey ? " [LIVE]" : ""}</td><td>${E.BODIES[r.orbit.parent].name}</td><td class="ok">${r.relayDisc}%</td></tr>`).join("")}</tbody></table>
-        </div></div>
+        <div class="pane-head"><span class="title">${ui.mp.connected ? "SHARED SKY LEADERBOARD &amp; FEED" : "RELAY DIRECTORY"}</span><span class="meta">${ui.mp.connected ? `${lb.length} AGENCIES · ${relays.length} RELAYS` : `${relays.length} ONLINE`}</span></div>
+        <div class="pane-body">
+          ${ui.mp.connected ? `
+            <div class="sec-label"><span>AGENCY LEADERBOARD</span><span class="dim">DISCOVERIES · RELAYS · TOLLS</span></div>
+            <div class="table-scroll" style="max-height:200px;margin-bottom:12px;">
+              <table class="tbl" style="min-width:360px;"><thead><tr><th>#</th><th>AGENCY</th><th>DISC</th><th>RELAYS</th><th>TOLLS</th><th>FLEET</th></tr></thead>
+              <tbody>${lb.length === 0 ? `<tr><td colspan="6" class="dim">Syncing agencies...</td></tr>` : lb.slice(0, 15).map((a, idx) =>
+                `<tr class="${a.agency_id === ui.st.agency.id ? "sel" : ""}"><td>${idx + 1}</td><td>@${a.agency_id}</td><td class="ok">${a.discoveries_count || 0}</td><td>${a.relays_online || 0}</td><td class="ok">${fmtMoney(a.tolls_earned_usd || 0)}</td><td>${a.fleet_count || 0}</td></tr>`
+              ).join("")}</tbody></table>
+            </div>
+            <div class="sec-label"><span>SHARED SKY LIVE TICKER</span><span class="dim">${feed.length} EVENTS</span></div>
+            <div style="max-height:180px;overflow-y:auto;margin-bottom:12px;">
+              ${feed.length === 0 ? `<div class="dim" style="font-size:11px;">No shared events logged yet. Claim a discovery or deploy a public relay!</div>`
+                : feed.slice(0, 12).map(ev => `<div class="ev-row" style="padding:6px 8px;"><div class="h ${ev.kind === "DISCOVERY" || ev.kind === "TOLL" ? "ok" : "sig"}">[${ev.kind}] ${ev.headline}</div><div class="d">${ev.detail}</div></div>`).join("")}
+            </div>` : ""}
+          <div class="sec-label"><span>PUBLIC &amp; SHARED RELAY DIRECTORY</span><span class="dim">${relays.length} ONLINE</span></div>
+          <div class="table-scroll">
+            <table class="tbl" style="min-width:360px;"><thead><tr><th>RELAY</th><th>OWNER</th><th>ZONE</th><th>SAVINGS</th></tr></thead>
+            <tbody>${relays.slice(0, 32).map(r => `<tr><td>${r.designation}</td><td class="${r.remoteSyncKey ? "ok" : "dim"}">${r.remoteSyncKey ? `@${r.owner} [LIVE]` : r.owner}</td><td>${E.BODIES[r.orbit.parent].name}</td><td class="ok">${r.relayDisc}%</td></tr>`).join("")}</tbody></table>
+          </div>
+        </div>
       </aside>`;
 
-    document.getElementById("mp-connect").onclick = async () => {
-      const cs = (document.getElementById("mp-callsign").value || "POS-ALPHA").trim().toUpperCase().slice(0, 24);
-      const urlVal = (document.getElementById("mp-url").value || "").trim();
-      if (!urlVal) return setMsg("Enter a shared universe server URL or stay in solo offline mode.");
-      if (cs && cs !== ui.st.agency.id) {
-        const old = ui.st.agency.id;
-        ui.st.agency.id = cs;
-        for (const o of ui.st.objects) if (o.owner === old) o.owner = cs;
-      }
-      ui.mp.callsign = ui.st.agency.id; ui.mp.url = urlVal; ui.mp.connected = true; ui.mp.status = "CONNECTING...";
-      saveMpConfig(); saveState(); renderNetwork(ws);
-      const ok = await mpSyncNow(true);
-      setMsg(ok ? `Shared uplink active (${ui.mp.agencies.length} agencies).` : "Server unreachable — solo offline fallback active.");
-      renderNetwork(ws);
-    };
-    document.getElementById("mp-sync").onclick = async () => {
-      const ok = await mpSyncNow(true);
-      setMsg(ok ? `Synced fleet (${ui.mp.agencies.length} live agencies).` : "Sync failed — solo fallback active.");
-    };
-    document.getElementById("mp-disc").onclick = () => {
-      A.playClick(); ui.mp.connected = false; ui.mp.status = "SOLO OFFLINE"; ui.mp.agencies = [];
-      saveMpConfig(); setMsg("Disconnected from shared server (solo offline mode)."); renderNetwork(ws);
-    };
+    if (!isStandalone) {
+      document.getElementById("mp-toggle-live").onclick = () => {
+        const csInp = document.getElementById("mp-callsign");
+        const cs = (csInp?.value || ui.st.agency.id || "POS-ALPHA").trim().toUpperCase().slice(0, 24);
+        if (cs && cs !== ui.st.agency.id) {
+          const old = ui.st.agency.id;
+          ui.st.agency.id = cs;
+          for (const o of ui.st.objects) if (o.owner === old) o.owner = cs;
+        }
+        ui.mp.callsign = ui.st.agency.id;
+        A.playClick();
+        toggleSharedSkyMode(!ui.mp.connected);
+      };
+      document.getElementById("mp-connect").onclick = async () => {
+        const cs = (document.getElementById("mp-callsign").value || "POS-ALPHA").trim().toUpperCase().slice(0, 24);
+        const urlVal = (document.getElementById("mp-url").value || "").trim() || detectDefaultSharedApi();
+        if (cs && cs !== ui.st.agency.id) {
+          const old = ui.st.agency.id;
+          ui.st.agency.id = cs;
+          for (const o of ui.st.objects) if (o.owner === old) o.owner = cs;
+        }
+        ui.mp.callsign = ui.st.agency.id; ui.mp.url = urlVal;
+        await toggleSharedSkyMode(true);
+      };
+      document.getElementById("mp-sync").onclick = async () => {
+        const ok = await mpSyncNow(true);
+        setMsg(ok ? `Synced Shared Sky (${ui.mp.agencies.length} live agencies, ${ui.mp.discoveries.length} discoveries).` : "Sync failed — server unreachable.");
+      };
+      document.getElementById("mp-bcast").onclick = async () => {
+        const sel = findObj(ui.selectedObjId);
+        const tgt = sel ? E.visibleName(ui.st, sel) : "Earth LEO";
+        const r = await mpPostAction({
+          action: "broadcast_event",
+          kind: "CONJUNCTION",
+          headline: `@${ui.st.agency.id} requests cooperative tracking/deflection near ${tgt}`,
+          detail: `Coordinated Shared Sky salvage & conjunction watch open for all agencies.`,
+        });
+        if (r && r.ok) {
+          A.playSignal();
+          setMsg(`Broadcasted Shared Sky cooperation alert for ${tgt}.`);
+          await mpSyncNow(false);
+        }
+      };
+    }
     document.getElementById("net-dish").onclick = () => {
       if (ui.st.agency.funds < 18000000) return setMsg("Need $18.0M for a 70m DSN dish.");
       ui.st.agency.funds -= 18000000; ui.st.agency.deepDishes = (ui.st.agency.deepDishes || 0) + 1;
@@ -2544,11 +2945,13 @@
     document.getElementById("mc-zoom-out").onclick = () => V3.zoomByFactor(ui.cam, 1.46);
     const canvas = document.getElementById("track-canvas");
     V3.bindViewportControls(canvas, ui.cam, {
-      onSelect: id => { ui.selectedObjId = id; A.playClick(); renderMissionControl(ws); },
+      onSelect: id => { ui.selectedRealId = null; ui.selectedObjId = id; A.playClick(); renderMissionControl(ws); },
       onFocus: id => focusSelectedInTrack(id),
+      onSelectReal: rid => selectRealSkyObj(rid),
+      onFocusReal: rid => focusRealSkyObj(rid),
     });
     updateQuickBar();
-    V3.renderViewport3D(canvas, ui.st, ui.cam, ui.selectedObjId, ui.previewOffsetS);
+    V3.renderViewport3D(canvas, ui.st, ui.cam, ui.selectedObjId, ui.previewOffsetS, ui.selectedRealId);
 
     // Bind Target Inspector actions
     document.getElementById("mc-follow").onclick = () => {
@@ -2887,6 +3290,17 @@
   }
 
   // ---- TOP UTILITY & SIMPLIFIED TAPE-DECK CONTROLS ----
+  const btnSkyMode = document.getElementById("btn-sky-mode");
+  if (btnSkyMode) btnSkyMode.onclick = () => { A.playClick(); toggleSharedSkyMode(); };
+  const btnRealSky = document.getElementById("btn-realsky");
+  if (btnRealSky && RS) btnRealSky.onclick = () => {
+    A.playClick();
+    const m = RS.cycleMode();
+    if (m !== "OFF" && !window.ORBIT_STANDALONE) RS.refreshFromServer(mpBaseUrl());
+    if (m === "OFF") { ui.selectedRealId = null; if (ui.cam.focusRealId) V3.exitFocus(ui.cam); }
+    setMsg(`Real-World Sky set to ${m} (${RS.getMeta().count} real spacecraft & NASA/JPL NEOs).`);
+    renderAll();
+  };
   document.getElementById("btn-guide").onclick = () => { A.playClick(); openShiftGuide(); };
   document.getElementById("btn-sys").onclick = () => { A.playClick(); openSettingsModal(); };
   const btnClockPolicy = document.getElementById("btn-clock-policy");
@@ -3052,7 +3466,7 @@
       V3.stepCamera(ui.cam, dt);
       const c = document.getElementById("track-canvas");
       let frameInfo = null;
-      if (c) frameInfo = V3.renderViewport3D(c, ui.st, ui.cam, ui.selectedObjId, ui.previewOffsetS);
+      if (c) frameInfo = V3.renderViewport3D(c, ui.st, ui.cam, ui.selectedObjId, ui.previewOffsetS, ui.selectedRealId);
 
       const isClose = !!(ui.cam.focusObjId != null && ui.cam.distKm < 260);
       const focO = isClose ? findObj(ui.cam.focusObjId) : null;
@@ -3110,6 +3524,7 @@
   try { isFirstVisit = localStorage.getItem(ONBOARD_KEY) !== "1"; } catch (_) {}
 
   if (ui.mp.connected && mpBaseUrl()) mpSyncNow(true);
+  if (RS && !window.ORBIT_STANDALONE) RS.refreshFromServer(mpBaseUrl());
   setInterval(() => { if (!document.hidden && ui.mp.connected && mpBaseUrl()) mpSyncNow(false); }, 10000);
 
   saveStateNow();

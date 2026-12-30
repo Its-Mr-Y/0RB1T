@@ -360,6 +360,7 @@
       centerBody: p.body,
       localOnly: p.localOnly,
       focusObjId: null,
+      focusRealId: null,
       yaw: p.yaw,
       pitch: p.pitch,
       targetYaw: p.yaw,
@@ -375,7 +376,9 @@
       hitX: new Float32Array(MAX_HITS),
       hitY: new Float32Array(MAX_HITS),
       hitId: new Uint32Array(MAX_HITS),
+      realHits: [],
       hoverId: null,
+      hoverRealId: null,
       lastScaleKmPerPx: 1,
     };
   }
@@ -386,14 +389,38 @@
     cam.centerBody = p.body;
     cam.localOnly = p.localOnly;
     cam.focusObjId = null;
+    cam.focusRealId = null;
     cam.targetYaw = p.yaw;
     cam.targetPitch = p.pitch;
     cam.targetDistKm = p.dist;
     cam.panKm[0] = 0; cam.panKm[1] = 0; cam.panKm[2] = 0;
   }
 
+  function focusRealObject(cam, realObj) {
+    if (!realObj) return;
+    cam.focusObjId = null;
+    cam.focusRealId = realObj.id;
+    cam.centerBody = realObj.lagrange === "SE-L2" ? "Sun" : realObj.parent;
+    cam.localOnly = realObj.parent === "Earth" && !realObj.lagrange;
+    cam.panKm[0] = 0; cam.panKm[1] = 0; cam.panKm[2] = 0;
+    if (realObj.parent === "Earth") {
+      cam.targetDistKm = realObj.category === "GEO" ? 18000 : (realObj.category === "NAV" ? 12000 : 2800);
+      cam.targetYaw = -Math.PI * 0.36;
+      cam.targetPitch = 0.34;
+    } else if (realObj.lagrange === "SE-L2") {
+      cam.targetDistKm = 1800000;
+      cam.targetYaw = 0.65;
+      cam.targetPitch = 0.32;
+    } else {
+      cam.targetDistKm = 0.45 * E.AU_KM;
+      cam.targetYaw = 0.68;
+      cam.targetPitch = 0.42;
+    }
+  }
+
   function focusObject(cam, st, obj) {
     if (!obj || !obj.alive) return;
+    cam.focusRealId = null;
     cam.focusObjId = obj.id;
     cam.centerBody = obj.orbit.parent;
     cam.localOnly = obj.orbit.parent !== "Sun";
@@ -421,8 +448,9 @@
   }
 
   function exitFocus(cam) {
-    if (cam.focusObjId == null) return;
+    if (cam.focusObjId == null && cam.focusRealId == null) return;
     cam.focusObjId = null;
+    cam.focusRealId = null;
     const presetForBody = {
       Earth: "Earth_LEO", Moon: "Luna_System", Mars: "Mars_System",
       Jupiter: "Jupiter_System", Sun: "Belt_Jupiter"
@@ -431,7 +459,7 @@
   }
 
   function zoomByFactor(cam, factor) {
-    const minD = cam.focusObjId != null ? 0.05 : 650;
+    const minD = (cam.focusObjId != null || cam.focusRealId != null) ? 0.05 : 650;
     const maxD = 85 * E.AU_KM;
     cam.targetDistKm = clamp(cam.targetDistKm * factor, minD, maxD);
   }
@@ -781,7 +809,9 @@
     ctx.fillText(text, rx + 7, by + 3.5);
   }
 
-  function renderViewport3D(canvas, st, cam, selectedObjId, previewOffsetS = 0) {
+  const REAL_BODY_CACHE = {};
+
+  function renderViewport3D(canvas, st, cam, selectedObjId, previewOffsetS = 0, selectedRealId = null) {
     if (!canvas) return;
     const cssW = canvas.clientWidth || 780;
     const cssH = canvas.clientHeight || 480;
@@ -815,20 +845,43 @@
     ctx.fillStyle = pal.bg;
     ctx.fillRect(0, 0, w, h);
 
-    const nowS = st.nowS + (previewOffsetS || 0);
+    const RS = global.OrbitRealSky || null;
+    const rsMode = RS ? RS.getMode() : "OFF";
+    const rsActive = rsMode !== "OFF";
+    const rsOnly = rsMode === "ONLY";
+    const nowUtcS = (Date.now() / 1000) + (previewOffsetS || 0);
+    const nowS = rsOnly ? nowUtcS : (st.nowS + (previewOffsetS || 0));
     // Compute all 19 Solar System body positions ONCE per frame!
     E.computeAllBodyHelio(nowS, BODY_POS_CACHE);
+    if (rsActive) E.computeAllBodyHelio(nowUtcS, REAL_BODY_CACHE);
 
-    const _fObj = cam.focusObjId != null ? E.getObjectById(st, cam.focusObjId) : null;
+    const _fObj = (!rsOnly && cam.focusObjId != null) ? E.getObjectById(st, cam.focusObjId) : null;
     const focusObj = (_fObj && _fObj.alive) ? _fObj : null;
-    if (cam.focusObjId != null && !focusObj) cam.focusObjId = null;
+    if (!rsOnly && cam.focusObjId != null && !focusObj) cam.focusObjId = null;
+    const focusRealObj = (rsActive && cam.focusRealId && RS) ? RS.getById(cam.focusRealId) : null;
+    if (cam.focusRealId && !focusRealObj) cam.focusRealId = null;
 
     let pivotHelio, focusStateRel = null, focusParent = cam.centerBody;
     let Ux = [1, 0, 0], Uy = [0, 1, 0], Uz = [0, 0, 1];
     let orbitAngle = 0;
 
     const P0 = global.OrbitPhysics;
-    if (focusObj) {
+    if (focusRealObj && RS) {
+      focusParent = focusRealObj.parent;
+      const rsState = RS.propagateState(focusRealObj, nowUtcS, REAL_BODY_CACHE);
+      // Anchor Earth-orbiting Real Sky objects relative to the rendered Earth globe so both match seamlessly!
+      if (focusRealObj.parent === "Earth") {
+        const ep = BODY_POS_CACHE.Earth;
+        pivotHelio = [ep[0] + rsState.rel[0], ep[1] + rsState.rel[1], ep[2] + rsState.rel[2]];
+      } else if (focusRealObj.lagrange === "SE-L2") {
+        const rs2 = RS.propagateState(focusRealObj, nowS, BODY_POS_CACHE);
+        pivotHelio = rs2.helio;
+      } else {
+        pivotHelio = rsState.helio;
+      }
+      focusStateRel = { p: rsState.rel, v: rsState.vel };
+      orbitAngle = Math.atan2(rsState.rel[1], rsState.rel[0]);
+    } else if (focusObj) {
       focusParent = focusObj.orbit.parent;
       focusStateRel = E.keplerToState(focusObj.orbit, nowS);
       const fp = BODY_POS_CACHE[focusParent];
@@ -1068,8 +1121,8 @@
     }
 
     // 5. Selected / Focused Object 3D Orbit Arc (`LAST FIX` solid + `- - PREDICTED` dashed accent) + Live 3D RF Link
-    const _sObj = selectedObjId != null ? E.getObjectById(st, selectedObjId) : null;
-    const selObj = (_sObj && _sObj.alive) ? _sObj : focusObj;
+    const _sObj = (!rsOnly && !selectedRealId && selectedObjId != null) ? E.getObjectById(st, selectedObjId) : null;
+    const selObj = (_sObj && _sObj.alive) ? _sObj : (!rsOnly && !selectedRealId ? focusObj : null);
     let selTelemetry = null;
     if (selObj) {
       selTelemetry = computeEclipseAndLink(st, selObj, nowS, BODY_POS_CACHE);
@@ -1186,11 +1239,12 @@
       }
     }
 
-    // 6. Zero-allocation hot loop for all 1,540–1,880+ tracked 3D objects!
+    // 6. Zero-allocation hot loop for all 1,540–1,880+ tracked 3D objects (skipped in REAL SKY ONLY mode)!
     cam.hitCount = 0;
+    cam.realHits.length = 0;
     let plotted = 0;
     const isCloseFocus = focusObj != null && cam.distKm < 260;
-    const objs = st.objects;
+    const objs = rsOnly ? [] : st.objects;
     const myAgency = st.agency.id;
     let lastFill = "";
 
@@ -1308,13 +1362,24 @@
           ctx.stroke();
         } else if (kind === "PRB") {
           const isMine = o.owner === myAgency;
-          const f = isMine ? pal.prbMine : pal.prbOther;
+          const isRemoteLive = Boolean(o.remoteSyncKey && !isMine);
+          const f = isRemoteLive ? (pal.isPaper ? "#197278" : "#4ecb90") : (isMine ? pal.prbMine : pal.prbOther);
           if (f !== lastFill) { ctx.fillStyle = f; lastFill = f; }
+          const rSz = isRemoteLive ? 4.5 : 4;
           ctx.beginPath();
-          ctx.moveTo(sx, sy - 4); ctx.lineTo(sx + 4, sy);
-          ctx.lineTo(sx, sy + 4); ctx.lineTo(sx - 4, sy); ctx.closePath();
+          ctx.moveTo(sx, sy - rSz); ctx.lineTo(sx + rSz, sy);
+          ctx.lineTo(sx, sy + rSz); ctx.lineTo(sx - rSz, sy); ctx.closePath();
           ctx.fill();
-          if (isMine && cam.labelsOn && !isSel && !isMobile) {
+          if (isRemoteLive) {
+            ctx.strokeStyle = o.isRelay ? pal.signal : f;
+            ctx.lineWidth = 1.1;
+            ctx.beginPath(); ctx.arc(sx, sy, o.isRelay ? 8 : 6.5, 0, Math.PI * 2); ctx.stroke();
+            if (cam.labelsOn && !isSel && !isMobile) {
+              ctx.font = '9.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
+              ctx.fillStyle = f; lastFill = f;
+              ctx.fillText(`@${o.owner}:${o.designation}${o.isRelay ? " [REL]" : ""}`, sx + 10, sy + 3);
+            }
+          } else if (isMine && cam.labelsOn && !isSel && !isMobile) {
             ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
             ctx.fillText(o.designation, sx + 7, sy + 3);
           }
@@ -1329,7 +1394,15 @@
           const vn = E.visibleName(st, o);
           ctx.font = '11px ui-monospace, "Cascadia Mono", Consolas, monospace';
           ctx.fillStyle = pal.ink; lastFill = pal.ink;
-          ctx.fillText(vn, clamp(sx - ctx.measureText(vn).width * 0.5, 10, w - 120), Math.max(54, sy - 12));
+          const lblX = clamp(sx - ctx.measureText(vn).width * 0.5, 10, w - 120);
+          const lblY = Math.max(54, sy - 12);
+          ctx.fillText(vn, lblX, lblY);
+          if (o.discoveredBy) {
+            const discTag = `★ FIRST OBSERVED BY @${String(o.discoveredBy).toUpperCase()}`;
+            ctx.font = '9px ui-monospace, "Cascadia Mono", Consolas, monospace';
+            ctx.fillStyle = pal.ok; lastFill = pal.ok;
+            ctx.fillText(discTag, clamp(sx - ctx.measureText(discTag).width * 0.5, 10, w - 180), lblY + 26);
+          }
         } else if (isHov) {
           ctx.strokeStyle = pal.inkMid; ctx.lineWidth = 1;
           ctx.strokeRect(sx - 5, sy - 5, 10, 10);
@@ -1477,9 +1550,149 @@
       ctx.fillText(pvLbl, px + 8, 85);
     }
 
+    // 6c. Pillar 2: Real-World Sky Layer (Live CelesTrak GP spacecraft, JWST SE-L2 & NASA/JPL NEOs!)
+    let realPlotted = 0;
+    const selRealObj = (rsActive && RS && selectedRealId) ? RS.getById(selectedRealId) : null;
+    if (rsActive && RS) {
+      const realColSat = pal.isPaper ? "#0f6e8c" : "#3cb4d8";
+      const realColNeo = pal.isPaper ? "#9e6214" : "#e5a43b";
+      const realColL2  = pal.isPaper ? "#6a3fb5" : "#b892ff";
+      const realObjs = RS.getObjects();
+      const earthPos = BODY_POS_CACHE.Earth;
+
+      // Draw full 3D orbit ring for selected Real Sky object!
+      if (selRealObj && cam.orbitsOn && selRealObj.lagrange !== "SE-L2") {
+        const effOrb = RS.effectiveOrbitAt(selRealObj, nowUtcS);
+        const perS = E.keplerPeriod(effOrb);
+        if (perS > 0) {
+          const parPos = selRealObj.parent === "Earth" ? earthPos : BODY_POS_CACHE.Sun;
+          ctx.save();
+          ctx.strokeStyle = selRealObj.parent === "Earth" ? realColSat : realColNeo;
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          const segs = isMobile ? 48 : 72;
+          let started = false;
+          for (let s = 0; s <= segs; s++) {
+            E.keplerPosInto(effOrb, nowUtcS + (s / segs) * perS, SCRATCH_REL);
+            const dx = parPos[0] + SCRATCH_REL[0] - pivX - coX;
+            const dy = parPos[1] + SCRATCH_REL[1] - pivY - coY;
+            const dz = parPos[2] + SCRATCH_REL[2] - pivZ - coZ;
+            const cz = dx * fx + dy * fy + dz * fz;
+            if (cz <= nearClip) { started = false; continue; }
+            const inv = focal / cz;
+            const sx = halfW + (dx * rx + dy * ry + dz * rz) * inv;
+            const sy = halfH - (dx * uxv + dy * uyv + dz * uzv) * inv;
+            if (!started) { ctx.moveTo(sx, sy); started = true; } else ctx.lineTo(sx, sy);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      const ICONIC_SHOW_LABELS = new Set([25544, 48274, 20580, 50463]);
+      for (let i = 0; i < realObjs.length; i++) {
+        const ro = realObjs[i];
+        const isEarthSat = ro.parent === "Earth";
+        const isL2 = ro.lagrange === "SE-L2";
+        if (cam.localOnly && !isEarthSat && !isL2 && ro.id !== selectedRealId) continue;
+        if (cam.localOnly && cam.centerBody !== "Earth" && isEarthSat && ro.id !== selectedRealId) continue;
+
+        let wx, wy, wz;
+        if (isEarthSat) {
+          const stR = RS.propagateState(ro, nowUtcS, REAL_BODY_CACHE);
+          wx = earthPos[0] + stR.rel[0];
+          wy = earthPos[1] + stR.rel[1];
+          wz = earthPos[2] + stR.rel[2];
+        } else if (isL2) {
+          const stR = RS.propagateState(ro, nowS, BODY_POS_CACHE);
+          wx = stR.helio[0]; wy = stR.helio[1]; wz = stR.helio[2];
+        } else {
+          const stR = RS.propagateState(ro, nowUtcS, REAL_BODY_CACHE);
+          wx = stR.helio[0]; wy = stR.helio[1]; wz = stR.helio[2];
+        }
+
+        const dx = wx - pivX - coX;
+        const dy = wy - pivY - coY;
+        const dz = wz - pivZ - coZ;
+        const cz = dx * fx + dy * fy + dz * fz;
+        if (cz <= nearClip) continue;
+        const inv = focal / cz;
+        const sx = halfW + (dx * rx + dy * ry + dz * rz) * inv;
+        const sy = halfH - (dx * uxv + dy * uyv + dz * uzv) * inv;
+        if (sx < 6 || sx > w - 6 || sy < 42 || sy > h - 6) continue;
+
+        realPlotted++;
+        const isSelR = ro.id === selectedRealId;
+        const isHovR = ro.id === cam.hoverRealId;
+        const col = isL2 ? realColL2 : (isEarthSat ? realColSat : realColNeo);
+
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = isSelR ? 1.8 : 1.2;
+
+        if (ro.category === "STATION") {
+          ctx.fillRect(sx - 3, sy - 3, 6, 6);
+          ctx.strokeRect(sx - 6, sy - 6, 12, 12);
+        } else if (isL2 || ro.category === "SCIENCE") {
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 4.5); ctx.lineTo(sx + 4.5, sy);
+          ctx.lineTo(sx, sy + 4.5); ctx.lineTo(sx - 4.5, sy); ctx.closePath();
+          ctx.fill();
+        } else if (!isEarthSat) {
+          // Crisp upward triangle for NASA/JPL NEOs & Comets
+          ctx.beginPath();
+          ctx.moveTo(sx, sy - 4.5); ctx.lineTo(sx + 4.2, sy + 3.5); ctx.lineTo(sx - 4.2, sy + 3.5);
+          ctx.closePath();
+          if (ro.category === "NEO-APPROACH" || ro.pha) ctx.fill();
+          else ctx.stroke();
+        } else {
+          ctx.beginPath(); ctx.arc(sx, sy, 2.8, 0, Math.PI * 2); ctx.fill();
+        }
+
+        const showLbl = isSelR || isHovR || (cam.labelsOn && !isMobile && (ICONIC_SHOW_LABELS.has(ro.noradId) || ro.id === "JPL-99942" || ro.category === "NEO-APPROACH"));
+        if (isSelR) {
+          ctx.strokeStyle = pal.ink; ctx.lineWidth = 1.4;
+          ctx.strokeRect(sx - 8, sy - 8, 16, 16);
+        }
+        if (showLbl) {
+          const tag = isSelR ? `[REAL] ${ro.name}` : ro.name;
+          ctx.font = isSelR ? '10.5px ui-monospace, "Cascadia Mono", Consolas, monospace' : '9.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
+          ctx.fillStyle = isSelR ? pal.ink : col;
+          ctx.fillText(tag, clamp(sx + 9, 10, w - 165), clamp(sy + 3, 56, h - 22));
+        }
+
+        cam.realHits.push({ x: sx, y: sy, id: ro.id });
+      }
+
+      // Live UTC Real Sky pill at top center
+      const utcIso = new Date(nowUtcS * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+      const rsBadge = `REAL SKY (${rsOnly ? "ONLY" : "OVERLAY"}) · ${realPlotted} LIVE · ${utcIso}`;
+      ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
+      const rbw = ctx.measureText(rsBadge).width + 16;
+      const rbx = Math.max(10, (w - rbw) * 0.5);
+      const rby = (previewOffsetS && Math.abs(previewOffsetS) >= 1) ? 96 : 72;
+      ctx.fillStyle = pal.badgeBg;
+      ctx.fillRect(rbx, rby, rbw, 19);
+      ctx.strokeStyle = realColSat; ctx.lineWidth = 1;
+      ctx.strokeRect(rbx, rby, rbw, 19);
+      ctx.fillStyle = realColSat;
+      ctx.fillText(rsBadge, rbx + 8, rby + 12.5);
+    }
+
     // 7. Bottom-left technical telemetry badge (`ALT ... · VEL ...`)
     let altBadge = "";
-    if (selObj) {
+    if (selRealObj && RS) {
+      const stR = RS.propagateState(selRealObj, nowUtcS, REAL_BODY_CACHE);
+      const spd = E.vLen(stR.vel);
+      if (selRealObj.parent === "Earth") {
+        const altKm = Math.max(0, E.vLen(stR.rel) - E.BODIES.Earth.r);
+        altBadge = `REAL ${selRealObj.name} · ALT ${altKm.toFixed(1)} km · VEL ${spd.toFixed(2)} km/s`;
+      } else {
+        const rAu = E.vLen(stR.helio) / E.AU_KM;
+        altBadge = `REAL ${selRealObj.name} · ${rAu.toFixed(3)} AU · VEL ${spd.toFixed(2)} km/s`;
+      }
+    } else if (selObj) {
       const rel = E.keplerToState(selObj.orbit, nowS);
       const par = E.BODIES[selObj.orbit.parent];
       const altKm = Math.max(0, E.vLen(rel.p) - par.r);
@@ -1509,7 +1722,7 @@
     }
 
     ctx.restore();
-    return { plotted, focusObj, selTelemetry };
+    return { plotted: plotted + realPlotted, realPlotted, focusObj, focusRealObj, selTelemetry };
   }
 
   // Full desktop mouse + mobile multi-touch (1-finger 3D orbit, 2-finger pinch zoom & pan, double-tap focus)
@@ -1519,18 +1732,26 @@
     let panMode = false;
     let lastPinchDist = 0;
     let lastPinchMidX = 0, lastPinchMidY = 0;
-    let lastTapTime = 0, lastTapX = 0, lastTapY = 0, lastTapId = null;
+    let lastTapTime = 0, lastTapX = 0, lastTapY = 0, lastTapKey = null;
 
     function hitTest(mx, my, isTouch) {
       let bestD = isTouch ? 24 : 15;
+      let bestRealId = null;
+      const rh = cam.realHits || [];
+      for (let i = 0; i < rh.length; i++) {
+        const d = Math.hypot(mx - rh[i].x, my - rh[i].y);
+        if (d < bestD) { bestD = d; bestRealId = rh[i].id; }
+      }
       let bestId = null;
       const n = cam.hitCount;
       const hx = cam.hitX, hy = cam.hitY, hid = cam.hitId;
       for (let i = 0; i < n; i++) {
         const d = Math.hypot(mx - hx[i], my - hy[i]);
-        if (d < bestD) { bestD = d; bestId = hid[i]; }
+        if (d < bestD) { bestD = d; bestId = hid[i]; bestRealId = null; }
       }
-      return bestId;
+      if (bestRealId != null) return { realId: bestRealId, id: null };
+      if (bestId != null) return { realId: null, id: bestId };
+      return null;
     }
 
     canvas.oncontextmenu = ev => ev.preventDefault();
@@ -1555,8 +1776,10 @@
       const mx = ev.clientX - rc.left, my = ev.clientY - rc.top;
       if (!ptrs.has(ev.pointerId)) {
         if (ev.pointerType !== "touch") {
-          cam.hoverId = hitTest(mx, my, false);
-          canvas.style.cursor = cam.hoverId != null ? "pointer" : "grab";
+          const hit = hitTest(mx, my, false);
+          cam.hoverId = hit ? hit.id : null;
+          cam.hoverRealId = hit ? hit.realId : null;
+          canvas.style.cursor = hit ? "pointer" : "grab";
         }
         return;
       }
@@ -1618,16 +1841,18 @@
         const rc = canvas.getBoundingClientRect();
         const mx = ev.clientX - rc.left, my = ev.clientY - rc.top;
         const isTouch = ev.pointerType === "touch";
-        const id = hitTest(mx, my, isTouch);
+        const hit = hitTest(mx, my, isTouch);
         const now = performance.now();
-        if (id != null) {
-          // Reliable cross-platform double-tap / double-click detection!
-          if (id === lastTapId && (now - lastTapTime) < 360 && Math.hypot(mx - lastTapX, my - lastTapY) < 32) {
-            lastTapTime = 0; lastTapId = null;
-            if (callbacks.onFocus) callbacks.onFocus(id);
+        if (hit) {
+          const key = hit.realId ? `R:${hit.realId}` : `G:${hit.id}`;
+          if (key === lastTapKey && (now - lastTapTime) < 360 && Math.hypot(mx - lastTapX, my - lastTapY) < 32) {
+            lastTapTime = 0; lastTapKey = null;
+            if (hit.realId && callbacks.onFocusReal) callbacks.onFocusReal(hit.realId);
+            else if (hit.id != null && callbacks.onFocus) callbacks.onFocus(hit.id);
           } else {
-            lastTapTime = now; lastTapX = mx; lastTapY = my; lastTapId = id;
-            if (callbacks.onSelect) callbacks.onSelect(id);
+            lastTapTime = now; lastTapX = mx; lastTapY = my; lastTapKey = key;
+            if (hit.realId && callbacks.onSelectReal) callbacks.onSelectReal(hit.realId);
+            else if (hit.id != null && callbacks.onSelect) callbacks.onSelect(hit.id);
           }
         }
       }
@@ -1638,12 +1863,12 @@
 
     canvas.onwheel = ev => {
       ev.preventDefault();
-      if (ev.deltaY < 0 && cam.focusObjId == null) {
+      if (ev.deltaY < 0 && cam.focusObjId == null && cam.focusRealId == null) {
         const rc = canvas.getBoundingClientRect();
-        const hid = hitTest(ev.clientX - rc.left, ev.clientY - rc.top, false);
-        if (hid != null && callbacks.onFocus) {
-          callbacks.onFocus(hid);
-          return;
+        const hit = hitTest(ev.clientX - rc.left, ev.clientY - rc.top, false);
+        if (hit) {
+          if (hit.realId && callbacks.onFocusReal) { callbacks.onFocusReal(hit.realId); return; }
+          if (hit.id != null && callbacks.onFocus) { callbacks.onFocus(hit.id); return; }
         }
       }
       zoomByFactor(cam, Math.pow(1.0015, clamp(ev.deltaY, -240, 240)));
@@ -1656,6 +1881,7 @@
     createCamera,
     setPreset,
     focusObject,
+    focusRealObject,
     exitFocus,
     zoomByFactor,
     stepCamera,

@@ -8,7 +8,7 @@ import "core:strings"
 import sdl "vendor:sdl3"
 import sim "../src/sim"
 
-workstation_init :: proc() -> Workstation {
+workstation_init :: proc(load_cfg := true) -> Workstation {
     ws := Workstation{
         active_app          = .TRACK,
         track_view          = .Earth_LEO,
@@ -39,8 +39,24 @@ workstation_init :: proc() -> Workstation {
             launcher       = .Small_LEO_Rocket,
             autonomy       = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Mine_And_Flag_Platinum, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
         },
-        last_message = "0RB1T // RESTRICTED ACCESS GRANTED. 1,540+ Solar System tracks live. Select any app [1-9].",
-        map_hits     = make([dynamic]struct{ x, y: f32, obj_id: u64 }),
+        last_message      = "0RB1T // RESTRICTED ACCESS GRANTED. 1,540+ tracks + Real-World Sky + Shared Sky ready.",
+        map_hits          = make([dynamic]struct{ x, y: f32, obj_id: u64 }),
+        selected_real_idx = -1,
+        focus_real_idx    = -1,
+        real_hits         = make([dynamic]struct{ x, y: f32, idx: int }),
+    }
+    ws.realsky, _ = sim.realsky_load_baked()
+    if load_cfg {
+        desk_config_load(&ws)
+    } else {
+        ws.cloud.server_url = strings.clone(DEFAULT_SERVER_URL)
+        ws.cloud.sync_status = "GUEST"
+        ws.cloud.shared_status = "SOLO"
+        set_buf_str(ws.cloud.input_url[:], &ws.cloud.input_url_len, DEFAULT_SERVER_URL)
+        apply_desk_theme(.Dark, 0)
+    }
+    if ws.cloud.shared_sky_on {
+        ws.clock_policy = .Multiplayer_Realtime
     }
     sim.agency_refresh_contracts(&ws.u, &ws.ag)
     if wren, ok := sim.universe_find_by_designation(&ws.u, "WREN-01"); ok {
@@ -54,7 +70,13 @@ workstation_destroy :: proc(ws: ^Workstation) {
     sim.universe_destroy(&ws.u)
     sim.emergent_destroy(&ws.es)
     sim.agency_destroy(&ws.ag)
+    sim.realsky_destroy(&ws.realsky)
     delete(ws.map_hits)
+    delete(ws.real_hits)
+    delete(ws.cloud.server_url)
+    delete(ws.cloud.handle)
+    delete(ws.cloud.token)
+    delete(ws.cloud.recovery_key)
 }
 
 render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]Button) {
@@ -62,46 +84,62 @@ render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]B
     fill_rect(r, 0, 0, WIN_W, WIN_H, COL_BG)
     stroke_rect(r, 0, 0, WIN_W, WIN_H, COL_BORDER)
 
-    // 1. Top archival micro-strip (y: 0..22)
-    fill_rect(r, 1, 1, WIN_W - 2, 21, COL_HEADER)
-    set_col(r, COL_GRID)
-    sdl.RenderLine(r, 0, 22, WIN_W, 22)
-    draw_text(r, 14, 7, fmt.tprintf("0RB1T %s DEEP SPACE NETWORK  //  OPERATIONS", sim.ORBIT_VERSION), COL_DIM)
-    draw_text(r, 804, 7, fmt.tprintf("TRACKS %d  .  FUNDS %s  .  INTERNAL DISTRIBUTION  .  COPY 03",
-        len(ws.u.objects), fmt_money(ws.ag.funds_usd)), COL_DIM)
+    // 1. Top archival micro-strip with Style 04 Theme / Accent / ORBI / Real Sky / Shared Sky / Account controls (y: 0..24)
+    fill_rect(r, 1, 1, WIN_W - 2, 23, COL_HEADER)
+    set_col(r, COL_BORDER)
+    sdl.RenderLine(r, 0, 24, WIN_W, 24)
+    draw_text(r, 12, 8, fmt.tprintf("0RB1T %s  //  TRACKS %d  .  FUNDS %s",
+        sim.ORBIT_VERSION, len(ws.u.objects), fmt_money(ws.ag.funds_usd)), COL_DIM)
 
-    // 2. Console header bar with stepped 3-bar glyph + monochrome app switcher (y: 22..68)
-    fill_rect(r, 1, 23, WIN_W - 2, 45, COL_PANEL)
+    // Interactive v5 workstation toolbar buttons in top-right micro-strip
+    add_btn(btns, 702,  3, 74,  18, theme_label(ws.theme), "cycle_theme", false)
+    add_btn(btns, 780,  3, 88,  18, "  ACCENT",            "toggle_accent_picker", ws.cloud.accent_picker_open, COL_AMBER)
+    add_btn(btns, 872,  3, 64,  18, "ORBI",                "toggle_orbi", !ws.orbi_tucked)
+    add_btn(btns, 940,  3, 98,  18, realsky_mode_label(ws.realsky_mode), "cycle_realsky", ws.realsky_mode != .Off, COL_REAL_SAT)
+    sky_lbl := ws.cloud.shared_sky_on ? fmt.tprintf("SHARED:%d", max(1, ws.cloud.shared_agencies)) : "SOLO SKY"
+    add_btn(btns, 1042, 3, 108, 18, sky_lbl, "toggle_shared_sky", ws.cloud.shared_sky_on, COL_GREEN)
+    acct_lbl := len(ws.cloud.handle) > 0 ? fmt.tprintf("@%s", ws.cloud.handle[:min(len(ws.cloud.handle), 12)]) : "CLOUD ACCOUNT"
+    add_btn(btns, 1154, 3, 194, 18, acct_lbl, "open_account_modal", len(ws.cloud.token) >= 16, COL_AMBER)
+
+    // 2. Console header bar with stepped 3-bar glyph + MISSION CTRL toggle + 9-app dock (y: 24..68)
+    fill_rect(r, 1, 25, WIN_W - 2, 43, COL_PANEL)
     set_col(r, COL_BORDER)
     sdl.RenderLine(r, 0, 68, WIN_W, 68)
-    // Stepped 3-bar telemetry mark (reference icon)
-    fill_rect(r, 16, 35, 22, 3, COL_TEXT)
-    fill_rect(r, 20, 42, 14, 3, COL_TEXT)
-    fill_rect(r, 24, 49, 6, 3, COL_TEXT)
-    draw_text(r, 48, 38, "0RB1T", COL_TEXT, 1.5)
-    draw_text(r, 152, 41, "SOLAR NETWORK  /  STN 01  /  SHIFT B", COL_DIM)
+    fill_rect(r, 14, 36, 22, 3, COL_TEXT)
+    fill_rect(r, 18, 43, 14, 3, COL_TEXT)
+    fill_rect(r, 22, 50, 6,  3, COL_TEXT)
+    draw_text(r, 44, 38, "0RB1T", COL_TEXT, 1.45)
+
+    is_mc := ws.layout == .Mission_Control
+    add_btn(btns, 142, 34, 126, 24, is_mc ? "MISSION CTRL" : "9-APP SUITE", "toggle_layout", is_mc, COL_AMBER)
+    draw_text(r, 278, 42, is_mc ? "ALL-IN-ONE COCKPIT (ZERO-TAB)" : "SOLAR NETWORK / STN 01", COL_DIM)
 
     // 9-App monochrome segmented dock in header right
     ax := f32(512)
     for app_id in App_ID {
-        add_btn(btns, ax, 32, 88, 26, APP_NAMES[app_id][2:], fmt.tprintf("app_%d", int(app_id)), ws.active_app == app_id)
+        add_btn(btns, ax, 33, 88, 25, APP_NAMES[app_id][2:], fmt.tprintf("app_%d", int(app_id)), !is_mc && ws.active_app == app_id)
         ax += 92
     }
 
-    // 3. Active Application Viewport
-    switch ws.active_app {
-    case .TRACK:   render_track(r, ws, btns)
-    case .CATLOG:  render_catlog(r, ws, btns)
-    case .FLIGHT:  render_flight(r, ws, btns)
-    case .TRAJECT: render_traject(r, ws, btns)
-    case .SPECTRA: render_spectra(r, ws, btns)
-    case .LAUNCH:  render_launch(r, ws, btns)
-    case .NETWORK: render_network(r, ws, btns)
-    case .AGENCY:  render_agency(r, ws, btns)
-    case .ARCHIVE: render_archive(r, ws, btns)
+    // 3. ORBI Companion Ribbon (tuckable) + Active Application or Zero-Tab Mission Control Viewport
+    top_y := render_orbi_ribbon(r, ws, btns)
+    if ws.layout == .Mission_Control {
+        render_mission_control(r, ws, btns, top_y)
+    } else {
+        switch ws.active_app {
+        case .TRACK:   render_track(r, ws, btns, top_y)
+        case .CATLOG:  render_catlog(r, ws, btns, top_y)
+        case .FLIGHT:  render_flight(r, ws, btns, top_y)
+        case .TRAJECT: render_traject(r, ws, btns, top_y)
+        case .SPECTRA: render_spectra(r, ws, btns, top_y)
+        case .LAUNCH:  render_launch(r, ws, btns, top_y)
+        case .NETWORK: render_network(r, ws, btns, top_y)
+        case .AGENCY:  render_agency(r, ws, btns, top_y)
+        case .ARCHIVE: render_archive(r, ws, btns, top_y)
+        }
     }
 
-    // 4. Bottom Tape Replay / Mission Clock Deck (y: 740..840, direct tribute to reference)
+    // 4. Bottom Tape Replay / Mission Clock Deck (y: 740..840)
     fill_rect(r, 1, 740, WIN_W - 2, 99, COL_HEADER)
     set_col(r, COL_BORDER)
     sdl.RenderLine(r, 0, 740, WIN_W, 740)
@@ -121,14 +159,13 @@ render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]B
     add_btn(btns, 1202, 748, 74, 26, "+90d >>",        "step_90d", false)
     add_btn(btns, 1282, 748, 62, 26, "Reset",          "reset_3d", false)
 
-    // Timeline rule + diagonal hatched occultation zone + orange playhead
+    // Timeline rule + diagonal hatched occultation zone + accent playhead
     tx0 :: f32(16)
     txw :: f32(1328)
     ty0 :: f32(790)
     set_col(r, COL_BORDER)
     sdl.RenderLine(r, tx0, ty0, tx0 + txw, ty0)
     sdl.RenderLine(r, tx0, ty0 + 16, tx0 + txw, ty0 + 16)
-    // Hatched window
     hx0 := tx0 + txw * 0.26
     hxw := txw * 0.60
     set_col(r, COL_GRID)
@@ -136,7 +173,6 @@ render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]B
         sdl.RenderLine(r, hx, ty0 + 16, min(hx0 + hxw, hx + 8), ty0)
     }
     draw_text(r, hx0 + hxw * 0.42, ty0 + 4, "NO CONTACT / DEEP-SPACE WINDOW", COL_DIM)
-    // Orange playhead needle
     cycle := f32((elapsed_s % 21600 + 21600) % 21600) / 21600.0
     phx := tx0 + cycle * txw
     set_col(r, COL_AMBER)
@@ -148,16 +184,57 @@ render_workstation :: proc(r: ^sdl.Renderer, ws: ^Workstation, btns: ^[dynamic]B
     draw_text(r, tx0 + txw * 0.75, 816, "04:30", COL_DIM)
     draw_text(r, tx0 + txw - 40, 816, "06:00", COL_DIM)
 
-    // Draw all interactive buttons on top
-    for b in btns^ {
-        draw_button(r, b)
+    // Draw base workstation buttons first, plus live color swatch dot on ACCENT button
+    base_cnt := len(btns^)
+    for i in 0..<base_cnt {
+        draw_button(r, btns[i])
+    }
+    fill_rect(r, 785, 7, 10, 10, ACCENT_PRESETS[ws.accent_idx].col)
+    stroke_rect(r, 785, 7, 10, 10, COL_BORDER)
+
+    // Render overlays (accent popover + Proxmox Account modal) and draw their buttons on top
+    render_overlays(r, ws, btns)
+    for i in base_cnt..<len(btns^) {
+        draw_button(r, btns[i])
     }
 }
 
 handle_ws_button :: proc(id: string, ws: ^Workstation) {
-    // App switcher
+    // v5 Theme, Accent, Layout, ORBI, Real Sky, Shared Sky, Proxmox Account handlers
+    if strings.has_prefix(id, "pick_acc_") {
+        if v, ok := strconv.parse_int(id[9:], 10); ok && v >= 0 && v < len(ACCENT_PRESETS) {
+            ws.accent_idx = v
+            apply_desk_theme(ws.theme, ws.accent_idx)
+            ws.cloud.accent_picker_open = false
+            desk_config_save(ws)
+            ws.last_message = fmt.tprintf("Highlight accent set to %s (%s).", ACCENT_PRESETS[v].name, ACCENT_PRESETS[v].hex)
+        }
+        return
+    }
+    if strings.has_prefix(id, "real_jump_") {
+        if v, ok := strconv.parse_int(id[10:], 10); ok {
+            ws_focus_real_object(ws, v)
+        }
+        return
+    }
+    if strings.has_prefix(id, "acct_tab_") {
+        if v, ok := strconv.parse_int(id[9:], 10); ok && v >= 0 && v <= 2 {
+            ws.cloud.modal_tab = Account_Modal_Tab(v)
+            ws.cloud.modal_msg = ""
+        }
+        return
+    }
+    if strings.has_prefix(id, "acct_fld_") {
+        if v, ok := strconv.parse_int(id[9:], 10); ok && v >= 0 && v <= 3 {
+            ws.cloud.focus_field = Account_Focus_Field(v)
+        }
+        return
+    }
+
+    // App switcher (automatically returns from Mission Control to the chosen app)
     if strings.has_prefix(id, "app_") {
         if v, ok := strconv.parse_int(id[4:], 10); ok && v >= 0 && v < len(App_ID) {
+            ws.layout = .Classic_9App
             ws.active_app = App_ID(v)
         }
         return
@@ -169,7 +246,10 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
         return
     }
     if strings.has_prefix(id, "sel_") {
-        if v, ok := strconv.parse_u64_of_base(id[4:], 10); ok { ws.selected_obj_id = v }
+        if v, ok := strconv.parse_u64_of_base(id[4:], 10); ok {
+            ws.selected_obj_id = v
+            ws.selected_real_idx = -1
+        }
         return
     }
     if strings.has_prefix(id, "prb_") {
@@ -227,6 +307,82 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     }
 
     switch id {
+    case "cycle_theme":
+        ws.theme = Desk_Theme((int(ws.theme) + 1) % 3)
+        apply_desk_theme(ws.theme, ws.accent_idx)
+        desk_config_save(ws)
+        ws.last_message = fmt.tprintf("Style 04 theme switched to %s (persisted).", theme_label(ws.theme))
+    case "toggle_accent_picker":
+        ws.cloud.accent_picker_open = !ws.cloud.accent_picker_open
+    case "toggle_layout":
+        ws.layout = ws.layout == .Classic_9App ? .Mission_Control : .Classic_9App
+        desk_config_save(ws)
+        ws.last_message = ws.layout == .Mission_Control ? "Zero-Tab MISSION CONTROL cockpit active." : "Classic 9-App workstation suite active."
+    case "toggle_orbi":
+        ws.orbi_tucked = !ws.orbi_tucked
+        desk_config_save(ws)
+    case "orbi_guide":
+        handle_orbi_guide(ws)
+    case "cycle_realsky":
+        ws.realsky_mode = Real_Sky_Mode((int(ws.realsky_mode) + 1) % 3)
+        if ws.realsky_mode != .Off && !ws.realsky_live_fetched {
+            desk_realsky_refresh(ws)
+        }
+        if ws.realsky_mode == .Off {
+            ws.selected_real_idx = -1
+            ws.focus_real_idx = -1
+        } else if ws.selected_real_idx < 0 {
+            if iss := desk_find_realsky_idx(ws, "ISS"); iss >= 0 { ws.selected_real_idx = iss }
+        }
+        desk_config_save(ws)
+        ws.last_message = fmt.tprintf("Real-World Sky mode: %s (%d live spacecraft & NEOs).", realsky_mode_label(ws.realsky_mode), len(ws.realsky.objects))
+    case "realsky_refresh":
+        desk_realsky_refresh(ws)
+    case "real_focus":
+        if ws.focus_real_idx == ws.selected_real_idx && ws.focus_real_idx >= 0 {
+            ws.focus_real_idx = -1
+            ws_set_track_view(ws, ws.track_view)
+        } else if ws.selected_real_idx >= 0 {
+            ws_focus_real_object(ws, ws.selected_real_idx)
+        }
+    case "real_clear":
+        ws.selected_real_idx = -1
+        ws.focus_real_idx = -1
+    case "toggle_shared_sky":
+        if ws.cloud.shared_sky_on {
+            ws.cloud.shared_sky_on = false
+            ws.clock_policy = .Solo_Sandbox
+            ws.cloud.shared_status = "SOLO"
+            desk_config_save(ws)
+            ws.last_message = "Switched to SOLO SANDBOX mode (time-warp unlocked)."
+        } else {
+            ws.cloud.shared_sky_on = true
+            ws.clock_policy = .Multiplayer_Realtime
+            if !desk_shared_sky_sync(ws, true) {
+                ws.cloud.shared_sky_on = false
+                ws.clock_policy = .Solo_Sandbox
+            }
+            desk_config_save(ws)
+        }
+    case "open_account_modal":
+        ws.cloud.modal_open = !ws.cloud.modal_open
+        ws.cloud.accent_picker_open = false
+        if ws.cloud.modal_open { ws.cloud.focus_field = .Handle }
+    case "acct_close":
+        ws.cloud.modal_open = false
+    case "acct_submit":
+        desk_account_submit(ws)
+    case "acct_push":
+        desk_account_push_save(ws)
+    case "acct_pull":
+        desk_account_pull_save(ws)
+    case "acct_logout":
+        delete(ws.cloud.token); ws.cloud.token = ""
+        delete(ws.cloud.handle); ws.cloud.handle = ""
+        delete(ws.cloud.recovery_key); ws.cloud.recovery_key = ""
+        ws.cloud.sync_status = "GUEST"
+        ws.cloud.modal_msg = "Signed out cleanly."
+        desk_config_save(ws)
     case "tv_solar": ws_set_track_view(ws, .Solar_Full)
     case "tv_inner": ws_set_track_view(ws, .Inner_System)
     case "tv_belt":  ws_set_track_view(ws, .Belt_Jupiter)
@@ -275,7 +431,12 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     case "jump_traject": ws.active_app = .TRAJECT
     case "act_observe":
         res := sim.act_observe_object_with_agency(&ws.u, &ws.ag, ws.selected_obj_id, ws.u.now_s)
-        if res.ok { sim.agency_sell_science(&ws.ag, res.reward_usd) }
+        if res.ok {
+            sim.agency_sell_science(&ws.ag, res.reward_usd)
+            if obj, ok_o := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok_o {
+                desk_shared_claim_discovery(ws, obj)
+            }
+        }
         ws.last_message = res.summary
     case "act_survey":
         if obj, ok := sim.universe_find_object(&ws.u, ws.selected_obj_id); ok {
@@ -290,6 +451,9 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
                 res = sim.act_investigate_derelict(&ws.u, ws.ag.id, obj.id, ws.u.now_s)
             } else {
                 res = sim.act_observe_object_with_agency(&ws.u, &ws.ag, obj.id, ws.u.now_s)
+            }
+            if res.ok {
+                desk_shared_claim_discovery(ws, obj)
             }
             if res.ok && res.reward_usd > 0 {
                 queued := sim.agency_queue_science(&ws.ag, res.reward_usd)
@@ -504,8 +668,20 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     case "ll_1": ws.launch_bp.launcher = .Medium_GTO_Rocket
     case "ll_2": ws.launch_bp.launcher = .Heavy_Interplanetary
     case "exec_launch":
+        m_pre := sim.evaluate_blueprint(&ws.u, ws.ag.id, ws.launch_bp, ws.launch_target)
+        grant: i64 = !ws.orbi.first_grant_used ? min(i64(1_000_000), max(i64(0), m_pre.final_cost_usd - 450_000)) : 0
+        if grant > 0 { ws.ag.funds_usd += grant }
         pid, _, ok_l, msg := sim.agency_launch_spacecraft(&ws.u, &ws.ag, ws.launch_bp, ws.launch_target, ws.u.now_s)
-        if ok_l { ws.selected_probe_id = pid; ws.selected_obj_id = pid }
+        if ok_l {
+            ws.selected_probe_id = pid
+            ws.selected_obj_id = pid
+            if grant > 0 { ws.orbi.first_grant_used = true }
+            ws.orbi.launch_sat = true
+            ws.orbi.first_sat_name = ws.launch_bp.name
+            if ws.cloud.shared_sky_on { _ = desk_shared_sky_sync(ws, true) }
+        } else if grant > 0 {
+            ws.ag.funds_usd -= grant
+        }
         ws.last_message = msg
     case "act_deploy_relay":
         _ = sim.deploy_player_relay(&ws.u, "COOP-PARTNER", "JOVE-RELAY-ALPHA",
@@ -564,7 +740,7 @@ handle_ws_button :: proc(id: string, ws: ^Workstation) {
     }
 }
 
-// Offscreen visual verification: renders ALL 9 restricted-access workstation applications to BMP!
+// Offscreen visual verification: renders ALL 9 classic apps + Mission Control + Light Hybrid + Blueprint Paper Real Sky!
 run_snapshot_suite :: proc(out_dir: string) -> bool {
     _ = os.make_directory(out_dir)
     surf := sdl.CreateSurface(WIN_W, WIN_H, .RGBA32)
@@ -574,18 +750,16 @@ run_snapshot_suite :: proc(out_dir: string) -> bool {
     if rend == nil { return false }
     defer sdl.DestroyRenderer(rend)
 
-    ws := workstation_init()
+    ws := workstation_init(false)
     defer workstation_destroy(&ws)
 
     // Advance 12h overnight so TRACK & ARCHIVE showcase real collision debris + Jupiter perturbation!
     sim.universe_advance(&ws.u, &ws.es, ws.u.now_s + 12 * 3600, ws.ag.id)
-    // Launch JOVE-CLIPPER-1 & plot a real 90-day Jupiter transfer so FLIGHT & TRAJECT are rich!
     pid, _, ok_l, _ := sim.agency_launch_spacecraft(&ws.u, &ws.ag, ws.launch_bp, .Jupiter, ws.u.now_s)
     if ok_l {
         ws.selected_probe_id = pid
         _, _, _ = sim.schedule_probe_transfer(&ws.u, &ws.es, ws.ag.id, pid, .Jupiter, 0, ws.u.now_s, 90 * 86400, 6_200.0, 2_100.0)
     }
-    // Survey 16-Psyche-B so SPECTRA showcases a real Platinum-rich M-type spectral assay!
     if ps, ok_ps := sim.universe_find_by_designation(&ws.u, "16-Psyche-B"); ok_ps {
         _ = sim.act_survey_asteroid(&ws.u, ws.ag.id, ps.id, ws.u.now_s)
         ws.selected_obj_id = ps.id
@@ -607,6 +781,7 @@ run_snapshot_suite :: proc(out_dir: string) -> bool {
     }
 
     for app_id in App_ID {
+        ws.layout = .Classic_9App
         ws.active_app = app_id
         if app_id == .TRACK { ws.track_view = .Earth_LEO }
         if app_id == .CATLOG { ws.catlog_filter = int(sim.Object_Kind.Derelict_Spacecraft) }
@@ -617,6 +792,38 @@ run_snapshot_suite :: proc(out_dir: string) -> bool {
         if !sdl.SaveBMP(surf, cs) { return false }
         free_all(context.temp_allocator)
     }
+
+    // 10. Zero-Tab Mission Control (Dark Signature + ORBI visible)
+    ws.layout = .Mission_Control
+    ws.orbi_tucked = false
+    ws.track_view = .Earth_LEO
+    render_workstation(rend, &ws, &btns)
+    sdl.RenderPresent(rend)
+    if !sdl.SaveBMP(surf, strings.clone_to_cstring(fmt.tprintf("%s/10_mission_ctrl.bmp", out_dir), context.temp_allocator)) { return false }
+    free_all(context.temp_allocator)
+
+    // 11. Style 04B Light Hybrid + Orbital Cyan Accent
+    ws.theme = .Light
+    ws.accent_idx = 4
+    apply_desk_theme(ws.theme, ws.accent_idx)
+    ws.layout = .Classic_9App
+    ws.active_app = .TRACK
+    render_workstation(rend, &ws, &btns)
+    sdl.RenderPresent(rend)
+    if !sdl.SaveBMP(surf, strings.clone_to_cstring(fmt.tprintf("%s/11_light_theme.bmp", out_dir), context.temp_allocator)) { return false }
+    free_all(context.temp_allocator)
+
+    // 12. Style 04C Daylight Blueprint Paper + Real-World Sky OVERLAY (ISS Selected)
+    ws.theme = .Paper
+    ws.accent_idx = 0
+    apply_desk_theme(ws.theme, ws.accent_idx)
+    ws.realsky_mode = .Overlay
+    if iss := desk_find_realsky_idx(&ws, "ISS"); iss >= 0 { ws.selected_real_idx = iss }
+    ws.track_view = .Earth_LEO
+    render_workstation(rend, &ws, &btns)
+    sdl.RenderPresent(rend)
+    if !sdl.SaveBMP(surf, strings.clone_to_cstring(fmt.tprintf("%s/12_paper_realsky.bmp", out_dir), context.temp_allocator)) { return false }
+    free_all(context.temp_allocator)
     return true
 }
 
@@ -626,7 +833,7 @@ main :: proc() {
             fmt.eprintln("Snapshot suite failed.")
             os.exit(1)
         }
-        fmt.println("9-app workstation snapshots written to", os.args[2])
+        fmt.println("12-view v5 workstation snapshots written to", os.args[2])
         return
     }
 
@@ -646,16 +853,22 @@ main :: proc() {
     defer sdl.DestroyRenderer(rend)
     defer sdl.DestroyWindow(win)
 
-    ws := workstation_init()
+    ws := workstation_init(true)
     defer workstation_destroy(&ws)
 
     btns := make([dynamic]Button)
     defer delete(btns)
 
     running := true
+    text_input_on := false
     last_ticks := sdl.GetTicks()
     accum_s := 0.0
     for running {
+        if ws.cloud.modal_open != text_input_on {
+            text_input_on = ws.cloud.modal_open
+            if text_input_on { _ = sdl.StartTextInput(win) } else { _ = sdl.StopTextInput(win) }
+        }
+
         now_ticks := sdl.GetTicks()
         dt := f64(now_ticks - last_ticks) / 1000.0
         last_ticks = now_ticks
@@ -666,46 +879,83 @@ main :: proc() {
             ws.u.now_s += sec
         }
 
+        in_3d := ws.layout == .Mission_Control || ws.active_app == .TRACK
         ev: sdl.Event
         for sdl.PollEvent(&ev) {
             #partial switch ev.type {
             case .QUIT: running = false
+            case .TEXT_INPUT:
+                if ws.cloud.modal_open && len(ws.cloud.token) < 16 {
+                    txt := string(ev.text.text)
+                    switch ws.cloud.focus_field {
+                    case .Server_URL:   buf_append_text(ws.cloud.input_url[:],    &ws.cloud.input_url_len,    txt)
+                    case .Handle:       buf_append_text(ws.cloud.input_handle[:], &ws.cloud.input_handle_len, txt)
+                    case .Password:     buf_append_text(ws.cloud.input_pass[:],   &ws.cloud.input_pass_len,   txt)
+                    case .Recovery_Key: buf_append_text(ws.cloud.input_rec[:],    &ws.cloud.input_rec_len,    txt)
+                    }
+                }
             case .KEY_DOWN:
+                if ws.cloud.modal_open {
+                    switch ev.key.key {
+                    case sdl.K_ESCAPE: ws.cloud.modal_open = false
+                    case sdl.K_BACKSPACE:
+                        if len(ws.cloud.token) < 16 {
+                            switch ws.cloud.focus_field {
+                            case .Server_URL:   buf_backspace(&ws.cloud.input_url_len)
+                            case .Handle:       buf_backspace(&ws.cloud.input_handle_len)
+                            case .Password:     buf_backspace(&ws.cloud.input_pass_len)
+                            case .Recovery_Key: buf_backspace(&ws.cloud.input_rec_len)
+                            }
+                        }
+                    case sdl.K_TAB:
+                        max_f := ws.cloud.modal_tab == .Recover ? 4 : 3
+                        ws.cloud.focus_field = Account_Focus_Field((int(ws.cloud.focus_field) + 1) % max_f)
+                    case sdl.K_RETURN, sdl.K_KP_ENTER:
+                        if len(ws.cloud.token) < 16 { desk_account_submit(&ws) }
+                    }
+                    continue
+                }
                 switch ev.key.key {
                 case sdl.K_ESCAPE:
-                    if ws.focus_obj_id != 0 {
+                    if ws.cloud.accent_picker_open {
+                        ws.cloud.accent_picker_open = false
+                    } else if ws.focus_obj_id != 0 || ws.focus_real_idx >= 0 {
                         ws_set_track_view(&ws, ws.track_view)
                     } else {
                         running = false
                     }
                 case sdl.K_F:
-                    if ws.active_app == .TRACK { ws_focus_object(&ws, ws.selected_obj_id) }
-                case sdl.K_G:
-                    ws.grid_on = !ws.grid_on
-                case sdl.K_1: ws.active_app = .TRACK
-                case sdl.K_2: ws.active_app = .CATLOG
-                case sdl.K_3: ws.active_app = .FLIGHT
-                case sdl.K_4: ws.active_app = .TRAJECT
-                case sdl.K_5: ws.active_app = .SPECTRA
-                case sdl.K_6: ws.active_app = .LAUNCH
-                case sdl.K_7: ws.active_app = .NETWORK
-                case sdl.K_8: ws.active_app = .AGENCY
-                case sdl.K_9: ws.active_app = .ARCHIVE
+                    if in_3d {
+                        if ws.selected_real_idx >= 0 { ws_focus_real_object(&ws, ws.selected_real_idx) } else { ws_focus_object(&ws, ws.selected_obj_id) }
+                    }
+                case sdl.K_G: ws.grid_on = !ws.grid_on
+                case sdl.K_M: handle_ws_button("toggle_layout", &ws)
+                case sdl.K_T: handle_ws_button("cycle_theme", &ws)
+                case sdl.K_R: handle_ws_button("cycle_realsky", &ws)
+                case sdl.K_1: ws.layout = .Classic_9App; ws.active_app = .TRACK
+                case sdl.K_2: ws.layout = .Classic_9App; ws.active_app = .CATLOG
+                case sdl.K_3: ws.layout = .Classic_9App; ws.active_app = .FLIGHT
+                case sdl.K_4: ws.layout = .Classic_9App; ws.active_app = .TRAJECT
+                case sdl.K_5: ws.layout = .Classic_9App; ws.active_app = .SPECTRA
+                case sdl.K_6: ws.layout = .Classic_9App; ws.active_app = .LAUNCH
+                case sdl.K_7: ws.layout = .Classic_9App; ws.active_app = .NETWORK
+                case sdl.K_8: ws.layout = .Classic_9App; ws.active_app = .AGENCY
+                case sdl.K_9: ws.layout = .Classic_9App; ws.active_app = .ARCHIVE
                 case sdl.K_LEFT:  ws.catlog_page = max(0, ws.catlog_page - 1)
                 case sdl.K_RIGHT: ws.catlog_page += 1
                 case sdl.K_UP:
-                    if ws.selected_obj_id > 1 { ws.selected_obj_id -= 1 }
+                    if ws.selected_obj_id > 1 { ws.selected_obj_id -= 1; ws.selected_real_idx = -1 }
                 case sdl.K_DOWN:
-                    if ws.selected_obj_id + 1 < ws.u.next_obj_id { ws.selected_obj_id += 1 }
+                    if ws.selected_obj_id + 1 < ws.u.next_obj_id { ws.selected_obj_id += 1; ws.selected_real_idx = -1 }
                 }
             case .MOUSE_WHEEL:
-                if ws.active_app == .TRACK {
+                if !ws.cloud.modal_open && in_3d {
                     factor := ev.wheel.y > 0 ? 0.82 : 1.22
-                    min_d := ws.focus_obj_id != 0 ? 0.05 : 650.0
+                    min_d := (ws.focus_obj_id != 0 || ws.focus_real_idx >= 0) ? 0.05 : 650.0
                     ws.cam_dist_km = clamp(ws.cam_dist_km * factor, min_d, 85.0 * sim.AU_KM)
                 }
             case .MOUSE_MOTION:
-                if ws.dragging && ws.active_app == .TRACK {
+                if ws.dragging && in_3d {
                     dx := f64(ev.motion.x - ws.last_mx)
                     dy := f64(ev.motion.y - ws.last_my)
                     ws.last_mx = ev.motion.x
@@ -715,23 +965,39 @@ main :: proc() {
                     ws.cam_pitch = clamp(ws.cam_pitch + dy * 0.008, -1.48, 1.48)
                 }
             case .MOUSE_BUTTON_UP:
-                if ws.dragging && !ws.drag_moved && ws.active_app == .TRACK {
+                if ws.dragging && !ws.drag_moved && in_3d {
                     mx := ev.button.x
                     my := ev.button.y
-                    best_d := f32(16.0)
-                    best_id: u64 = 0
-                    for h in ws.map_hits {
-                        d := math.hypot(mx - h.x, my - h.y)
-                        if d < best_d {
-                            best_d = d
-                            best_id = h.obj_id
-                        }
+                    // Check Real-World Sky hits first when Real Sky is active
+                    best_rd := f32(14.0)
+                    best_ridx := -1
+                    for rh in ws.real_hits {
+                        d := math.hypot(mx - rh.x, my - rh.y)
+                        if d < best_rd { best_rd = d; best_ridx = rh.idx }
                     }
-                    if best_id != 0 {
-                        if ev.button.clicks >= 2 || best_id == ws.selected_obj_id {
-                            ws_focus_object(&ws, best_id)
+                    if best_ridx >= 0 {
+                        if ev.button.clicks >= 2 || best_ridx == ws.selected_real_idx {
+                            ws_focus_real_object(&ws, best_ridx)
                         } else {
-                            ws.selected_obj_id = best_id
+                            ws.selected_real_idx = best_ridx
+                        }
+                    } else {
+                        best_d := f32(16.0)
+                        best_id: u64 = 0
+                        for h in ws.map_hits {
+                            d := math.hypot(mx - h.x, my - h.y)
+                            if d < best_d {
+                                best_d = d
+                                best_id = h.obj_id
+                            }
+                        }
+                        if best_id != 0 {
+                            ws.selected_real_idx = -1
+                            if ev.button.clicks >= 2 || best_id == ws.selected_obj_id {
+                                ws_focus_object(&ws, best_id)
+                            } else {
+                                ws.selected_obj_id = best_id
+                            }
                         }
                     }
                 }
@@ -740,14 +1006,18 @@ main :: proc() {
                 mx := ev.button.x
                 my := ev.button.y
                 handled := false
-                for b in btns {
+                for i := len(btns) - 1; i >= 0; i -= 1 {
+                    b := btns[i]
                     if point_in_rect(mx, my, b.rect) {
                         handle_ws_button(b.id, &ws)
                         handled = true
                         break
                     }
                 }
-                if !handled && ws.active_app == .TRACK && point_in_rect(mx, my, sdl.FRect{16, 78, 940, 652}) {
+                if !handled && ws.cloud.accent_picker_open {
+                    ws.cloud.accent_picker_open = false
+                }
+                if !handled && !ws.cloud.modal_open && in_3d && point_in_rect(mx, my, ws.vp_rect) {
                     ws.dragging = true
                     ws.drag_moved = false
                     ws.last_mx = mx

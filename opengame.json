@@ -1,7 +1,7 @@
 {
   "$schema": "https://opengame.io/schema/opengame.json",
   "title": "0RB1T",
-  "description": "Command a real-time Solar System tracking network and space agency across 1,540+ continuously simulated orbits that keep moving while you're offline. Track and classify satellites, debris, asteroids, comets, and derelicts in an interactive 3D viewport with Style 04 Dark, Light, and Paper themes, custom accent colors, and an all-in-one Mission Control mode. Follow ORBI, your orbital companion, from first scan to brokering science, completing contracts, launching earning satellites, executing Hohmann transfers, mining ore, and building a profitable space agency.",
+  "description": "Command a real-time Solar System tracking network and space agency across 1,540+ continuously simulated orbits that keep moving while you're offline — plus a Real-World Sky overlay featuring real orbital elements for the ISS, Tiangong, Hubble, JWST at Sun-Earth L2, and NASA/JPL Near-Earth Objects including Apophis and Bennu. Track and classify satellites, debris, asteroids, comets, and derelicts in an interactive 3D viewport with Style 04 Dark, Light, and Paper themes, custom accent colors, and an all-in-one Mission Control mode. Follow ORBI, your orbital companion, from first scan to brokering science, completing contracts, launching earning satellites, executing Hohmann transfers, mining ore, and building a profitable space agency.",
   "tagline": "Command a real-time Solar System tracking network and space agency — 1,540+ orbits that keep moving while you're offline.",
   "genre": "simulation-management",
   "kind": "game",

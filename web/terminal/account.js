@@ -198,7 +198,7 @@
       const m = pr.milestones || {};
       const doneCnt = (m.observe ? 1 : 0) + (m.research ? 1 : 0) + (m.contract ? 1 : 0) + (m.launchSat ? 1 : 0) + (m.profitable ? 1 : 0);
       const payload = {
-        app_version: E?.VERSION || "v4",
+        app_version: E?.VERSION || "v5",
         sim_now_s: Math.round(st.nowS || 0),
         funds_usd: Math.round(st.agency?.funds || 0),
         expected_revision: session.revision || 0,

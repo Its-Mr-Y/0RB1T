@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily 0RB1T Real-World Sky CelesTrak + NASA/JPL Refresh
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

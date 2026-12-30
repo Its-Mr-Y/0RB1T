@@ -299,6 +299,9 @@
       document.addEventListener("click", ev => {
         if (activePopEl && !activePopEl.contains(ev.target)) closeAccentPopover();
       });
+      document.addEventListener("keydown", ev => {
+        if (ev.key === "Escape" && activePopEl) closeAccentPopover();
+      });
     }
   }
 

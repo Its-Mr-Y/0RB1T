@@ -1,0 +1,16 @@
+[Unit]
+Description=0RB1T Real-World Sky Ephemeris Refresh (CelesTrak GP + NASA/JPL NEOs)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=orbit
+Group=orbit
+WorkingDirectory=/var/lib/0rb1t
+ExecStart=/usr/bin/python3 /usr/local/bin/0rb1t-fetch-realsky.py /var/lib/0rb1t/real-sky.json
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/0rb1t
+ProtectHome=yes

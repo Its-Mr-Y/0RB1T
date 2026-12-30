@@ -1,4 +1,4 @@
-# 0RB1T `v4` (`0RB1T.MR-Y.DEV`)
+# 0RB1T `v5` (`0RB1T.MR-Y.DEV`)
 
 **A persistent Solar System orbital simulator and space-agency workstation written in Odin & WebGL.**
 
@@ -51,9 +51,12 @@ Tested on Windows with Odin `dev-2026-12` (cross-typechecked for `linux_amd64`).
     .\0rb1t.exe maneuver 20
     .\0rb1t.exe serve 0rb1t.db 8085 --bind 127.0.0.1
 
-## Self-Hosted Accounts & ORBI Companion (`v4`)
+## Shared Sky, Real-World Sky & Desktop/Mobile Parity (`v5`)
 
-0RB1T `v4` includes optional player accounts and cloud saves served directly by the native Odin `0rb1t serve` binary + SQLite3 WAL (ready for Proxmox CT 101 behind Caddy — see [Proxmox Self-Hosting Guide](docs/PROXMOX.md)), plus **ORBI** (Dockbot-Series Orbital Division), a guided flight-director companion walking new players from first observation to their own earning satellite.
+0RB1T `v5` introduces three flagship pillars across Web (`0rb1t.mr-y.dev`), Native Desktop (`0rb1t-desk`), Android (`0RB1T.apk`), and OpenGame:
+- **Shared Persistent Solar System ("Shared Sky")**: 1-click live 1:1 multiplayer universe backed by native Odin `0rb1t serve` + SQLite WAL with atomic `"FIRST OBSERVED BY @CALLSIGN"` discovery credits, real cross-agency public relay tolls, visible rival fleets in 3D, agency leaderboard, and live activity ticker.
+- **Real-World Sky Layer**: Toggle live CelesTrak GP spacecraft (ISS, Tiangong, Hubble, science/weather/GPS/GEO), JWST at Sun–Earth L2, and NASA/JPL Near-Earth Objects (Apophis, Bennu, Ryugu, Eros, Psyche, Halley, plus upcoming close approaches) right alongside your agency fleet, with a verified baked baseline for 100% offline play.
+- **Native Desktop (`0rb1t-desk`) & Mobile (`0RB1T.apk`) Parity**: Style 04 Dark / Light / Paper themes + custom accent colors, Zero-Tab `MISSION CTRL` cockpit, ORBI animated 5-step companion, Proxmox cloud save sync, Shared Sky, and Real-World Sky across desktop and Android.
 
 ## Versioning (`v1` → `v2` → `v3` ...)
 

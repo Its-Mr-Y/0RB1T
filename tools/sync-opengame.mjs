@@ -28,6 +28,8 @@ for (const entry of fs.readdirSync(src)) {
 let html = fs.readFileSync(path.join(src, "index.html"), "utf8");
 html = html.replace(/\s*<link rel="manifest" href="\.\.\/manifest\.json">\r?\n?/g, "\n");
 html = html.replace(/href="\.\.\/icon\.svg"/g, 'href="./icon.svg"');
+html = html.replace(/<script src="\.\/theme\.js"><\/script>/, '<script>window.ORBIT_STANDALONE = true;</script>\n  <script src="./theme.js"></script>');
+html = html.replace(/\s*<button class="meta-btn" id="btn-sky-mode"[^>]*>[\s\S]*?<\/button>\r?\n?/g, "\n");
 html = html.replace(/\s*<button class="meta-btn" id="btn-account"[^>]*>[\s\S]*?<\/button>\r?\n?/g, "\n");
 html = html.replace(/\s*<script src="\.\/account\.js"><\/script>\r?\n?/g, "\n");
 html = html.replace(/<a class="brand" href="\.\.\/"[^>]*>/g, '<div class="brand">');

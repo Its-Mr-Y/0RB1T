@@ -44,22 +44,29 @@ chmod 750 /var/lib/0rb1t /var/lib/0rb1t/backups
 ldconfig -p | grep -q libsqlite3 || (apt-get update -qq && apt-get install -y -qq libsqlite3-0)
 '"
 
-# 2. Atomically stage the binary
+# 2. Atomically stage the binary & daily Real-World Sky fetcher
 bash "$PVE" "pct exec $CTID -- bash -c 'set -e; cat > /usr/local/bin/.0rb1t.new && chown root:root /usr/local/bin/.0rb1t.new && chmod 755 /usr/local/bin/.0rb1t.new && mv /usr/local/bin/.0rb1t.new /usr/local/bin/0rb1t'" < "$BIN"
+bash "$PVE" "pct exec $CTID -- bash -c 'set -e; cat > /usr/local/bin/.0rb1t-fetch-realsky.py.new && chown root:root /usr/local/bin/.0rb1t-fetch-realsky.py.new && chmod 755 /usr/local/bin/.0rb1t-fetch-realsky.py.new && mv /usr/local/bin/.0rb1t-fetch-realsky.py.new /usr/local/bin/0rb1t-fetch-realsky.py'" < tools/fetch-realsky.py
 
-# 3. Install systemd service + backup timer
+# 3. Install systemd service + backup timer + daily Real-World Sky refresh timer
 bash "$PVE" "pct exec $CTID -- bash -c 'cat > /etc/systemd/system/0rb1t-server.service'" < tools/0rb1t-server.service
 bash "$PVE" "pct exec $CTID -- bash -c 'cat > /etc/systemd/system/0rb1t-backup.service'" < tools/0rb1t-backup.service
 bash "$PVE" "pct exec $CTID -- bash -c 'cat > /etc/systemd/system/0rb1t-backup.timer'" < tools/0rb1t-backup.timer
+bash "$PVE" "pct exec $CTID -- bash -c 'cat > /etc/systemd/system/0rb1t-realsky.service'" < tools/0rb1t-realsky.service
+bash "$PVE" "pct exec $CTID -- bash -c 'cat > /etc/systemd/system/0rb1t-realsky.timer'" < tools/0rb1t-realsky.timer
 
-# 4. Reload systemd, restart service, enable backup timer, and verify /api/v1/universe/health
+# 4. Reload systemd, refresh Real-World Sky feed, restart service, enable timers, and verify health + realsky
 bash "$PVE" "pct exec $CTID -- bash -c 'set -e
 systemctl daemon-reload
+systemctl enable --now 0rb1t-realsky.timer
+systemctl start 0rb1t-realsky.service || true
 systemctl enable --now 0rb1t-server.service
 systemctl restart 0rb1t-server.service
 systemctl enable --now 0rb1t-backup.timer
 sleep 1
 curl -fsS http://127.0.0.1:8085/api/v1/universe/health
+echo
+curl -fsS http://127.0.0.1:8085/api/v1/realsky | head -c 220
 echo
 systemctl is-active 0rb1t-server.service
 '"
