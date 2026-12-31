@@ -261,7 +261,11 @@ public class MainActivity extends Activity {
                 String html;
                 try (InputStream s = in) { html = new String(readAll(s), StandardCharsets.UTF_8); }
                 if (!html.contains("<script src=\"./phone.js\"></script>")) {
-                    html = html.replace("<script src=\"./app.js\"></script>", "<script src=\"./app.js\"></script>\n  <script src=\"./phone.js\"></script>");
+                    if (html.contains("<script type=\"module\" src=\"./app.js\"></script>")) {
+                        html = html.replace("<script type=\"module\" src=\"./app.js\"></script>", "<script type=\"module\" src=\"./app.js\"></script>\n  <script src=\"./phone.js\"></script>");
+                    } else {
+                        html = html.replace("<script src=\"./app.js\"></script>", "<script src=\"./app.js\"></script>\n  <script src=\"./phone.js\"></script>");
+                    }
                 }
                 return new WebResourceResponse("text/html", "utf-8", 200, "OK", NO_CACHE, new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
             }

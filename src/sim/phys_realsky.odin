@@ -1,8 +1,6 @@
 package sim
 
-import "core:fmt"
 import "core:math"
-import "core:os"
 import "core:strings"
 
 // =========================================================================
@@ -268,24 +266,4 @@ realsky_parse_json :: proc(raw: string, allocator := context.allocator) -> (cat:
 
 realsky_load_baked :: proc(allocator := context.allocator) -> (Real_Sky_Catalog, bool) {
     return realsky_parse_json(REALSKY_BAKED_JSON, allocator)
-}
-
-// Loads live JSON from disk if present and valid; otherwise falls back seamlessly to the baked real catalog.
-realsky_read_json_with_etag :: proc(file_path: string, allocator := context.temp_allocator) -> (json_body: string, etag: string, from_file: bool) {
-    if len(file_path) > 0 && os.exists(file_path) {
-        if raw, rerr := os.read_entire_file(file_path, allocator); rerr == nil {
-            s := strings.trim_space(string(raw))
-            if len(s) > 100 && s[0] == '{' && strings.contains(s, `"objects"`) {
-                mtime_ns: i64 = 0
-                if fi, serr := os.stat(file_path, context.temp_allocator); serr == nil {
-                    mtime_ns = fi.modification_time._nsec
-                }
-                et := fmt.aprintf(`"realsky-%d-%d"`, mtime_ns, len(s), allocator = allocator)
-                return s, et, true
-            }
-            delete(raw, allocator)
-        }
-    }
-    et := fmt.aprintf(`"realsky-baked-%d-%d"`, REALSKY_BAKED_GENERATED_S, len(REALSKY_BAKED_JSON), allocator = allocator)
-    return strings.clone(REALSKY_BAKED_JSON, allocator), et, false
 }

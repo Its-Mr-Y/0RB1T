@@ -1,4 +1,4 @@
-package telemetry
+package orbit
 
 import "core:math"
 import "core:testing"

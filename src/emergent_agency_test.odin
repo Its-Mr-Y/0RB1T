@@ -1,9 +1,10 @@
-package telemetry
+package orbit
 
 import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:testing"
+import "host"
 import "sim"
 
 @(test)
@@ -136,11 +137,11 @@ phase2_all_five_unscripted_emergent_stories :: proc(t: ^testing.T) {
     db_uni := "test_universe_persist.db"
     cleanup_db(db_uni)
     defer cleanup_db(db_uni)
-    st_db, derr := sim.store_open(db_uni)
-    testing.expect_value(t, derr, sim.Store_Error.None)
-    defer sim.store_close(st_db)
-    testing.expect_value(t, sim.universe_store_save(st_db, &u, &ag), sim.Store_Error.None)
-    ocnt, ecnt := sim.universe_store_counts(st_db)
+    st_db, derr := host.store_open(db_uni)
+    testing.expect_value(t, derr, host.Store_Error.None)
+    defer host.store_close(st_db)
+    testing.expect_value(t, host.universe_store_save(st_db, &u, &ag), host.Store_Error.None)
+    ocnt, ecnt := host.universe_store_counts(st_db)
     testing.expect_value(t, ocnt, len(u.objects))
     testing.expect_value(t, ecnt, len(u.events))
 }

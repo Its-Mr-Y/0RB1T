@@ -1,66 +1,60 @@
-# 0RB1T `v5` (`0RB1T.MR-Y.DEV`)
+# 0RB1T `v6` (`0RB1T.MR-Y.DEV`)
 
-**A persistent Solar System orbital simulator and space-agency workstation written in Odin & WebGL.**
+**A persistent Real Solar System orbital simulator, in-workstation Orbit Lab console, and space-agency workstation powered by one unified Odin WebAssembly core.**
 
-You have acquired access to a restricted-access Precision Orbital Systems tracking network spanning the Solar System. Thousands of artificial satellites, asteroids, comets, debris clouds, derelict spacecraft, space stations, natural moons, unidentified tracks, and other agencies' probes move under continuous 3D Keplerian physics — whether anyone is watching or not.
+You have acquired access to a restricted-access Precision Orbital Systems tracking network spanning the Solar System. Over 1,540 artificial satellites, asteroids, comets, debris clouds, derelict spacecraft, space stations, natural moons, unidentified tracks, and other agencies' probes move under continuous 3D Keplerian physics — whether anyone is watching or not.
 
 **Everything takes real time. Everything continues while you're offline. Zero mandatory storyline. Zero main character. No predetermined ending. The universe is the protagonist.**
 
-## The 9-Application Workstation Suite (`0rb1t-desk`)
+## The 10-Module Workstation Suite (Unified Odin/WASM + Canvas 3D)
 
 | App | Purpose |
 | --- | --- |
-| `TRACK` | Live Solar System & planetary orbital visualization (1,540–1,880+ plotted objects) |
-| `CATLOG` | Searchable celestial object database (`UNID` fog-of-knowledge & field dossiers) |
-| `FLIGHT` | Spacecraft fleet command, light-time telemetry & autonomous flight rules |
-| `TRAJECT` | Hohmann / patched-conic maneuver & interplanetary transfer planning |
-| `SPECTRA` | Optical/RF signal decoding, spectral classes & platinum/volatile assay analysis |
-| `LAUNCH` | Modular spacecraft assembly, Tsiolkovsky delta-v budgeting & deployment |
-| `NETWORK` | Ground stations, speed-of-light latency table & shared player relays |
-| `AGENCY` | Budgets, government/commercial contracts, personnel & orbital station construction |
-| `ARCHIVE` | Historical observations, discovery credits & unscripted overnight event feed |
+| `TRACK` | Interactive 3D orbital viewport, live RF/eclipse/J2 Target Inspector, and Real-World Sky layer (ISS, Tiangong, Hubble, JWST L2, NASA/JPL NEOs) |
+| `LAB` | **Orbit Lab** — zero-cost in-workstation physics console to dry-run agency blueprints or real CelesTrak/NASA targets against J2 precession, geomagnetic drag, eclipse batteries, radiation belts, and Sutton-Graves aerocapture |
+| `CATLOG` | Searchable celestial database across all 1,540+ tracks, fog-of-knowledge (`UNID-xxxx`), and curated field dossiers |
+| `FLIGHT` | Owned spacecraft fleet command, safe-mode reboot, relay toggles, ISRU refueling, mining shuttles, and speed-of-light command queue |
+| `TRAJECT` | 3D Lambert porkchop transfers, Hohmann burns, Earth→Mars→Jupiter gravity-assist slingshots, and aerocapture corridors |
+| `SPECTRA` | Spectral reflectance analyzer and calibrated Level-4 science package brokerage |
+| `LAUNCH` | Modular spacecraft assembly, live SVG blueprint schematic, Tsiolkovsky delta-v budgeting, First-Launch Grant, and direct Orbit Lab handoff |
+| `NETWORK` | Ground tracking dishes, live Earth-to-planet speed-of-light delay matrix, public relays, and Shared Persistent Sky uplink |
+| `AGENCY` | Treasury & daily cashflow, contract board, orbital station upgrades (solar arrays & ore refineries), and specialist personnel |
+| `ARCHIVE` | Forensic universe event ledger (shift vs. pre-shift warmup) and portable JSON save export/import |
 
-## All 9 Physically Simulated Object Classes
+Also includes a one-click zero-tab **`MISSION CTRL`** 3-column cockpit and the **ORBI** 5-step flight-director companion.
 
-| Object | Operations |
-| --- | --- |
-| Artificial satellites | Track, identify, intercept, service |
-| Asteroids | Discover, survey, mine, redirect |
-| Comets | Predict encounters, collect samples |
-| Space debris | Catalogue, salvage, avoid collisions |
-| Derelict spacecraft | Investigate, recover, repurpose |
-| Space stations | Construct, supply, expand |
-| Unidentified objects | Observe, calculate trajectories, classify |
-| Other players' probes | Track, communicate, cooperate |
-| Natural moons | Map, explore, establish infrastructure |
+## Architecture (`v6` WASM Unification)
+
+Every platform — **Web (`0rb1t.mr-y.dev`)**, **Local Desktop (`0rb1t desk`)**, **Android WebView (`0RB1T.apk`)**, **OpenGame**, and the **Proxmox Shared Sky host (`0rb1t serve`)** — runs **one single pure-Odin orbital simulation (`src/sim/`)**:
+
+- `src/sim/` — Zero-OS pure Odin orbital mechanics, 3D Lambert solver, J2/drag/radiation/aerocapture, Real-World Sky propagator, agency economy, and unified `Session` dispatcher (compiles identically to native x64 AND `js_wasm32`).
+- `src/wasm/` — Zero-dependency `0rb1t-core.wasm` (~707 KB) exposing zero-copy `Float64Array` linear-memory frame buffers (<0.5 ms/frame for 1,600+ objects) and JSON command dispatch.
+- `src/host/` — Native SQLite3 WAL persistence, accounts/cloud saves, Shared Sky HTTP/1.1 API, live `/api/v1/realsky` feed, and static web/WASM host.
+- `web/terminal/` — Clean, zero-bundler ES modules (`app.js`, `src/*.js`, `src/views/*.js`) for UI and Canvas 2D software 3D projection — zero duplicated physics math.
 
 ## Build & Run
 
-Tested on Windows with Odin `dev-2026-12` (cross-typechecked for `linux_amd64`). Zero external runtime dependencies beyond Odin's bundled `SDL3.dll` (for the workstation) and OS-provided SQLite (`winsqlite3.dll` / `libsqlite3.so.0`).
+Tested on Linux and Windows with Odin `dev-2026-12` + `lld` (`wasm-ld`). Zero external runtime dependencies beyond OS-provided SQLite (`libsqlite3.so.0` / `winsqlite3.dll`).
 
-    odin test src -out:tests.exe
-    odin build src -out:0rb1t.exe
-    .\build_desk.bat
-    .\0rb1t-desk.exe
+    # 1. Compile the authoritative Odin WASM core
+    ./tools/build-wasm.sh            # (or .\tools\build-wasm.ps1 on Windows)
 
-## CLI & Persistent Host
+    # 2. Run the native Odin test suite (strict zero-leak memory tracking)
+    odin test src -out:tests
 
-    .\0rb1t.exe sim 1 2026
-    .\0rb1t.exe preview camera 87
-    .\0rb1t.exe geometry 0 102
-    .\0rb1t.exe maneuver 20
-    .\0rb1t.exe serve 0rb1t.db 8085 --bind 127.0.0.1
+    # 3. Build unified CLI + Desktop Launcher + Shared Sky server
+    odin build src -o:speed -out:0rb1t
 
-## Shared Sky, Real-World Sky & Desktop/Mobile Parity (`v5`)
+    # 4. Launch the desktop workstation (starts local Odin host + opens app-mode window)
+    ./0rb1t desk
 
-0RB1T `v5` introduces three flagship pillars across Web (`0rb1t.mr-y.dev`), Native Desktop (`0rb1t-desk`), Android (`0RB1T.apk`), and OpenGame:
-- **Shared Persistent Solar System ("Shared Sky")**: 1-click live 1:1 multiplayer universe backed by native Odin `0rb1t serve` + SQLite WAL with atomic `"FIRST OBSERVED BY @CALLSIGN"` discovery credits, real cross-agency public relay tolls, visible rival fleets in 3D, agency leaderboard, and live activity ticker.
-- **Real-World Sky Layer**: Toggle live CelesTrak GP spacecraft (ISS, Tiangong, Hubble, science/weather/GPS/GEO), JWST at Sun–Earth L2, and NASA/JPL Near-Earth Objects (Apophis, Bennu, Ryugu, Eros, Psyche, Halley, plus upcoming close approaches) right alongside your agency fleet, with a verified baked baseline for 100% offline play.
-- **Native Desktop (`0rb1t-desk`) & Mobile (`0RB1T.apk`) Parity**: Style 04 Dark / Light / Paper themes + custom accent colors, Zero-Tab `MISSION CTRL` cockpit, ORBI animated 5-step companion, Proxmox cloud save sync, Shared Sky, and Real-World Sky across desktop and Android.
+    # 5. Or run headless Shared Sky + web server / CLI utilities
+    ./0rb1t sim 1 2026
+    ./0rb1t serve 0rb1t.db 8085 --bind 127.0.0.1 --web web
 
 ## Versioning (`v1` → `v2` → `v3` ...)
 
-0RB1T uses a monotonic integer version scheme — `v1`, `v2`, `v3`, ... ad infinitum — tracked in [`VERSION`](VERSION). Run `node tools/bump-version.mjs` to advance all web, OpenGame, service-worker, Android, and Odin build surfaces to the next integer release.
+0RB1T uses a monotonic integer version scheme tracked in [`VERSION`](VERSION). Run `node tools/bump-version.mjs` to advance all Odin, Web, PWA Service Worker, OpenGame, and Android surfaces to the next release, then rebuild `web/terminal/0rb1t-core.wasm`.
 
 ## Development
 

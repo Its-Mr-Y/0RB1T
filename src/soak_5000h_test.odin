@@ -1,10 +1,11 @@
-package telemetry
+package orbit
 
 import "core:fmt"
 import "core:math"
 import "core:os"
 import "core:testing"
 import "core:time"
+import "host"
 import "sim"
 
 @(test)
@@ -306,14 +307,14 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
         }
 
         if hour == 1000 || hour == 2500 || hour == 5000 {
-            st, serr := sim.store_open(db_path)
-            testing.expect_value(t, serr, sim.Store_Error.None)
-            testing.expect_value(t, sim.universe_store_save(st, &u, &ag), sim.Store_Error.None)
+            st, serr := host.store_open(db_path)
+            testing.expect_value(t, serr, host.Store_Error.None)
+            testing.expect_value(t, host.universe_store_save(st, &u, &ag), host.Store_Error.None)
             if hour == 5000 {
-                testing.expect_value(t, sim.store_backup(st, bak_path), sim.Store_Error.None)
-                testing.expect_value(t, sim.store_restore_isolated(bak_path, res_path), sim.Store_Error.None)
+                testing.expect_value(t, host.store_backup(st, bak_path), host.Store_Error.None)
+                testing.expect_value(t, host.store_restore_isolated(bak_path, res_path), host.Store_Error.None)
             }
-            sim.store_close(st)
+            host.store_close(st)
         }
 
         free_all(context.temp_allocator)
@@ -321,10 +322,10 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
 
     nan_or_inf_errors += check_all_orbits(&u)
 
-    restored, rerr := sim.store_open(res_path)
-    testing.expect_value(t, rerr, sim.Store_Error.None)
-    defer sim.store_close(restored)
-    db_objs, db_evs := sim.universe_store_counts(restored)
+    restored, rerr := host.store_open(res_path)
+    testing.expect_value(t, rerr, host.Store_Error.None)
+    defer host.store_close(restored)
+    db_objs, db_evs := host.universe_store_counts(restored)
     fi, _ := os.stat(db_path, context.temp_allocator)
     db_kb := f64(fi.size) / 1024.0
 

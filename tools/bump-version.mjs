@@ -28,7 +28,6 @@ fs.writeFileSync(path.join(root, "src", "sim", "version.odin"), odinVer, "utf8")
 const replacements = [
   ["README.md", /# 0RB1T `v\d+`/g, `# 0RB1T \`${nextTag}\``],
   ["web/sw.js", /const CACHE_NAME = "0rb1t-v\d+";/g, `const CACHE_NAME = "0rb1t-${nextTag}";`],
-  ["web/terminal/engine.js", /const VERSION = "v\d+";\s*const VERSION_NUM = \d+;/g, `const VERSION = "${nextTag}"; const VERSION_NUM = ${nextNum};`],
   ["web/index.html", /OPERATIONS · v\d+/g, `OPERATIONS · ${nextTag}`],
   ["web/index.html", /RELEASE v\d+/g, `RELEASE ${nextTag}`],
   ["web/index.html", /0RB1T <code>v\d+<\/code>/g, `0RB1T <code>${nextTag}</code>`],

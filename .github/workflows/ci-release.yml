@@ -18,28 +18,24 @@ permissions:
 
 jobs:
   web-lint:
-    name: Web & Worker JS Syntax Check
+    name: Web ES Modules & Mobile Syntax Check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
-      - name: Check terminal & Cloudflare Worker JavaScript
+          node-version: "22"
+      - name: Check modular terminal, PWA & mobile JavaScript
         run: |
-          node --check web/terminal/dossiers.js
-          node --check web/terminal/engine.js
-          node --check web/terminal/physics.js
-          node --check web/terminal/viewport3d.js
-          node --check web/terminal/audio.js
-          node --check web/terminal/app.js
+          find web/terminal -name '*.js' -print0 | xargs -0 -n1 node --check
           node --check web/sw.js
           node --check mobile/phone.js
           node --check mobile/counter.js
-          node --check server/cloudflare/worker.js
+          node tools/sync-opengame.mjs
+          bash tools/web-manifest.sh web/terminal ci-check 1 > /dev/null
 
   odin-build-test:
-    name: Odin Test & Build (${{ matrix.os }})
+    name: Odin Core, WASM & Host Build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +50,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Linux SQLite runtime & Odin
+      - name: Install Linux SQLite runtime, LLD & Odin
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -62,7 +58,6 @@ jobs:
           sudo apt-get install -y libsqlite3-dev clang lld curl jq
           ODIN_URL=$(curl -sS https://api.github.com/repos/odin-lang/Odin/releases/latest \
             | jq -r '.assets[] | select(.name | test("linux-amd64.*\\.tar\\.gz$")) | .browser_download_url' | head -n 1)
-          echo "Downloading Odin from: $ODIN_URL"
           curl -fSL "$ODIN_URL" -o odin.tar.gz
           mkdir -p "$HOME/odin"
           tar -xzf odin.tar.gz -C "$HOME/odin" --strip-components=1
@@ -74,14 +69,17 @@ jobs:
         run: |
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/odin-lang/Odin/releases/latest"
           $asset = $rel.assets | Where-Object { $_.name -match 'windows-amd64.*\.zip$' } | Select-Object -First 1
-          Write-Host "Downloading Odin from: $($asset.browser_download_url)"
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile odin.zip
           Expand-Archive -Path odin.zip -DestinationPath "$env:USERPROFILE\odin" -Force
           $odinBin = Get-ChildItem "$env:USERPROFILE\odin" -Recurse -Filter odin.exe | Select-Object -First 1
           $odinBin.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
-      - name: Verify Odin version
-        run: odin version
+      - name: Verify Odin version & pure WASM simulation core
+        shell: bash
+        run: |
+          odin version
+          odin check src/sim -target:js_wasm32 -no-entry-point
+          odin build src/wasm -target:js_wasm32 -o:speed -out:web/terminal/0rb1t-core.wasm
 
       - name: Run full Odin test suite (native OS, strict zero-leak tracker)
         shell: bash
@@ -94,28 +92,24 @@ jobs:
             rm -f 0rb1t-tests
           fi
 
-      - name: Build release binaries & package archive (Linux)
+      - name: Build unified release package (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p dist/0rb1t-linux-x64
           odin build src -o:speed -out:dist/0rb1t-linux-x64/0rb1t
-          odin check desk
+          cp -r web dist/0rb1t-linux-x64/web
           cp README.md dist/0rb1t-linux-x64/
           tar -czf 0rb1t-linux-x64.tar.gz -C dist 0rb1t-linux-x64
 
-      - name: Build release binaries & package archive (Windows)
+      - name: Build unified release package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist\0rb1t-windows-x64 | Out-Null
           odin build src -o:speed -out:dist\0rb1t-windows-x64\0rb1t.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          odin build desk -o:speed -out:dist\0rb1t-windows-x64\0rb1t-desk.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $odinDir = Split-Path (Get-Command odin).Source
-          $sdlDll = Join-Path $odinDir "vendor\sdl3\SDL3.dll"
-          if (Test-Path $sdlDll) { Copy-Item $sdlDll dist\0rb1t-windows-x64\ }
+          Copy-Item -Recurse web dist\0rb1t-windows-x64\web
           Copy-Item README.md dist\0rb1t-windows-x64\
           Compress-Archive -Path dist\0rb1t-windows-x64\* -DestinationPath 0rb1t-windows-x64.zip -Force
 

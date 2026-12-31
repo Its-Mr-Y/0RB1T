@@ -8,7 +8,7 @@ min_shell=${3:-1}
 [[ "$commit" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "invalid commit: $commit" >&2; exit 1; }
 [[ "$min_shell" =~ ^[0-9]+$ ]] || { echo "invalid min_shell: $min_shell" >&2; exit 1; }
 
-core=(index.html dossiers.js engine.js viewport3d.js audio.js app.js)
+core=(index.html 0rb1t-core.wasm theme.js audio.js app.js)
 for f in "${core[@]}"; do
 	[ -f "$dir/$f" ] || { echo "missing core file: $dir/$f" >&2; exit 1; }
 done
@@ -18,7 +18,7 @@ while IFS= read -r rel; do
 	[ -n "$rel" ] || continue
 	rel=${rel#./}
 	case "$rel" in
-		index.html|dossiers.js|engine.js|viewport3d.js|audio.js|app.js) continue ;;
+		index.html|0rb1t-core.wasm|theme.js|audio.js|app.js) continue ;;
 		site.txt|phone.js|bundled-manifest.json|ota-manifest.json|manifest.json|sw.js|commit.txt|*.gz) continue ;;
 	esac
 	files+=("$rel")

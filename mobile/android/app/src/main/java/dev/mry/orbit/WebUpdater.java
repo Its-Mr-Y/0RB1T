@@ -21,7 +21,7 @@ class WebUpdater {
     static final int MAX_FILES = 200;
     static final int MAX_MANIFEST_BYTES = 256 * 1024;
     static final long MAX_FILE_BYTES = 32L * 1024 * 1024;
-    static final String[] CORE_FILES = { "index.html", "dossiers.js", "engine.js", "viewport3d.js", "audio.js", "app.js" };
+    static final String[] CORE_FILES = { "index.html", "0rb1t-core.wasm", "theme.js", "audio.js", "app.js" };
     static final Set<String> FORBIDDEN_PATHS = new HashSet<>(Arrays.asList(
             "site.txt", "phone.js", "bundled-manifest.json", "ota-manifest.json", "manifest.json", "sw.js", "commit.txt"));
 

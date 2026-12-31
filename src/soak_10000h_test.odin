@@ -1,4 +1,4 @@
-package telemetry
+package orbit
 
 import "core:fmt"
 import "core:math"

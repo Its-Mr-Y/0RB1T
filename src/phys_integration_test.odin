@@ -1,7 +1,8 @@
-package telemetry
+package orbit
 
 import "core:math"
 import "core:testing"
+import "host"
 import "sim"
 
 // End-to-end integration test exercising all 20 physics & gameplay systems wired together
@@ -140,11 +141,11 @@ phys_integration_all_20_systems_end_to_end :: proc(t: ^testing.T) {
     testing.expect(t, sim.check_physical_operation_access(&u, ag.id, leo_tgt, u.now_s).allowed)
 
     // 11. SQLite WAL save with all extended physics columns succeeds cleanly
-    st, serr := sim.store_open(db_path)
-    testing.expect_value(t, serr, sim.Store_Error.None)
-    defer sim.store_close(st)
-    testing.expect_value(t, sim.universe_store_save(st, &u, &ag), sim.Store_Error.None)
-    ocnt, ecnt := sim.universe_store_counts(st)
+    st, serr := host.store_open(db_path)
+    testing.expect_value(t, serr, host.Store_Error.None)
+    defer host.store_close(st)
+    testing.expect_value(t, host.universe_store_save(st, &u, &ag), host.Store_Error.None)
+    ocnt, ecnt := host.universe_store_counts(st)
     testing.expect_value(t, ocnt, len(u.objects))
     testing.expect_value(t, ecnt, len(u.events))
 }

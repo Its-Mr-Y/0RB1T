@@ -1,4 +1,4 @@
-package telemetry
+package orbit
 
 import "core:fmt"
 import "core:math"
@@ -7,14 +7,8 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 import "core:thread"
+import "host"
 import "sim"
-
-@(private="file")
-cleanup_db :: proc(path: string) {
-    _ = os.remove(path)
-    _ = os.remove(strings.concatenate({path, "-wal"}, context.temp_allocator))
-    _ = os.remove(strings.concatenate({path, "-shm"}, context.temp_allocator))
-}
 
 @(private="file")
 Race_Ctx :: struct {
@@ -32,7 +26,7 @@ race_worker :: proc(data: rawptr) {
     body := fmt.tprintf(
         `{{"action":"claim_discovery","agency_id":"%s","name":"%s","request_key":"%s","object_key":"UNID-RACE-999","unid_code":"UNID-RACE-999","true_name":"2026-XR9","spectral_class":"M-Type","parent_body":"Sun"}}`,
         c.agency_id, c.agency_id, c.req_key)
-    resp, ok := sim.http_request(c.host, "POST", "/api/v1/universe/action", body, context.temp_allocator)
+    resp, ok := host.http_request(c.host, "POST", "/api/v1/universe/action", body, context.temp_allocator)
     defer free_all(context.temp_allocator)
     if !ok || resp.status != 200 {
         sync.atomic_add(c.errs, 1)
@@ -55,9 +49,9 @@ v5_shared_sky_discoveries_tolls_migration_and_backup :: proc(t: ^testing.T) {
     cleanup_db(db_path); cleanup_db(bak_path); cleanup_db(res_path)
     defer { cleanup_db(db_path); cleanup_db(bak_path); cleanup_db(res_path) }
 
-    store, serr := sim.store_open(db_path)
-    testing.expect_value(t, serr, sim.Store_Error.None)
-    defer sim.store_close(store)
+    store, serr := host.store_open(db_path)
+    testing.expect_value(t, serr, host.Store_Error.None)
+    defer host.store_close(store)
 
     // 1. Seed a legacy v4-shaped shared_agencies & shared_discoveries table first to test zero-loss migration!
     v4_sql := `
@@ -77,22 +71,22 @@ CREATE TABLE shared_discoveries (
 );
 INSERT INTO shared_discoveries (object_key, unid_code, true_name, discovered_by, discovered_at) VALUES ('UNID-OLD-1', 'UNID-OLD-1', 'AST-OLD-1', 'LEGACY-V4', 1798500001);
 `
-    ok_v4, _ := sim.sql_exec(store.api, store.db, v4_sql)
+    ok_v4, _ := host.sql_exec(store.api, store.db, v4_sql)
     testing.expect(t, ok_v4)
 
     now := i64(1798660000)
-    srv, ok_srv := sim.server_start(store, 0, sim.fixed_clock(now))
+    srv, ok_srv := host.server_start(store, 0, host.fixed_clock(now))
     testing.expect(t, ok_srv)
-    defer sim.server_stop(srv)
-    host := fmt.tprintf("127.0.0.1:%d", srv.port)
+    defer host.server_stop(srv)
+    addr := fmt.tprintf("127.0.0.1:%d", srv.port)
 
     // 2. Verify health advertises v5 shared_sky & realsky, and v4 rows survived migration!
-    h, ok_h := sim.http_request(host, "GET", "/api/v1/universe/health", "", context.temp_allocator)
+    h, ok_h := host.http_request(addr, "GET", "/api/v1/universe/health", "", context.temp_allocator)
     testing.expect(t, ok_h && h.status == 200)
     testing.expect(t, strings.contains(h.body, `"shared_sky":true`))
     testing.expect(t, strings.contains(h.body, `"realsky":true`))
 
-    st0, ok_st0 := sim.http_request(host, "GET", "/api/v1/universe/state", "", context.temp_allocator)
+    st0, ok_st0 := host.http_request(addr, "GET", "/api/v1/universe/state", "", context.temp_allocator)
     testing.expect(t, ok_st0 && st0.status == 200)
     testing.expect(t, strings.contains(st0.body, `"LEGACY-V4"`))
     testing.expect(t, strings.contains(st0.body, `"UNID-OLD-1"`))
@@ -104,7 +98,7 @@ INSERT INTO shared_discoveries (object_key, unid_code, true_name, discovered_by,
     thrs: [N]^thread.Thread
     for i in 0..<N {
         ctxs[i] = Race_Ctx{
-            host      = host,
+            host      = addr,
             agency_id = fmt.tprintf("RACER-%02d", i + 1),
             req_key   = fmt.tprintf("rk-race-%02d", i + 1),
             won       = &won,
@@ -123,42 +117,42 @@ INSERT INTO shared_discoveries (object_key, unid_code, true_name, discovered_by,
 
     // 4. Deploy public relay by ALPHA-NET & verify cross-agency relay tolls + anti-abuse + exact USD conservation!
     dep_body := `{"action":"deploy_relay","agency_id":"ALPHA-NET","name":"Alpha Orbital","request_key":"rk-dep-1","sync_key":"ALPHA-NET:JOVE-REL-1","designation":"JOVE-REL-1","kind":"PRB","parent":"Jupiter","a_km":920000,"e":0.01,"is_relay":1,"relay_disc":32,"dv_ms":3200}`
-    rd, ok_rd := sim.http_request(host, "POST", "/api/v1/universe/action", dep_body, context.temp_allocator)
+    rd, ok_rd := host.http_request(addr, "POST", "/api/v1/universe/action", dep_body, context.temp_allocator)
     testing.expect(t, ok_rd && rd.status == 200 && strings.contains(rd.body, `"is_relay":true`))
 
     // 4a. Self-toll MUST be rejected (400)
     self_toll := `{"action":"pay_relay_toll","agency_id":"ALPHA-NET","request_key":"rk-self-1","relay_sync_key":"ALPHA-NET:JOVE-REL-1","amount_usd":15000,"op_kind":"SURVEY"}`
-    r_self, ok_rs := sim.http_request(host, "POST", "/api/v1/universe/action", self_toll, context.temp_allocator)
+    r_self, ok_rs := host.http_request(addr, "POST", "/api/v1/universe/action", self_toll, context.temp_allocator)
     testing.expect(t, ok_rs && r_self.status == 400 && strings.contains(r_self.body, `"self_toll_rejected"`))
 
     // 4b. Unknown relay rejected (404) & out-of-range toll rejected (400)
     bad_rel := `{"action":"pay_relay_toll","agency_id":"BETA-OPS","request_key":"rk-bad-rel","relay_sync_key":"NOPE:REL","amount_usd":15000}`
-    r_br, ok_br := sim.http_request(host, "POST", "/api/v1/universe/action", bad_rel, context.temp_allocator)
+    r_br, ok_br := host.http_request(addr, "POST", "/api/v1/universe/action", bad_rel, context.temp_allocator)
     testing.expect(t, ok_br && r_br.status == 404)
     bad_amt := `{"action":"pay_relay_toll","agency_id":"BETA-OPS","request_key":"rk-bad-amt","relay_sync_key":"ALPHA-NET:JOVE-REL-1","amount_usd":9999999}`
-    r_ba, ok_ba := sim.http_request(host, "POST", "/api/v1/universe/action", bad_amt, context.temp_allocator)
+    r_ba, ok_ba := host.http_request(addr, "POST", "/api/v1/universe/action", bad_amt, context.temp_allocator)
     testing.expect(t, ok_ba && r_ba.status == 400)
 
     // 4c. Valid cross-agency toll + idempotent retry (must NOT double-credit!)
     toll_1 := `{"action":"pay_relay_toll","agency_id":"BETA-OPS","request_key":"rk-toll-1","relay_sync_key":"ALPHA-NET:JOVE-REL-1","amount_usd":18000,"op_kind":"DEEP_OP"}`
-    rt1, ok_t1 := sim.http_request(host, "POST", "/api/v1/universe/action", toll_1, context.temp_allocator)
+    rt1, ok_t1 := host.http_request(addr, "POST", "/api/v1/universe/action", toll_1, context.temp_allocator)
     testing.expect(t, ok_t1 && rt1.status == 200 && strings.contains(rt1.body, `"amount_usd":18000`))
-    rt1_dup, ok_t1d := sim.http_request(host, "POST", "/api/v1/universe/action", toll_1, context.temp_allocator)
+    rt1_dup, ok_t1d := host.http_request(addr, "POST", "/api/v1/universe/action", toll_1, context.temp_allocator)
     testing.expect(t, ok_t1d && rt1_dup.status == 200 && rt1_dup.body == rt1.body)
 
     // 4d. Rate limit test: 19 more tolls from BETA-OPS succeed (total 20), 21st gets 429 toll_rate_limited!
     for i in 2..=20 {
         tb := fmt.tprintf(`{{"action":"pay_relay_toll","agency_id":"BETA-OPS","request_key":"rk-toll-%d","relay_sync_key":"ALPHA-NET:JOVE-REL-1","amount_usd":10000,"op_kind":"OP"}}`, i)
-        r_i, ok_i := sim.http_request(host, "POST", "/api/v1/universe/action", tb, context.temp_allocator)
+        r_i, ok_i := host.http_request(addr, "POST", "/api/v1/universe/action", tb, context.temp_allocator)
         testing.expect(t, ok_i && r_i.status == 200)
     }
     toll_21 := `{"action":"pay_relay_toll","agency_id":"BETA-OPS","request_key":"rk-toll-21","relay_sync_key":"ALPHA-NET:JOVE-REL-1","amount_usd":10000,"op_kind":"OP"}`
-    r21, ok_21 := sim.http_request(host, "POST", "/api/v1/universe/action", toll_21, context.temp_allocator)
+    r21, ok_21 := host.http_request(addr, "POST", "/api/v1/universe/action", toll_21, context.temp_allocator)
     testing.expect(t, ok_21 && r21.status == 429 && strings.contains(r21.body, `"toll_rate_limited"`))
 
     // Exact USD conservation: 18,000 + 19 * 10,000 = 208,000 USD pending for ALPHA-NET!
     expected_tolls := i64(18_000 + 19 * 10_000)
-    st_a, ok_sa := sim.http_request(host, "GET", "/api/v1/universe/state?agency_id=ALPHA-NET", "", context.temp_allocator)
+    st_a, ok_sa := host.http_request(addr, "GET", "/api/v1/universe/state?agency_id=ALPHA-NET", "", context.temp_allocator)
     testing.expect(t, ok_sa && st_a.status == 200)
     pend_v, ok_pv := sim.json_extract_i64(st_a.body, "my_pending_tolls_usd")
     testing.expect(t, ok_pv && pend_v == expected_tolls)
@@ -166,29 +160,29 @@ INSERT INTO shared_discoveries (object_key, unid_code, true_name, discovered_by,
 
     // 4e. Claim pending tolls atomically (and idempotent retry returns same receipt without double payout!)
     cl_body := `{"action":"claim_pending_tolls","agency_id":"ALPHA-NET","request_key":"rk-claim-tolls-1"}`
-    rc1, ok_c1 := sim.http_request(host, "POST", "/api/v1/universe/action", cl_body, context.temp_allocator)
+    rc1, ok_c1 := host.http_request(addr, "POST", "/api/v1/universe/action", cl_body, context.temp_allocator)
     testing.expect(t, ok_c1 && rc1.status == 200)
     claimed_1, ok_cl1 := sim.json_extract_i64(rc1.body, "claimed_usd")
     testing.expect(t, ok_cl1 && claimed_1 == expected_tolls)
 
     // Retry with SAME request_key -> identical receipt
-    rc1_dup, ok_c1d := sim.http_request(host, "POST", "/api/v1/universe/action", cl_body, context.temp_allocator)
+    rc1_dup, ok_c1d := host.http_request(addr, "POST", "/api/v1/universe/action", cl_body, context.temp_allocator)
     testing.expect(t, ok_c1d && rc1_dup.body == rc1.body)
 
     // New claim with NEW request_key -> 0 pending left!
     cl_body2 := `{"action":"claim_pending_tolls","agency_id":"ALPHA-NET","request_key":"rk-claim-tolls-2"}`
-    rc2, ok_c2 := sim.http_request(host, "POST", "/api/v1/universe/action", cl_body2, context.temp_allocator)
+    rc2, ok_c2 := host.http_request(addr, "POST", "/api/v1/universe/action", cl_body2, context.temp_allocator)
     testing.expect(t, ok_c2 && rc2.status == 200)
     claimed_2, ok_cl2 := sim.json_extract_i64(rc2.body, "claimed_usd")
     testing.expect(t, ok_cl2 && claimed_2 == 0)
 
     // 5. Online SQLite backup + isolated restore preserves all v5 tables cleanly!
-    testing.expect_value(t, sim.store_backup(store, bak_path), sim.Store_Error.None)
-    testing.expect_value(t, sim.store_restore_isolated(bak_path, res_path), sim.Store_Error.None)
-    rst, rerr := sim.store_open(res_path)
-    testing.expect_value(t, rerr, sim.Store_Error.None)
-    defer sim.store_close(rst)
-    code_r, body_r, _ := sim.shared_universe_state_json(rst, now, "ALPHA-NET", context.temp_allocator)
+    testing.expect_value(t, host.store_backup(store, bak_path), host.Store_Error.None)
+    testing.expect_value(t, host.store_restore_isolated(bak_path, res_path), host.Store_Error.None)
+    rst, rerr := host.store_open(res_path)
+    testing.expect_value(t, rerr, host.Store_Error.None)
+    defer host.store_close(rst)
+    code_r, body_r, _ := host.shared_universe_state_json(rst, now, "ALPHA-NET", context.temp_allocator)
     testing.expect(t, code_r == 200)
     testing.expect(t, strings.contains(body_r, `"UNID-RACE-999"`))
     testing.expect(t, strings.contains(body_r, `"tolls_earned_usd":208000`))
@@ -268,27 +262,27 @@ v5_realsky_catalog_propagation_sanity_and_etag :: proc(t: ^testing.T) {
     cleanup_db(db_path); _ = os.remove(rs_file)
     defer { cleanup_db(db_path); _ = os.remove(rs_file) }
 
-    store, serr := sim.store_open(db_path)
-    testing.expect_value(t, serr, sim.Store_Error.None)
-    defer sim.store_close(store)
+    store, serr := host.store_open(db_path)
+    testing.expect_value(t, serr, host.Store_Error.None)
+    defer host.store_close(store)
 
-    srv, ok_srv := sim.server_start(store, 0, sim.fixed_clock(base_t), rs_file)
+    srv, ok_srv := host.server_start(store, 0, host.fixed_clock(base_t), rs_file)
     testing.expect(t, ok_srv)
-    defer sim.server_stop(srv)
-    host := fmt.tprintf("127.0.0.1:%d", srv.port)
+    defer host.server_stop(srv)
+    addr := fmt.tprintf("127.0.0.1:%d", srv.port)
 
-    r1, ok_r1 := sim.http_request_headers(host, "GET", "/api/v1/realsky", "", "", "", context.temp_allocator)
+    r1, ok_r1 := host.http_request_headers(addr, "GET", "/api/v1/realsky", "", "", "", context.temp_allocator)
     testing.expect(t, ok_r1 && r1.status == 200 && len(r1.etag) > 4)
     testing.expect(t, strings.contains(r1.body, `"ISS (ZARYA)"`))
     testing.expect(t, strings.contains(r1.cache_control, "max-age=1800"))
 
     // Same ETag -> 304 Not Modified!
-    r2, ok_r2 := sim.http_request_headers(host, "GET", "/api/v1/realsky", "", "", r1.etag, context.temp_allocator)
+    r2, ok_r2 := host.http_request_headers(addr, "GET", "/api/v1/realsky", "", "", r1.etag, context.temp_allocator)
     testing.expect(t, ok_r2 && r2.status == 304 && len(r2.body) == 0)
 
     // Now write a live real-sky.json file on disk -> server automatically serves it with a fresh ETag!
     _ = os.write_entire_file(rs_file, string(sim.REALSKY_BAKED_JSON))
-    r3, ok_r3 := sim.http_request_headers(host, "GET", "/api/v1/realsky", "", "", r1.etag, context.temp_allocator)
+    r3, ok_r3 := host.http_request_headers(addr, "GET", "/api/v1/realsky", "", "", r1.etag, context.temp_allocator)
     testing.expect(t, ok_r3 && r3.status == 200 && r3.etag != r1.etag)
     testing.expect(t, strings.contains(r3.etag, "realsky-"))
 }

@@ -1,7 +1,8 @@
-package telemetry
+package orbit
 
 import "core:fmt"
 import "core:testing"
+import "host"
 import "sim"
 
 @(test)
@@ -49,18 +50,18 @@ soak_90_day_multi_agency_solar_system_and_sqlite_restore :: proc(t: ^testing.T) 
     testing.expect_value(t, jcraft.orbit.parent, sim.Body_ID.Jupiter)
 
     // Persist entire 1,880+ object Solar System to SQLite WAL, backup online, and restore in isolation!
-    store, serr := sim.store_open(db_path)
-    testing.expect_value(t, serr, sim.Store_Error.None)
-    defer sim.store_close(store)
+    store, serr := host.store_open(db_path)
+    testing.expect_value(t, serr, host.Store_Error.None)
+    defer host.store_close(store)
 
-    testing.expect_value(t, sim.universe_store_save(store, &u, &ag), sim.Store_Error.None)
-    testing.expect_value(t, sim.store_backup(store, bak_path), sim.Store_Error.None)
-    testing.expect_value(t, sim.store_restore_isolated(bak_path, res_path), sim.Store_Error.None)
+    testing.expect_value(t, host.universe_store_save(store, &u, &ag), host.Store_Error.None)
+    testing.expect_value(t, host.store_backup(store, bak_path), host.Store_Error.None)
+    testing.expect_value(t, host.store_restore_isolated(bak_path, res_path), host.Store_Error.None)
 
-    restored, rerr := sim.store_open(res_path)
-    testing.expect_value(t, rerr, sim.Store_Error.None)
-    defer sim.store_close(restored)
-    ocnt, ecnt := sim.universe_store_counts(restored)
+    restored, rerr := host.store_open(res_path)
+    testing.expect_value(t, rerr, host.Store_Error.None)
+    defer host.store_close(restored)
+    ocnt, ecnt := host.universe_store_counts(restored)
     testing.expect_value(t, ocnt, len(u.objects))
     testing.expect_value(t, ecnt, len(u.events))
     _ = fmt.tprintf("Soak verified: %d objects, %d events", ocnt, ecnt)

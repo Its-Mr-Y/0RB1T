@@ -1,0 +1,174 @@
+package sim
+
+import "core:fmt"
+import "core:strconv"
+import "core:strings"
+
+// =========================================================================
+// ZERO-DEPENDENCY JSON HELPERS (Pure Odin — shared by WASM core & native host)
+// =========================================================================
+
+json_escape :: proc(s: string, allocator := context.temp_allocator) -> string {
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		switch ch {
+		case '"':  strings.write_string(&b, `\"`)
+		case '\\': strings.write_string(&b, `\\`)
+		case '\n': strings.write_string(&b, `\n`)
+		case '\r': strings.write_string(&b, `\r`)
+		case '\t': strings.write_string(&b, `\t`)
+		case:
+			if ch >= 0x20 {
+				strings.write_byte(&b, ch)
+			}
+		}
+	}
+	return strings.to_string(b)
+}
+
+@(private="file")
+skip_ws :: proc(s: string, pos: int) -> int {
+	p := pos
+	for p < len(s) && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n') {
+		p += 1
+	}
+	return p
+}
+
+// Locates the value start byte index immediately after `"key" :` (respecting key/value syntax).
+@(private="file")
+find_json_value_start :: proc(body, key: string) -> (val_pos: int, ok: bool) {
+	needle := fmt.tprintf(`"%s"`, key)
+	search_off := 0
+	for search_off < len(body) {
+		rel := strings.index(body[search_off:], needle)
+		if rel < 0 { return 0, false }
+		pos := skip_ws(body, search_off + rel + len(needle))
+		if pos >= len(body) || body[pos] != ':' {
+			search_off = search_off + rel + len(needle)
+			continue
+		}
+		return skip_ws(body, pos + 1), true
+	}
+	return 0, false
+}
+
+// Extracts a decoded JSON string value supporting standard backslash escapes.
+json_extract_string :: proc(body, key: string, allocator := context.temp_allocator) -> (string, bool) {
+	pos, ok := find_json_value_start(body, key)
+	if !ok || pos >= len(body) || body[pos] != '"' { return "", false }
+	pos += 1
+
+	b: strings.Builder
+	strings.builder_init(&b, allocator)
+	for pos < len(body) {
+		ch := body[pos]
+		if ch == '\\' && pos + 1 < len(body) {
+			nxt := body[pos + 1]
+			switch nxt {
+			case '"':  strings.write_byte(&b, '"')
+			case '\\': strings.write_byte(&b, '\\')
+			case '/':  strings.write_byte(&b, '/')
+			case 'n':  strings.write_byte(&b, '\n')
+			case 'r':  strings.write_byte(&b, '\r')
+			case 't':  strings.write_byte(&b, '\t')
+			case:      strings.write_byte(&b, nxt)
+			}
+			pos += 2
+			continue
+		}
+		if ch == '"' {
+			return strings.to_string(b), true
+		}
+		strings.write_byte(&b, ch)
+		pos += 1
+	}
+	strings.builder_destroy(&b)
+	return "", false
+}
+
+json_extract_i64 :: proc(body, key: string) -> (i64, bool) {
+	pos, ok := find_json_value_start(body, key)
+	if !ok || pos >= len(body) { return 0, false }
+	rest := body[pos:]
+	end := 0
+	if end < len(rest) && rest[end] == '-' { end += 1 }
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' { end += 1 }
+	if end == 0 || (end == 1 && rest[0] == '-') { return 0, false }
+	if end < len(rest) {
+		ch := rest[end]
+		if ch != ',' && ch != '}' && ch != ']' && ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' {
+			return 0, false
+		}
+	}
+	return strconv.parse_i64_of_base(rest[:end], 10)
+}
+
+json_extract_f64 :: proc(body, key: string) -> (f64, bool) {
+	pos, ok := find_json_value_start(body, key)
+	if !ok || pos >= len(body) { return 0, false }
+	rest := body[pos:]
+	end := 0
+	for end < len(rest) {
+		ch := rest[end]
+		if (ch >= '0' && ch <= '9') || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E' {
+			end += 1
+		} else {
+			break
+		}
+	}
+	if end == 0 { return 0, false }
+	return strconv.parse_f64(rest[:end])
+}
+
+json_extract_bool :: proc(body, key: string) -> (val: bool, ok: bool) {
+	pos, found := find_json_value_start(body, key)
+	if !found || pos >= len(body) { return false, false }
+	rest := body[pos:]
+	if strings.has_prefix(rest, "true")  { return true, true }
+	if strings.has_prefix(rest, "false") { return false, true }
+	if strings.has_prefix(rest, "1")     { return true, true }
+	if strings.has_prefix(rest, "0")     { return false, true }
+	return false, false
+}
+
+// Extracts a raw JSON object (`{...}`) or array (`[...]`) slice while tracking escapes.
+json_extract_raw_object :: proc(body, key: string, allocator := context.temp_allocator) -> (string, bool) {
+	pos, ok := find_json_value_start(body, key)
+	if !ok || pos >= len(body) { return "", false }
+	if body[pos] != '{' && body[pos] != '[' { return "", false }
+
+	open_ch  := body[pos]
+	close_ch := open_ch == '{' ? byte('}') : byte(']')
+	depth    := 0
+	in_str   := false
+	escaped  := false
+	start    := pos
+
+	for i := start; i < len(body); i += 1 {
+		ch := body[i]
+		if in_str {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				in_str = false
+			}
+			continue
+		}
+		if ch == '"' {
+			in_str = true
+		} else if ch == open_ch {
+			depth += 1
+		} else if ch == close_ch {
+			depth -= 1
+			if depth == 0 {
+				return strings.clone(body[start:i + 1], allocator), true
+			}
+		}
+	}
+	return "", false
+}

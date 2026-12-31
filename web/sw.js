@@ -1,5 +1,5 @@
-// 0RB1T (0RB1T.MR-Y.DEV) -- Network-first Service Worker for offline-ready mobile PWA launches
-const CACHE_NAME = "0rb1t-v5";
+// 0RB1T (0RB1T.MR-Y.DEV) -- Network-first Service Worker for offline-ready PWA launches
+const CACHE_NAME = "0rb1t-v6";
 const SHELL_ASSETS = [
   "/",
   "/index.html",
@@ -7,17 +7,28 @@ const SHELL_ASSETS = [
   "/icon.svg",
   "/terminal/",
   "/terminal/index.html",
+  "/terminal/0rb1t-core.wasm",
   "/terminal/theme.js",
-  "/terminal/dossiers.js",
-  "/terminal/engine.js",
-  "/terminal/physics.js",
-  "/terminal/realsky_data.js",
-  "/terminal/realsky.js",
-  "/terminal/viewport3d.js",
   "/terminal/audio.js",
-  "/terminal/account.js",
-  "/terminal/companion.js",
   "/terminal/app.js",
+  "/terminal/src/wasm_core.js",
+  "/terminal/src/format.js",
+  "/terminal/src/viewport3d.js",
+  "/terminal/src/companion.js",
+  "/terminal/src/account.js",
+  "/terminal/src/shared_sky.js",
+  "/terminal/src/modals.js",
+  "/terminal/src/views/track.js",
+  "/terminal/src/views/lab.js",
+  "/terminal/src/views/catlog.js",
+  "/terminal/src/views/flight.js",
+  "/terminal/src/views/traject.js",
+  "/terminal/src/views/spectra.js",
+  "/terminal/src/views/launch.js",
+  "/terminal/src/views/network.js",
+  "/terminal/src/views/agency.js",
+  "/terminal/src/views/archive.js",
+  "/terminal/src/views/mission_ctrl.js",
 ];
 
 self.addEventListener("install", event => {
@@ -41,7 +52,6 @@ self.addEventListener("fetch", event => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) return;
 
-  // Network-first with offline cache fallback so pushes to 0rb1t.mr-y.dev take effect immediately
   event.respondWith(
     fetch(req)
       .then(res => {
