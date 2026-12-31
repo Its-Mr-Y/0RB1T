@@ -1,16 +1,16 @@
-# Self-Hosting 0RB1T Accounts & Cloud Saves on Proxmox (`pve1`)
+# Self-Hosting 0RB1T `v6` on Proxmox (`pve1`)
 
-0RB1T `v4` runs its player accounts, cloud saves, progression sync, and universe API directly from the native Odin `0rb1t serve` binary backed by SQLite3 WAL — zero external database or third-party cloud dependency required.
+0RB1T `v6` runs its player accounts, cloud saves, Shared Sky multiplayer universe, and live Real-World Sky feed directly from the native Odin `0rb1t serve` binary backed by SQLite3 WAL — zero external database or third-party cloud dependency required.
 
 ## Architecture on `pve1` (CT 101 Edge)
 
 ```
-Browser / Android APK / OpenGame iframe
+Browser / Android APK / OpenGame iframe / `0rb1t desk`
         │
         ▼ HTTPS (https://0rb1t.mr-y.dev)
   CT 101 Caddy
-   ├── /api/*  ──▶ reverse_proxy 127.0.0.1:8085  ──▶ 0rb1t-server.service (Odin + SQLite WAL)
-   └── /*      ──▶ file_server /var/www/0rb1t   ──▶ static web terminal + OTA manifest
+   ├── /api/*  ──▶ reverse_proxy 127.0.0.1:8085  ──▶ 0rb1t-server.service (Odin + SQLite WAL + Real-Sky)
+   └── /*      ──▶ file_server /var/www/0rb1t   ──▶ static web/ + 0rb1t-core.wasm + ES modules + OTA manifest
 ```
 
 - **Database:** `/var/lib/0rb1t/0rb1t.db` (SQLite3 WAL mode, `accounts`, `account_sessions`, `account_saves`, `account_progress` + shared universe tables)

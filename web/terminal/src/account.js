@@ -56,9 +56,11 @@ function fmtWhen(unixS) {
 function errorText(code) {
   const map = {
     invalid_handle: "Handle must be 3–24 characters (letters, numbers, _ or -).",
+    invalid_password: "Password must be 8–128 characters.",
     weak_password: "Password must be at least 8 characters.",
     handle_taken: "That handle is already registered. Try signing in or pick another handle.",
     invalid_credentials: "Incorrect handle or password.",
+    invalid_recovery: "Handle or recovery key did not match.",
     invalid_recovery_key: "Handle or recovery key did not match.",
     rate_limited: "Too many auth attempts. Please wait a few minutes and try again.",
     payload_too_large: "Save file exceeds the 4 MiB server cap.",
@@ -458,18 +460,21 @@ export function createAccountClient(hooks) {
           render();
           return;
         }
+        const acct = res.data.account || {};
+        const cloud = res.data.cloud || {};
         saveSession({
           token: res.data.token,
-          handle: res.data.handle || handle,
-          agencyId: res.data.agency_id || handle.toUpperCase(),
-          revision: Number(res.data.save_revision || 0),
-          updatedAt: Number(res.data.save_updated_at || 0),
+          handle: acct.handle || res.data.handle || handle,
+          agencyId: acct.agency_id || res.data.agency_id || handle.toUpperCase(),
+          revision: Number(cloud.revision ?? res.data.revision ?? res.data.save_revision ?? 0),
+          updatedAt: Number(cloud.updated_s ?? res.data.save_updated_at ?? 0),
           syncedAt: 0,
         });
         hooks.playSignal?.();
-        if (tab === "register") {
+        if (tab === "register" || tab === "recover") {
           pendingRecoveryKey = res.data.recovery_key || "";
-          await uploadSave(true);
+          if (tab === "register") await uploadSave(true);
+          else if (res.data.has_save) await downloadSave();
         } else if (res.data.has_save) {
           await downloadSave();
         } else {

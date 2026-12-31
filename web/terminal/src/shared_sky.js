@@ -49,6 +49,27 @@ export function createSharedSkyClient(hooks) {
     return String(cfg.url || "").replace(/\/+$/, "");
   }
 
+  async function registerAgency(fundsUsd = 4_500_000) {
+    const cfg = hooks.getMpConfig();
+    const base = apiBase();
+    if (!cfg.connected || !base) return null;
+    try {
+      const res = await fetch(`${base}/api/v1/universe/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "register_agency",
+          agency_id: cfg.callsign,
+          name: cfg.callsign,
+          funds_usd: Math.round(fundsUsd),
+        }),
+      });
+      return res.ok ? await res.json() : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function pollOnce() {
     if (window.ORBIT_STANDALONE) return false;
     const cfg = hooks.getMpConfig();
@@ -57,7 +78,8 @@ export function createSharedSkyClient(hooks) {
 
     state.status = state.data ? "live" : "connecting";
     try {
-      const res = await fetch(`${base}/api/v1/universe/state`, { cache: "no-store" });
+      const qs = cfg.callsign ? `?agency_id=${encodeURIComponent(cfg.callsign)}` : "";
+      const res = await fetch(`${base}/api/v1/universe/state${qs}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const payload = await res.json();
       state.data = payload;
@@ -156,7 +178,7 @@ export function createSharedSkyClient(hooks) {
 
   function startPolling() {
     stopPolling();
-    pollOnce();
+    registerAgency().finally(() => pollOnce());
     state.timer = setInterval(() => {
       if (hooks.getMpConfig().connected) pollOnce();
     }, 15_000);
@@ -168,6 +190,7 @@ export function createSharedSkyClient(hooks) {
 
   return {
     state,
+    registerAgency,
     pollOnce,
     claimDiscovery,
     publishRelay,

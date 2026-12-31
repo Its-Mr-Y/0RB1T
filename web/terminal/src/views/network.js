@@ -72,8 +72,17 @@ export function renderNetworkView(workspace, ctx) {
             </div>
             ${shData ? `
               <div class="dim" style="margin-top:6px;">
-                Server Agencies: ${(shData.agencies || []).length} · Shared Relays: ${(shData.relays || []).length} · First-Discoveries: ${(shData.discoveries || []).length}
-              </div>` : ""}
+                Server Agencies: ${(shData.agencies || []).length} · Shared Relays: ${(shData.objects || []).filter(o => o.is_relay).length} · First-Discoveries: ${(shData.discoveries || []).length}
+                ${shData.my_pending_tolls_usd > 0 ? ` · <span class="ok">Pending Tolls: +${fmtMoney(shData.my_pending_tolls_usd)}</span>` : ""}
+              </div>
+              ${(shData.leaderboard || []).length ? `
+                <div style="margin-top:6px;border-top:1px solid var(--rule-soft);padding-top:5px;">
+                  ${shData.leaderboard.slice(0, 5).map((r, idx) => `
+                    <div class="kv-row" style="font-size:11px;">
+                      <span class="k">#${idx + 1} @${escHtml(r.agency_id)}</span>
+                      <span class="v">${r.discoveries_count} disc · ${r.relays_online} rel · ${fmtMoney(r.tolls_earned_usd)} tolls</span>
+                    </div>`).join("")}
+                </div>` : ""}` : ""}
           </div>` : ""}
 
         <div class="sec-label"><span>ACTIVE RELAY NODES (${relays.length})</span><button class="btn sm" id="net-sim-partner" type="button">TEST PARTNER RELAY</button></div>

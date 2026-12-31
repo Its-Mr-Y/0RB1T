@@ -11,10 +11,13 @@ import sim "../sim"
 // =========================================================================
 
 Store :: struct {
-	api:     ^SQLite_API,
-	db:      ^SQLite_DB,
-	db_path: string,
-	mu:      sync.Mutex,
+	api:                  ^SQLite_API,
+	db:                   ^SQLite_DB,
+	db_path:              string,
+	mu:                   sync.Mutex,
+	account_schema_ready: bool,
+	shared_schema_ready:  bool,
+	shared_action_count:  u64,
 }
 
 Store_Error :: enum {
@@ -62,6 +65,9 @@ store_open :: proc(db_path: string) -> (^Store, Store_Error) {
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = FULL;
 PRAGMA foreign_keys = ON;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -16000;
+PRAGMA wal_autocheckpoint = 1000;
 `
 	if ok_p, _ := sql_exec(api, db, pragmas); !ok_p {
 		_ = api.close(db)

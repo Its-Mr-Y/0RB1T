@@ -29,6 +29,7 @@ HTTP_Response :: struct {
 	body:          string,
 	etag:          string,
 	cache_control: string,
+	location:      string,
 }
 
 @(private="file")
@@ -47,25 +48,27 @@ Queued_Client :: struct {
 }
 
 Server :: struct {
-	store:        ^Store,
-	listener:     net.TCP_Socket,
-	port:         int,
-	realsky_path: string,
-	web_root:     string,
-	clk_mu:       sync.Mutex,
-	clk:          Clock,
-	running:      bool,
-	accept_thr:   ^thread.Thread,
-	pool_thrs:    [SERVER_WORKER_COUNT]^thread.Thread,
-	q_mu:         sync.Mutex,
-	q_cond:       sync.Cond,
-	q_buf:        [SERVER_QUEUE_CAP]Queued_Client,
-	q_head:       int,
-	q_tail:       int,
-	q_count:      int,
-	rl_mu:        sync.Mutex,
-	rate_ring:    [64]Rate_Entry,
-	rate_next:    int,
+	store:           ^Store,
+	listener:        net.TCP_Socket,
+	port:            int,
+	realsky_path:    string,
+	web_root:        string,
+	started_s:       i64,
+	requests_served: u64,
+	clk_mu:          sync.Mutex,
+	clk:             Clock,
+	running:         bool,
+	accept_thr:      ^thread.Thread,
+	pool_thrs:       [SERVER_WORKER_COUNT]^thread.Thread,
+	q_mu:            sync.Mutex,
+	q_cond:          sync.Cond,
+	q_buf:           [SERVER_QUEUE_CAP]Queued_Client,
+	q_head:          int,
+	q_tail:          int,
+	q_count:         int,
+	rl_mu:           sync.Mutex,
+	rate_ring:       [64]Rate_Entry,
+	rate_next:       int,
 }
 
 server_set_clock :: proc(srv: ^Server, clk: Clock) {
@@ -145,6 +148,7 @@ status_reason :: proc(code: int) -> string {
 	case 200: return "OK"
 	case 201: return "Created"
 	case 204: return "No Content"
+	case 301: return "Moved Permanently"
 	case 304: return "Not Modified"
 	case 400: return "Bad Request"
 	case 401: return "Unauthorized"
@@ -212,6 +216,15 @@ serve_static_asset :: proc(web_root, req_path: string, allocator := context.temp
 
 	full := fmt.tprintf("%s/%s", strings.trim_right(web_root, "/\\"), rel)
 	if os.is_dir(full) {
+		// Redirect bare directory URLs (e.g. /terminal -> /terminal/) so relative ./src/ and ./0rb1t-core.wasm paths resolve cleanly.
+		if !strings.has_suffix(req_path, "/") {
+			return HTTP_Response{
+				status        = 301,
+				content_type  = "text/plain; charset=utf-8",
+				location      = fmt.aprintf("%s/", req_path, allocator = allocator),
+				cache_control = "no-cache",
+			}, true
+		}
 		full = fmt.tprintf("%s/index.html", strings.trim_right(full, "/\\"))
 	}
 	if !os.exists(full) || os.is_dir(full) {
@@ -243,27 +256,34 @@ dispatch_http :: proc(
 		query = target[q + 1:]
 	}
 	now := server_now(srv)
+	is_get := method == "GET" || method == "HEAD"
 
 	if method == "OPTIONS" {
 		return HTTP_Response{status = 204, body = strings.clone("", allocator)}
 	}
 
-	if method == "GET" && path == "/health" {
+	if is_get && path == "/health" {
+		reqs := sync.atomic_load(&srv.requests_served)
+		uptime := max(i64(0), now - srv.started_s)
 		return HTTP_Response{
 			status = 200,
-			body   = fmt.aprintf(`{{"ok":true,"version":"%s","sqlite":"%s"}}`, sim.ORBIT_VERSION, sqlite_version_string(), allocator = allocator),
+			body   = fmt.aprintf(`{{"ok":true,"version":"%s","sqlite":"%s","uptime_s":%d,"requests_served":%d}}`,
+				sim.ORBIT_VERSION, sqlite_version_string(), uptime, reqs, allocator = allocator),
 		}
 	}
 
 	// Shared Sky persistent multiplayer universe routes
-	if method == "GET" && path == "/api/v1/universe/health" {
+	if is_get && path == "/api/v1/universe/health" {
+		reqs := sync.atomic_load(&srv.requests_served)
+		uptime := max(i64(0), now - srv.started_s)
+		_, rs_live := realsky_etag_for_file(srv.realsky_path, context.temp_allocator)
 		return HTTP_Response{
 			status = 200,
-			body   = fmt.aprintf(`{{"ok":true,"service":"0rb1t-universe","version":"%s","sqlite":"%s","accounts":true,"shared_sky":true,"realsky":true,"wasm_core":true,"serverTimeS":%d}}`,
-				sim.ORBIT_VERSION, sqlite_version_string(), now, allocator = allocator),
+			body   = fmt.aprintf(`{{"ok":true,"service":"0rb1t-universe","version":"%s","sqlite":"%s","accounts":true,"shared_sky":true,"realsky":true,"realsky_live_file":%s,"wasm_core":true,"uptime_s":%d,"requests_served":%d,"serverTimeS":%d}}`,
+				sim.ORBIT_VERSION, sqlite_version_string(), rs_live ? "true" : "false", uptime, reqs, now, allocator = allocator),
 		}
 	}
-	if method == "GET" && path == "/api/v1/universe/state" {
+	if is_get && path == "/api/v1/universe/state" {
 		ag_filter := query_param(query, "agency_id")
 		code, resp, _ := shared_universe_state_json(srv.store, now, ag_filter, allocator)
 		return HTTP_Response{status = code, body = resp}
@@ -276,8 +296,19 @@ dispatch_http :: proc(
 		return HTTP_Response{status = code, body = resp}
 	}
 
-	// Real-World Sky Layer (live CelesTrak GP + NASA/JPL SBDB/CAD + JWST SE-L2 with ETag/304)
-	if method == "GET" && path == "/api/v1/realsky" {
+	// Real-World Sky Layer (fast stat-only ETag/304 check, falling back to full read or baked baseline)
+	if is_get && path == "/api/v1/realsky" {
+		if len(if_none_match) > 0 {
+			fast_etag, _ := realsky_etag_for_file(srv.realsky_path, allocator)
+			if strings.trim_space(if_none_match) == fast_etag {
+				return HTTP_Response{
+					status        = 304,
+					body          = "",
+					etag          = fast_etag,
+					cache_control = "public, max-age=1800",
+				}
+			}
+		}
 		rs_json, etag, _ := realsky_read_json_with_etag(srv.realsky_path, allocator)
 		if len(if_none_match) > 0 && strings.trim_space(if_none_match) == etag {
 			return HTTP_Response{
@@ -318,11 +349,11 @@ dispatch_http :: proc(
 		}
 	}
 
-	if path == "/api/v1/account/me" && method == "GET" {
+	if path == "/api/v1/account/me" && is_get {
 		code, resp := account_me_json(srv.store, bearer_token, now, allocator)
 		return HTTP_Response{status = code, body = resp}
 	}
-	if path == "/api/v1/account/save" && method == "GET" {
+	if path == "/api/v1/account/save" && is_get {
 		code, resp := account_get_save_json(srv.store, bearer_token, now, allocator)
 		return HTTP_Response{status = code, body = resp}
 	}
@@ -332,7 +363,7 @@ dispatch_http :: proc(
 	}
 
 	// Optional static workstation UI hosting (for `0rb1t desk` and `--web DIR`)
-	if method == "GET" && len(srv.web_root) > 0 && !strings.has_prefix(path, "/api/") {
+	if is_get && len(srv.web_root) > 0 && !strings.has_prefix(path, "/api/") {
 		if resp, found := serve_static_asset(srv.web_root, path, allocator); found {
 			return resp
 		}
@@ -349,6 +380,11 @@ send_all_tcp :: proc(sock: net.TCP_Socket, data: []byte) {
 		if n <= 0 || serr != nil { break }
 		sent += n
 	}
+}
+
+@(private="file")
+is_trusted_proxy_ip :: proc(ip: string) -> bool {
+	return ip == "127.0.0.1" || ip == "::1"
 }
 
 @(private="file")
@@ -369,6 +405,7 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 	req_origin := ""
 	fwd_ip := ""
 	if_none_match := ""
+	want_continue := false
 
 	for len(raw) < MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
 		n, rerr := net.recv_tcp(client, chunk[:])
@@ -376,7 +413,7 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 		append(&raw, ..chunk[:n])
 		if header_end < 0 {
 			if len(raw) > MAX_HTTP_HEADER_BYTES {
-				wire := "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":\"headers_too_large\"}"
+				wire := "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 31\r\nConnection: close\r\n\r\n{\"error\":\"headers_too_large\"}"
 				send_all_tcp(client, transmute([]byte)wire)
 				return
 			}
@@ -390,8 +427,16 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 					hval := strings.trim_space(line[colon + 1:])
 					switch hkey {
 					case "content-length":
-						if v, ok := strconv.parse_int(hval, 10); ok && v > 0 {
-							content_len = v
+						v, ok := strconv.parse_int(hval, 10)
+						if !ok || v < 0 {
+							wire := "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 34\r\nConnection: close\r\n\r\n{\"error\":\"invalid_content_length\"}"
+							send_all_tcp(client, transmute([]byte)wire)
+							return
+						}
+						content_len = v
+					case "expect":
+						if strings.equal_fold(hval, "100-continue") {
+							want_continue = true
 						}
 					case "authorization":
 						if len(hval) > 7 && strings.to_lower(hval[:7], context.temp_allocator) == "bearer " {
@@ -402,9 +447,11 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 					case "if-none-match":
 						if_none_match = strings.clone(hval, context.temp_allocator)
 					case "x-real-ip":
-						if len(fwd_ip) == 0 { fwd_ip = strings.clone(hval, context.temp_allocator) }
+						if is_trusted_proxy_ip(remote_ip) && len(fwd_ip) == 0 {
+							fwd_ip = strings.clone(hval, context.temp_allocator)
+						}
 					case "x-forwarded-for":
-						if len(fwd_ip) == 0 {
+						if is_trusted_proxy_ip(remote_ip) && len(fwd_ip) == 0 {
 							first_ip := hval
 							if comma := strings.index_byte(hval, ','); comma > 0 {
 								first_ip = strings.trim_space(hval[:comma])
@@ -414,9 +461,13 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 					}
 				}
 				if content_len > MAX_HTTP_BODY_BYTES {
-					wire := "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"error\":\"payload_too_large\"}"
+					wire := "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 32\r\nConnection: close\r\n\r\n{\"error\":\"payload_too_large\"}"
 					send_all_tcp(client, transmute([]byte)wire)
 					return
+				}
+				if want_continue && len(raw) - header_end < content_len {
+					cont := "HTTP/1.1 100 Continue\r\n\r\n"
+					send_all_tcp(client, transmute([]byte)cont)
 				}
 				if header_end + content_len > cap(raw) {
 					reserve(&raw, header_end + content_len)
@@ -439,25 +490,27 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 	body_end := min(len(raw), header_end + content_len)
 	body := string(raw[header_end:body_end])
 
+	sync.atomic_add(&srv.requests_served, 1)
 	eff_ip := len(fwd_ip) > 0 ? fwd_ip : remote_ip
 	res := dispatch_http(srv, method, target, body, bearer_token, eff_ip, if_none_match, context.temp_allocator)
 	cors_org := cors_origin_for(req_origin, target)
 	vary_hdr := cors_org != "*" ? "Vary: Origin\r\n" : ""
 	etag_hdr := len(res.etag) > 0 ? fmt.tprintf("ETag: %s\r\n", res.etag) : ""
+	loc_hdr  := len(res.location) > 0 ? fmt.tprintf("Location: %s\r\n", res.location) : ""
 	cc_hdr   := len(res.cache_control) > 0 ? res.cache_control : "no-store"
 	ct_hdr   := len(res.content_type) > 0 ? res.content_type : "application/json"
 
 	if res.status == 204 || res.status == 304 {
 		head := fmt.tprintf(
-			"HTTP/1.1 %d %s\r\nAccess-Control-Allow-Origin: %s\r\n%sAccess-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, If-None-Match\r\nAccess-Control-Expose-Headers: ETag\r\n%sCache-Control: %s\r\nConnection: close\r\n\r\n",
-			res.status, status_reason(res.status), cors_org, vary_hdr, etag_hdr, cc_hdr)
+			"HTTP/1.1 %d %s\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: %s\r\n%sAccess-Control-Allow-Methods: GET, HEAD, POST, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, If-None-Match\r\nAccess-Control-Expose-Headers: ETag\r\n%s%sCache-Control: %s\r\nConnection: close\r\n\r\n",
+			res.status, status_reason(res.status), cors_org, vary_hdr, etag_hdr, loc_hdr, cc_hdr)
 		send_all_tcp(client, transmute([]byte)head)
 	} else {
 		head := fmt.tprintf(
-			"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nAccess-Control-Allow-Origin: %s\r\n%sAccess-Control-Allow-Methods: GET, POST, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, If-None-Match\r\nAccess-Control-Expose-Headers: ETag\r\n%sCache-Control: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-			res.status, status_reason(res.status), ct_hdr, cors_org, vary_hdr, etag_hdr, cc_hdr, len(res.body))
+			"HTTP/1.1 %d %s\r\nContent-Type: %s\r\nX-Content-Type-Options: nosniff\r\nAccess-Control-Allow-Origin: %s\r\n%sAccess-Control-Allow-Methods: GET, HEAD, POST, PUT, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, If-None-Match\r\nAccess-Control-Expose-Headers: ETag\r\n%s%sCache-Control: %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+			res.status, status_reason(res.status), ct_hdr, cors_org, vary_hdr, etag_hdr, loc_hdr, cc_hdr, len(res.body))
 		send_all_tcp(client, transmute([]byte)head)
-		if len(res.body) > 0 {
+		if method != "HEAD" && len(res.body) > 0 {
 			send_all_tcp(client, transmute([]byte)res.body)
 		}
 	}
@@ -468,7 +521,7 @@ enqueue_client :: proc(srv: ^Server, client: net.TCP_Socket, ip_str: string) {
 	sync.mutex_lock(&srv.q_mu)
 	if srv.q_count >= SERVER_QUEUE_CAP {
 		sync.mutex_unlock(&srv.q_mu)
-		wire := "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{\"error\":\"server_busy\"}"
+		wire := "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{\"error\":\"server_busy\"}"
 		send_all_tcp(client, transmute([]byte)wire)
 		net.close(client)
 		return
@@ -541,6 +594,7 @@ server_loop :: proc(data: rawptr) {
 		client, client_ep, err := net.accept_tcp(srv.listener)
 		if err != nil {
 			if !sync.atomic_load(&srv.running) { break }
+			time.sleep(5 * time.Millisecond)
 			continue
 		}
 		if !sync.atomic_load(&srv.running) {
@@ -568,6 +622,7 @@ server_start :: proc(store: ^Store, port: int, clk: Clock, realsky_path := "", w
 	srv.port         = bound.port
 	srv.realsky_path = len(realsky_path) > 0 ? strings.clone(realsky_path) : default_realsky_path()
 	srv.web_root     = len(web_root) > 0 ? strings.clone(web_root) : ""
+	srv.started_s    = read_clock(clk)
 	srv.clk          = clk
 	sync.atomic_store(&srv.running, true)
 	start_worker_pool(srv)
@@ -614,6 +669,7 @@ server_run_blocking :: proc(store: ^Store, port: int, clk: Clock, bind_all := fa
 	srv.port         = port
 	srv.realsky_path = len(realsky_path) > 0 ? strings.clone(realsky_path) : default_realsky_path()
 	srv.web_root     = len(web_root) > 0 ? strings.clone(web_root) : ""
+	srv.started_s    = read_clock(clk)
 	srv.clk          = clk
 	sync.atomic_store(&srv.running, true)
 	start_worker_pool(srv)
@@ -621,9 +677,13 @@ server_run_blocking :: proc(store: ^Store, port: int, clk: Clock, bind_all := fa
 	fmt.printf("0RB1T HOST (%s) listening on http://%s:%d  (SQLite %s, %d workers%s)\n",
 		sim.ORBIT_VERSION, bind_all ? "0.0.0.0" : "127.0.0.1", port, sqlite_version_string(), SERVER_WORKER_COUNT,
 		len(srv.web_root) > 0 ? fmt.tprintf(", web=%s", srv.web_root) : "")
-	for {
+	for sync.atomic_load(&srv.running) {
 		client, client_ep, aerr := net.accept_tcp(sock)
-		if aerr != nil { break }
+		if aerr != nil {
+			if !sync.atomic_load(&srv.running) { break }
+			time.sleep(5 * time.Millisecond)
+			continue
+		}
 		ip_str := net.address_to_string(client_ep.address, context.temp_allocator)
 		enqueue_client(srv, client, ip_str)
 		free_all(context.temp_allocator)
@@ -676,6 +736,7 @@ http_request_headers :: proc(host_port, method, path, body, bearer_token, if_non
 	etag_out := ""
 	cc_out := ""
 	ct_out := ""
+	loc_out := ""
 	if include_headers {
 		for line in strings.split_lines(hdr_block[first_nl + 2:], context.temp_allocator) {
 			colon := strings.index_byte(line, ':')
@@ -686,6 +747,7 @@ http_request_headers :: proc(host_port, method, path, body, bearer_token, if_non
 			case "etag":          etag_out = strings.clone(hv, allocator)
 			case "cache-control": cc_out = strings.clone(hv, allocator)
 			case "content-type":  ct_out = strings.clone(hv, allocator)
+			case "location":      loc_out = strings.clone(hv, allocator)
 			}
 		}
 	}
@@ -696,5 +758,6 @@ http_request_headers :: proc(host_port, method, path, body, bearer_token, if_non
 		body          = strings.clone(full[sep + 4:], allocator),
 		etag          = etag_out,
 		cache_control = cc_out,
+		location      = loc_out,
 	}, true
 }

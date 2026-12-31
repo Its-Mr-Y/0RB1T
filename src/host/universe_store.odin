@@ -260,6 +260,9 @@ SHARED_TOLL_RATE_WINDOW_S        :: i64(300)
 shared_universe_ensure_schema :: proc(s: ^Store) -> Store_Error {
     sync.mutex_lock(&s.mu)
     defer sync.mutex_unlock(&s.mu)
+    if s.shared_schema_ready {
+        return .None
+    }
 
     schema := `
 CREATE TABLE IF NOT EXISTS shared_agencies (
@@ -348,6 +351,7 @@ CREATE INDEX IF NOT EXISTS idx_shared_tolls_owner      ON shared_relay_tolls(own
     for m in migrations {
         _, _ = sql_exec(s.api, s.db, m)
     }
+    s.shared_schema_ready = true
     return .None
 }
 
@@ -930,6 +934,18 @@ shared_universe_apply_action :: proc(
             _ = s.api.step(st_r)
             _ = s.api.finalize(st_r)
         }
+    }
+
+    s.shared_action_count += 1
+    if (s.shared_action_count & 0xFF) == 0 {
+        // Bounded retention: expire >7d idempotency records and keep latest 2,000 shared events.
+        if st_p, ok_p := sql_prepare(s.api, s.db, "DELETE FROM shared_requests WHERE created_at < ?"); ok_p {
+            _ = s.api.bind_int64(st_p, 1, now_s - 7 * 86_400)
+            _ = s.api.step(st_p)
+            _ = s.api.finalize(st_p)
+        }
+        _, _ = sql_exec(s.api, s.db,
+            "DELETE FROM shared_events WHERE seq NOT IN (SELECT seq FROM shared_events ORDER BY seq DESC LIMIT 2000);")
     }
 
     if ok_cm, _ := sql_exec(s.api, s.db, "COMMIT"); !ok_cm {

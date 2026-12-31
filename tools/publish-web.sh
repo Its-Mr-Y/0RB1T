@@ -22,7 +22,7 @@ done
 if [ "$ALLOW_DIRTY" -eq 0 ]; then
 	[ -z "$(git status --porcelain -- web)" ] || { echo "commit web/ changes first so the OTA manifest maps to a commit"; exit 1; }
 fi
-[ -f web/terminal/index.html ] && [ -f web/terminal/app.js ] || { echo "missing web/terminal files"; exit 1; }
+[ -f web/terminal/index.html ] && [ -f web/terminal/app.js ] && [ -f web/terminal/0rb1t-core.wasm ] || { echo "missing web/terminal files (run ./tools/build-wasm.sh first)"; exit 1; }
 if [ "$UPLOAD_APK" -eq 1 ]; then
 	[ -f bin/0RB1T.apk ] || { echo "missing bin/0RB1T.apk — run tools/app-local.sh live first"; exit 1; }
 fi

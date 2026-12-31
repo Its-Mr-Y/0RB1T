@@ -28,6 +28,9 @@ Account_Session_Info :: struct {
 account_store_ensure_schema :: proc(s: ^Store) -> Store_Error {
     sync.mutex_lock(&s.mu)
     defer sync.mutex_unlock(&s.mu)
+    if s.account_schema_ready {
+        return .None
+    }
 
     schema := `
 CREATE TABLE IF NOT EXISTS accounts (
@@ -77,6 +80,7 @@ CREATE INDEX IF NOT EXISTS idx_account_sessions_exp  ON account_sessions(expires
     if ok, _ := sql_exec(s.api, s.db, schema); !ok {
         return .Schema_Failed
     }
+    s.account_schema_ready = true
     return .None
 }
 
@@ -276,7 +280,7 @@ account_register_json :: proc(s: ^Store, body: string, now_s: i64, allocator := 
     // Optional initial guest save + progress ingested atomically during signup
     init_save, has_init_save := json_extract_raw_object(body, "save", context.temp_allocator)
     if has_init_save && len(init_save) > MAX_SAVE_JSON_BYTES {
-        return 413, strings.clone(`{"ok":false,"error":"save_too_large","message":"Save payload exceeds 900 KB cap."}`, allocator)
+        return 413, strings.clone(`{"ok":false,"error":"save_too_large","message":"Save payload exceeds 3.5 MB cap."}`, allocator)
     }
     init_ms, has_ms := json_extract_raw_object(body, "milestones", context.temp_allocator)
     if !has_ms || len(init_ms) > 32_768 { init_ms = "{}" }
@@ -616,7 +620,7 @@ account_put_save_json :: proc(s: ^Store, bearer_token, body: string, now_s: i64,
         return 400, strings.clone(`{"ok":false,"error":"save_required","message":"Missing valid save JSON object."}`, allocator)
     }
     if len(save_obj) > MAX_SAVE_JSON_BYTES {
-        return 413, strings.clone(`{"ok":false,"error":"save_too_large","message":"Save payload exceeds 900 KB cap."}`, allocator)
+        return 413, strings.clone(`{"ok":false,"error":"save_too_large","message":"Save payload exceeds 3.5 MB cap."}`, allocator)
     }
 
     app_ver, ok_v := json_extract_string(body, "app_version")
