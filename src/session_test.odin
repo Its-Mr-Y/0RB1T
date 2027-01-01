@@ -5,6 +5,152 @@ import "core:strings"
 import "core:testing"
 import "sim"
 
+spawn_test_probe :: proc(
+	u: ^sim.Universe,
+	owner: string,
+	name: string,
+	parent: sim.Body_ID,
+	a_km: f64,
+	now_s: i64,
+	dv_ms := 3_800.0,
+	prop := sim.Propulsion_Type.Biprop_Hypergolic,
+	instruments := sim.Instrument_Loadout{.Optical_Imager, .Synthetic_Radar, .Servicing_Arm},
+) -> ^sim.Space_Object {
+	id := u.next_obj_id
+	u.next_obj_id += 1
+	obj := sim.Space_Object{
+		id                = id,
+		designation       = strings.clone(name),
+		unid_code         = fmt.aprintf("UNID-%04d", id),
+		kind              = .Player_Probe,
+		true_kind         = .Player_Probe,
+		orbit             = sim.Kepler_Elements{parent, a_km, 0.02, 12.0 * sim.DEG2RAD, 0.4, 0.0, 0.6, now_s},
+		mass_kg           = 1_250.0,
+		dry_mass_kg       = 750.0,
+		propellant_kg     = 500.0,
+		propellant_cap_kg = 800.0,
+		cargo_cap_kg      = 3_500.0,
+		radius_m          = 3.5,
+		albedo            = 0.45,
+		spectral          = .A_Artificial_Alloy,
+		health_pct        = 100.0,
+		owner_agency      = strings.clone(owner),
+		relay_range_km    = 250_000.0,
+		relay_dish_m      = 1.8,
+		relay_bandwidth_kbps = 40.0,
+		transponder_sig   = fmt.aprintf("TEST-PING-%04d", id),
+		dv_budget_ms      = dv_ms,
+		propulsion        = prop,
+		power_source      = .Solar_Array,
+		power_w           = 2_400.0,
+		battery_wh        = 420.0,
+		battery_cap_wh    = 450.0,
+		rad_hardening     = 0.35,
+		area_m2           = 18.0,
+		cd                = 2.2,
+		instruments       = instruments,
+		autonomy_rules    = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
+		autonomy_cfg      = sim.default_autonomy_config(),
+		alive             = true,
+	}
+	append(&u.objects, obj)
+	u.id_to_index[obj.id] = len(u.objects) - 1
+	sim.universe_set_knowledge(u, owner, sim.Catalog_Entry{
+		object_id = id, level = .Identified, sigma_km = 0.05,
+		last_observed_s = now_s, observation_count = 10, catalogued = true, notes = "test_probe",
+	})
+	return &u.objects[len(u.objects) - 1]
+}
+
+@(test)
+test_zero_starter_ships_profanity_filter_and_spectral_assay_labels :: proc(t: ^testing.T) {
+	s := sim.session_init(2026, 0, 1_798_600_000)
+	defer sim.session_destroy(&s)
+
+	// New agency starts with ZERO player ships/probes (only home station STN-ORBITAL-1).
+	cf := sim.session_daily_cashflow(&s)
+	testing.expect_value(t, cf.probes, 0)
+	testing.expect_value(t, cf.stations, 1)
+	for o in s.u.objects {
+		if o.alive && o.owner_agency == s.ag.id {
+			testing.expect(t, o.kind != .Player_Probe)
+		}
+	}
+
+	// Astronomy & real spaceflight names must pass without false positives.
+	clean_names := [?]string{
+		"AURORA-1", "TITAN", "URANUS-ORB", "CASSINI-2", "SPICA", "ASSAY-1",
+		"COCKPIT-LAB", "TORPEDO-7", "SEXTANT", "CUMULUS-1", "PHOBOS-SCOUT", "0RB1T-V7",
+	}
+	for nm in clean_names {
+		_, ok_n, err_n := sim.validate_craft_designation(nm)
+		testing.expectf(t, ok_n, "Expected clean spacecraft name '%s' to pass, got error: %s", nm, err_n)
+	}
+
+	// Profanity, slurs, leetspeak, spaced letters, and repeated chars must be blocked.
+	bad_names := [?]string{
+		"", "A", "FUCK-1", "F.U.C.K", "F U C K", "SH1T-SAT", "A55H0LE",
+		"B1TCH", "CUNT", "N1GGER", "F4GGOT", "N4ZI-1", "D1CKHEAD",
+		"FUUUUCK", "A S S", "C O C K", "P0RN-SAT", "STFU-1",
+	}
+	for bad in bad_names {
+		_, ok_b, _ := sim.validate_craft_designation(bad)
+		testing.expectf(t, !ok_b, "Expected invalid/profane name '%s' to be rejected", bad)
+	}
+
+	// deploy_blueprint rejects profane or empty satellite names without deducting funds.
+	funds_start := s.ag.funds_usd
+	r_bad := sim.session_dispatch_json(&s,
+		`{"cmd":"deploy_blueprint","name":"SH1T-SAT","bus":"MicroSat","prop":"HallIon","propKg":200,"powerSource":"Solar","launcher":"Small","targetBody":"Earth","instruments":["Optical","RelayDish"]}`,
+		context.temp_allocator)
+	testing.expect(t, strings.contains(r_bad, `"ok":false`))
+	testing.expect_value(t, s.ag.funds_usd, funds_start)
+	testing.expect(t, !s.progress.milestones.launch_sat)
+
+	r_empty := sim.session_dispatch_json(&s,
+		`{"cmd":"deploy_blueprint","name":"","bus":"MicroSat","prop":"HallIon","propKg":200,"powerSource":"Solar","launcher":"Small","targetBody":"Earth","instruments":["Optical","RelayDish"]}`,
+		context.temp_allocator)
+	testing.expect(t, strings.contains(r_empty, `"ok":false`))
+	testing.expect_value(t, s.ag.funds_usd, funds_start)
+
+	// JSON \uXXXX escapes must decode properly so NUL/unicode-escaped profanity cannot bypass validation.
+	r_uesc_nul := sim.session_dispatch_json(&s,
+		`{"cmd":"deploy_blueprint","name":"SAT\u00001","bus":"MicroSat","prop":"HallIon","propKg":200,"powerSource":"Solar","launcher":"Small","targetBody":"Earth","instruments":["Optical","RelayDish"]}`,
+		context.temp_allocator)
+	testing.expect(t, strings.contains(r_uesc_nul, `"ok":false`))
+	r_uesc_prof := sim.session_dispatch_json(&s,
+		`{"cmd":"deploy_blueprint","name":"\u0066\u0075\u0063\u006b-1","bus":"MicroSat","prop":"HallIon","propKg":200,"powerSource":"Solar","launcher":"Small","targetBody":"Earth","instruments":["Optical","RelayDish"]}`,
+		context.temp_allocator)
+	testing.expect(t, strings.contains(r_uesc_prof, `"ok":false`))
+	testing.expect_value(t, s.ag.funds_usd, funds_start)
+
+	// Launching a cleanly named first satellite works before any contracts/missions and preserves RelayDish + Optical instruments!
+	r_good := sim.session_dispatch_json(&s,
+		`{"cmd":"deploy_blueprint","name":"AURORA-1","bus":"MicroSat","prop":"HallIon","propKg":200,"powerSource":"Solar","launcher":"Small","targetBody":"Earth","instruments":"Optical,RelayDish"}`,
+		context.temp_allocator)
+	testing.expect(t, strings.contains(r_good, `"ok":true`))
+	testing.expect(t, s.progress.milestones.launch_sat)
+	testing.expect_value(t, s.progress.first_sat_name, "AURORA-1")
+	cf_after := sim.session_daily_cashflow(&s)
+	testing.expect_value(t, cf_after.probes, 1)
+	testing.expect_value(t, cf_after.relays, 2)
+	testing.expect_value(t, cf_after.toll_daily, i64(44_000))
+
+	// Spectral Assay title is visibly labeled on BOTH UNID and known objects!
+	unid_id: u64 = 0
+	der_id: u64 = 0
+	for o in s.u.objects {
+		if !o.alive || o.orbit.parent != .Earth { continue }
+		if unid_id == 0 && o.kind == .Unidentified_Object { unid_id = o.id }
+		if der_id == 0 && o.kind == .Derelict_Spacecraft { der_id = o.id }
+	}
+	testing.expect(t, unid_id > 0 && der_id > 0)
+	p_unid := sim.session_plan_operation(&s, .Survey, unid_id, .Standard)
+	p_der  := sim.session_plan_operation(&s, .Survey, der_id, .Standard)
+	testing.expect(t, strings.contains(p_unid.title, "SPECTRAL ASSAY"))
+	testing.expect(t, strings.contains(p_der.title, "SPECTRAL ASSAY"))
+}
+
 @(test)
 v6_unified_session_ops_earned_hardware_lab_and_save_roundtrip :: proc(t: ^testing.T) {
 	s := sim.session_init(2026, 30, 1_798_600_000)
@@ -233,13 +379,9 @@ test_economy_guards_and_command_errors :: proc(t: ^testing.T) {
 	for &obj in s.u.objects {
 		if obj.alive && obj.kind == .Comet {
 			comet = obj.id
-			// Place an owned probe co-orbital with the comet so deep-space Sample is physically reachable.
-			for &p in s.u.objects {
-				if p.alive && p.owner_agency == s.ag.id && p.kind == .Player_Probe {
-					p.orbit = obj.orbit
-					break
-				}
-			}
+			// Launch/place an owned probe co-orbital with the comet so deep-space Sample is physically reachable.
+			p := spawn_test_probe(&s.u, s.ag.id, "COMET-SCOUT-1", obj.orbit.parent, obj.orbit.a_km, s.u.now_s)
+			p.orbit = obj.orbit
 			break
 		}
 	}

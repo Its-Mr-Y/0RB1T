@@ -69,7 +69,15 @@ find_json_value_start :: proc(body, key: string) -> (val_pos: int, ok: bool) {
 	return 0, false
 }
 
-// Extracts a decoded JSON string value supporting standard backslash escapes.
+@(private="file")
+hex_digit_val :: proc(c: byte) -> (u32, bool) {
+	if c >= '0' && c <= '9' { return u32(c - '0'), true }
+	if c >= 'a' && c <= 'f' { return u32(c - 'a') + 10, true }
+	if c >= 'A' && c <= 'F' { return u32(c - 'A') + 10, true }
+	return 0, false
+}
+
+// Extracts a decoded JSON string value supporting standard backslash and \uXXXX escapes.
 json_extract_string :: proc(body, key: string, allocator := context.temp_allocator) -> (string, bool) {
 	pos, ok := find_json_value_start(body, key)
 	if !ok || pos >= len(body) || body[pos] != '"' { return "", false }
@@ -85,10 +93,34 @@ json_extract_string :: proc(body, key: string, allocator := context.temp_allocat
 			case '"':  strings.write_byte(&b, '"')
 			case '\\': strings.write_byte(&b, '\\')
 			case '/':  strings.write_byte(&b, '/')
+			case 'b':  strings.write_byte(&b, '\b')
+			case 'f':  strings.write_byte(&b, '\f')
 			case 'n':  strings.write_byte(&b, '\n')
 			case 'r':  strings.write_byte(&b, '\r')
 			case 't':  strings.write_byte(&b, '\t')
-			case:      strings.write_byte(&b, nxt)
+			case 'u':
+				if pos + 5 >= len(body) {
+					strings.builder_destroy(&b)
+					return "", false
+				}
+				h0, ok0 := hex_digit_val(body[pos + 2])
+				h1, ok1 := hex_digit_val(body[pos + 3])
+				h2, ok2 := hex_digit_val(body[pos + 4])
+				h3, ok3 := hex_digit_val(body[pos + 5])
+				if !ok0 || !ok1 || !ok2 || !ok3 {
+					strings.builder_destroy(&b)
+					return "", false
+				}
+				cp := (h0 << 12) | (h1 << 8) | (h2 << 4) | h3
+				if cp < 0x80 {
+					strings.write_byte(&b, byte(cp))
+				} else {
+					strings.write_rune(&b, rune(cp))
+				}
+				pos += 6
+				continue
+			case:
+				strings.write_byte(&b, nxt)
 			}
 			pos += 2
 			continue

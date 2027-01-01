@@ -10,7 +10,9 @@ phys_transfer_nominal_capture_exact_phase :: proc(t: ^testing.T) {
     u := sim.universe_seed(42, sim.SOLAR_EPOCH, "POS-ALPHA")
     defer sim.universe_destroy(&u)
 
-    probe, ok_p := sim.universe_find_by_designation(&u, "PROSPECTOR-1")
+    probe_init := spawn_test_probe(&u, "POS-ALPHA", "PROSPECTOR-1", .Sun, 2.38 * sim.AU_KM, sim.SOLAR_EPOCH)
+    probe_id := probe_init.id
+    probe, ok_p := sim.universe_find_object(&u, probe_id)
     ast, ok_a := sim.universe_find_by_designation(&u, "AST-0001")
     testing.expect(t, ok_p && ok_a)
 
@@ -60,8 +62,10 @@ phys_transfer_insufficient_dv_and_intentional_flyby :: proc(t: ^testing.T) {
     u := sim.universe_seed(77, sim.SOLAR_EPOCH, "POS-ALPHA")
     defer sim.universe_destroy(&u)
 
-    probe, ok_p := sim.universe_find_by_designation(&u, "PROSPECTOR-1")
-    wren, ok_w := sim.universe_find_by_designation(&u, "WREN-01")
+    p1_id := spawn_test_probe(&u, "POS-ALPHA", "PROSPECTOR-1", .Sun, 2.38 * sim.AU_KM, sim.SOLAR_EPOCH).id
+    p2_id := spawn_test_probe(&u, "POS-ALPHA", "WREN-01", .Earth, 6_980.0, sim.SOLAR_EPOCH).id
+    probe, ok_p := sim.universe_find_object(&u, p1_id)
+    wren, ok_w := sim.universe_find_object(&u, p2_id)
     testing.expect(t, ok_p && ok_w)
 
     arrive_s := sim.SOLAR_EPOCH + 180 * i64(sim.DAY_S)
@@ -122,8 +126,10 @@ phys_transfer_execution_error_and_mcc_recovery :: proc(t: ^testing.T) {
     u := sim.universe_seed(314, sim.SOLAR_EPOCH, "POS-ALPHA")
     defer sim.universe_destroy(&u)
 
-    probe, ok_p := sim.universe_find_by_designation(&u, "PROSPECTOR-1")
-    wren, ok_w := sim.universe_find_by_designation(&u, "WREN-01")
+    p1_id := spawn_test_probe(&u, "POS-ALPHA", "PROSPECTOR-1", .Sun, 2.38 * sim.AU_KM, sim.SOLAR_EPOCH).id
+    p2_id := spawn_test_probe(&u, "POS-ALPHA", "WREN-01", .Earth, 6_980.0, sim.SOLAR_EPOCH).id
+    probe, ok_p := sim.universe_find_object(&u, p1_id)
+    wren, ok_w := sim.universe_find_object(&u, p2_id)
     testing.expect(t, ok_p && ok_w)
 
     // Determinism and Flight_Dynamics staff reduction on burn execution error
@@ -221,8 +227,7 @@ phys_transfer_continuous_orbits_and_rescue_contract :: proc(t: ^testing.T) {
     ag := sim.agency_init("POS-ALPHA", "Meridian Orbital", 12_000_000)
     defer sim.agency_destroy(&ag)
 
-    probe, ok_p := sim.universe_find_by_designation(&u, "WREN-01")
-    testing.expect(t, ok_p)
+    probe := spawn_test_probe(&u, "POS-ALPHA", "WREN-01", .Earth, 6_980.0, sim.SOLAR_EPOCH)
 
     // Healthy probe does not spawn a rescue contract
     testing.expect(t, !sim.spawn_rescue_contract(&ag, probe^, sim.SOLAR_EPOCH))

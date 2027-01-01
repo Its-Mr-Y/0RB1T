@@ -645,7 +645,11 @@ shared_universe_apply_action :: proc(
         if !ok_d || len(des) == 0 {
             return 400, strings.clone(`{"ok":false,"error":"designation required"}`, allocator), .Invalid_Argument
         }
-        if len(des) > 48 { des = des[:48] }
+        clean_des, des_ok, des_err := sim.validate_craft_designation(des)
+        if !des_ok {
+            return 400, fmt.aprintf(`{{"ok":false,"error":"%s"}}`, json_escape(des_err), allocator = allocator), .Invalid_Argument
+        }
+        des = clean_des
         sync_key, has_sk := json_extract_string(body, "sync_key")
         if !has_sk || len(sync_key) == 0 {
             sync_key = fmt.tprintf("%s:%s", agency_id, des)

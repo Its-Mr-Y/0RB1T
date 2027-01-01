@@ -221,6 +221,8 @@ uncertainty_moons_and_owned_craft_stay_tight_and_universe_propagate_clean :: pro
     u := sim.universe_seed(77, sim.SOLAR_EPOCH, "POS-ALPHA")
     defer sim.universe_destroy(&u)
 
+    probe_id := spawn_test_probe(&u, "POS-ALPHA", "WREN-01", .Earth, 6_980.0, sim.SOLAR_EPOCH).id
+
     now := sim.SOLAR_EPOCH + 180 * i64(sim.DAY_S)
     sim.propagate_all_uncertainties(&u, "POS-ALPHA", now, 1.5)
 
@@ -229,7 +231,7 @@ uncertainty_moons_and_owned_craft_stay_tight_and_universe_propagate_clean :: pro
     moon_k := sim.universe_get_knowledge(&u, "POS-ALPHA", moon_ptr.id)
     testing.expect(t, moon_k.sigma_km <= 3.0)
 
-    probe_ptr, ok_p := sim.universe_find_by_designation(&u, "WREN-01")
+    probe_ptr, ok_p := sim.universe_find_object(&u, probe_id)
     testing.expect(t, ok_p)
     probe_k := sim.universe_get_knowledge(&u, "POS-ALPHA", probe_ptr.id)
     testing.expect(t, probe_k.sigma_km <= 6.0)

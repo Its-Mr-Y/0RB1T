@@ -123,13 +123,14 @@ phys_conjunction_screen_earth_debris_and_assets :: proc(t: ^testing.T) {
     es := sim.emergent_init()
     defer sim.emergent_destroy(&es)
 
-    wren, ok_w := sim.universe_find_by_designation(&u, "WREN-01")
+    wren_ptr := spawn_test_probe(&u, "POS-ALPHA", "WREN-01", .Earth, 6_980.0, sim.SOLAR_EPOCH)
+    wren_id := wren_ptr.id
     deb1, ok_d1 := sim.universe_find_by_designation(&u, "DEB-0001")
     sat1, ok_s1 := sim.universe_find_by_designation(&u, "SAT-0001")
     deb2, ok_d2 := sim.universe_find_by_designation(&u, "DEB-0002")
+    wren, ok_w := sim.universe_find_object(&u, wren_id)
     testing.expect(t, ok_w && ok_d1 && ok_s1 && ok_d2)
 
-    wren_id := wren.id
     deb1_id := deb1.id
     sat1_id := sat1.id
     deb2_id := deb2.id

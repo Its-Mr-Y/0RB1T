@@ -826,27 +826,24 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         }
     }
 
-    // 9. Player & Other-Agency Probes (24 active probes: 2 owned by default_agency + 22 rival/coop player probes!)
+    // 9. Other-Agency Probes (24 active rival/coop probes across the Solar System — player starts with 0 ships and builds/names their own first satellite!)
     for i in 0..<24 {
         id := alloc_id(&u)
-        mine := i < 2
-        owner := mine ? default_agency : fmt.tprintf("PLAYER-%02d", (i % 8) + 2)
-        parent := i == 0 ? Body_ID.Earth : (i == 1 ? Body_ID.Sun : (i < 10 ? Body_ID.Earth : (i < 16 ? Body_ID.Mars : Body_ID.Jupiter)))
+        owner := fmt.tprintf("PLAYER-%02d", (i % 8) + 2)
+        parent := i < 10 ? Body_ID.Earth : (i < 16 ? Body_ID.Mars : (i < 21 ? Body_ID.Jupiter : Body_ID.Sun))
         a_km: f64
         #partial switch parent {
-        case .Earth:
-            rng_a := rng_range(&rng, 7_100.0, 38_000.0)
-            a_km = i == 0 ? 6_980.0 : rng_a
+        case .Earth:   a_km = rng_range(&rng, 7_100.0, 38_000.0)
         case .Mars:    a_km = rng_range(&rng, 4_200.0, 15_000.0)
         case .Jupiter: a_km = rng_range(&rng, 520_000.0, 1_950_000.0)
-        case:          a_km = i == 1 ? 2.38 * AU_KM : rng_range(&rng, 1.1, 4.8) * AU_KM
+        case:          a_km = rng_range(&rng, 1.1, 4.8) * AU_KM
         }
-        is_rel := !mine && (i % 4 == 0)
+        is_rel := (i % 4 == 0)
         pwr_src := (parent == .Jupiter) ? Power_Source.RTG_Nuclear : Power_Source.Solar_Array
-        prop_t := i == 1 ? Propulsion_Type.Hall_Ion_Drive : Propulsion_Type.Biprop_Hypergolic
+        prop_t := (parent == .Sun) ? Propulsion_Type.Hall_Ion_Drive : Propulsion_Type.Biprop_Hypergolic
         obj := Space_Object{
             id                     = id,
-            designation            = i == 0 ? strings.clone("WREN-01") : (i == 1 ? strings.clone("PROSPECTOR-1") : fmt.aprintf("PRB-%02d", i + 1)),
+            designation            = fmt.aprintf("PRB-%02d", i + 1),
             unid_code              = fmt.aprintf("UNID-%04d", id),
             kind                   = .Player_Probe,
             true_kind              = .Player_Probe,
@@ -855,7 +852,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             dry_mass_kg            = 750.0,
             propellant_kg          = 500.0,
             propellant_cap_kg      = 800.0,
-            cargo_cap_kg           = i == 1 ? 3_500.0 : 400.0,
+            cargo_cap_kg           = parent == .Sun ? 3_500.0 : 400.0,
             radius_m               = 3.5,
             albedo                 = 0.45,
             spectral               = .A_Artificial_Alloy,
@@ -868,7 +865,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             relay_bandwidth_kbps   = is_rel ? 180.0 : 40.0,
             relay_toll_usd_per_mb  = is_rel ? 42.0 : 0.0,
             transponder_sig        = fmt.aprintf("AGENCY-PING-%02d", i + 1),
-            dv_budget_ms           = mine ? 3_800.0 : 2_200.0,
+            dv_budget_ms           = 2_200.0,
             propulsion             = prop_t,
             power_source           = pwr_src,
             power_w                = pwr_src == .RTG_Nuclear ? 850.0 : 2_400.0,
@@ -877,18 +874,18 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             rad_hardening          = parent == .Jupiter ? 0.85 : 0.35,
             area_m2                = 18.0,
             cd                     = 2.2,
-            instruments            = i == 1 ? {.Optical_Imager, .Mass_Spectrometer, .Mining_Drill} : {.Optical_Imager, .Synthetic_Radar, .Servicing_Arm},
+            instruments            = parent == .Sun ? {.Optical_Imager, .Mass_Spectrometer, .Mining_Drill} : {.Optical_Imager, .Synthetic_Radar, .Servicing_Arm},
             autonomy_rules         = {.Auto_Capture_Burn, .Auto_Survey_On_Arrival, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode},
             autonomy_cfg           = default_autonomy_config(),
             alive                  = true,
         }
         append(&u.objects, obj)
         u.id_to_index[obj.id] = len(u.objects) - 1
-        if mine || i < 12 {
+        if i < 12 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
-                object_id = id, level = .Identified, sigma_km = mine ? 0.05 : 4.5,
-                last_observed_s = epoch_s, observation_count = mine ? 50 : 3, catalogued = true,
-                notes = i == 0 ? "Starter Earth-orbit utility probe — handles local servicing, surveying & deep-space relay testing" : (mine ? "owned_telemetry" : "public_transponder"),
+                object_id = id, level = .Identified, sigma_km = 4.5,
+                last_observed_s = epoch_s, observation_count = 3, catalogued = true,
+                notes = "public_transponder",
             })
         }
     }

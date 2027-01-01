@@ -74,6 +74,7 @@ function orbiSvg(mood) {
 export function createCompanion(hooks) {
   let tucked = readStore(TUCK_KEY, "0") === "1";
   let lastCountSeen = Number(readStore(SEEN_MILESTONE_KEY, "0")) || 0;
+  let lastMilestones = null;
   let celebrateUntilMs = 0;
   let celebrateText = "";
   let spotlightTimer = null;
@@ -86,7 +87,7 @@ export function createCompanion(hooks) {
     if (spotlightEl) { spotlightEl.classList.remove("orbi-spotlight"); spotlightEl = null; }
   }
 
-  function spotlight(selector) {
+  function spotlight(selector, shouldFocus = false) {
     clearSpotlight();
     pendingSpotlightTimer = setTimeout(() => {
       pendingSpotlightTimer = null;
@@ -95,6 +96,7 @@ export function createCompanion(hooks) {
       spotlightEl = el;
       el.classList.add("orbi-spotlight");
       try { el.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (_) {}
+      if (shouldFocus) { try { el.focus(); } catch (_) {} }
       spotlightTimer = setTimeout(clearSpotlight, 5000);
     }, 80);
   }
@@ -103,29 +105,38 @@ export function createCompanion(hooks) {
     if (!snap?.progress) return null;
     const pr = snap.progress;
     const m = pr.milestones || {};
-    const done = (m.observe ? 1 : 0) + (m.research ? 1 : 0) + (m.contract ? 1 : 0) + (m.launchSat ? 1 : 0) + (m.profitable ? 1 : 0);
+    const done = (m.launchSat ? 1 : 0) + (m.observe ? 1 : 0) + (m.research ? 1 : 0) + (m.contract ? 1 : 0) + (m.profitable ? 1 : 0);
     const cf = snap.cashflow || { netDaily: 0, incomeDaily: 0, burnDaily: 0 };
     const activeOps = (snap.operations || []).filter(o => !o.completed);
     const sciQ = snap.scienceQueue || [];
 
     if (done > lastCountSeen) {
       const prev = lastCountSeen;
+      const prevM = lastMilestones || {};
       lastCountSeen = done;
       writeStore(SEEN_MILESTONE_KEY, done);
       if (prev >= 0 && done > prev) {
         celebrateUntilMs = Date.now() + 5500;
-        const cheers = [
-          "",
-          "First contact logged! Nice scan, Director.",
-          "Science sold! Treasury topped up for your fleet.",
-          "Contract verified & paid! Time to launch your own satellite.",
-          `Your satellite ${pr.firstSatName || "0RB1T"} is in orbit earning +$22k/day in passive tolls!`,
-          "Profitable Orbital Network achieved! Deep space awaits.",
-        ];
-        celebrateText = cheers[done] || "Milestone achieved!";
+        if (m.profitable && !prevM.profitable) {
+          celebrateText = "Profitable Orbital Network achieved! Deep space awaits.";
+        } else if (m.contract && !prevM.contract) {
+          celebrateText = "Agent mission verified & paid! Time to grow passive income.";
+        } else if (m.research && !prevM.research) {
+          celebrateText = "Spectral assay science sold! Ready for agency missions.";
+        } else if (m.observe && !prevM.observe) {
+          celebrateText = "First contact logged! Nice scan, Director.";
+        } else if (m.launchSat && !prevM.launchSat) {
+          const satLabel = pr.firstSatName || "your satellite";
+          celebrateText = cf.relays > 1
+            ? `${satLabel} is in orbit earning +$22k/day in passive tolls!`
+            : `${satLabel} is in orbit! Your agency fleet is officially live.`;
+        } else {
+          celebrateText = "Milestone achieved!";
+        }
         hooks.playMilestone?.();
       }
     }
+    lastMilestones = { ...m };
 
     const celebrating = Date.now() < celebrateUntilMs;
     const base = { rank: pr.rank, done, total: 5, milestones: m, cashflow: cf, celebrating, celebrateText };
@@ -143,20 +154,37 @@ export function createCompanion(hooks) {
       };
     }
 
+    if (!m.launchSat) {
+      return {
+        ...base,
+        stepIdx: 1,
+        mood: celebrating ? "celebrating" : "pointing",
+        title: "STEP 1/5 · BUILD & NAME YOUR FIRST SATELLITE",
+        body: `ORBI online! You start with <b>0 ships</b> — let's build and <b>name your first satellite</b> before taking agency missions. Heads up: <b>other players in the universe can see your satellite's name</b>, so pick a clean callsign! Your <b>$1.00M First-Launch Grant</b> drops a starter <b>Relay Sat</b> to ~<b>$3.1M</b> and earns <b>+$22k/day</b>.`,
+        cta: "BUILD & NAME SATELLITE ▸",
+        guide: () => {
+          hooks.selectStarterPreset();
+          hooks.navigateTo("launch");
+          const hasName = Boolean(hooks.getLaunchName?.().trim());
+          spotlight(hasName ? "#exec-launch, #mc-exec-launch" : "#ln-name, #mc-exec-launch", !hasName);
+        },
+      };
+    }
+
     if (!m.observe) {
       const unid = snap.objects.find(o => o.alive && o.kind === "UNID" && o.parent === "Earth")
         || snap.objects.find(o => o.alive && o.kind === "UNID");
       return {
         ...base,
-        stepIdx: 1,
+        stepIdx: 2,
         mood: celebrating ? "celebrating" : "pointing",
-        title: "STEP 1/5 · OBSERVE & CLASSIFY",
-        body: `ORBI online! Let's focus <b>${escHtml(unid?.vis || "an unidentified track")}</b> in Earth orbit and run your first observation pass.`,
+        title: "STEP 2/5 · OBSERVE & CLASSIFY",
+        body: `Now that <b>${escHtml(pr.firstSatName || "your satellite")}</b> is on orbit, focus <b>${escHtml(unid?.vis || "an unidentified track")}</b> in Earth orbit and click <b>Observe</b> → <b>EXECUTE QUICK TRACKING FIX</b> on the right panel.`,
         cta: "GUIDE ME TO TARGET ▸",
         guide: () => {
           hooks.navigateTo("track");
           if (unid) hooks.focusObject(unid.id, "observe");
-          spotlight("#insp-start-op, [data-mc-op]");
+          spotlight("#insp-start-op, [data-pick-op='observe'], [data-mc-op]");
         },
       };
     }
@@ -166,30 +194,30 @@ export function createCompanion(hooks) {
         const tot = sciQ.reduce((sum, p) => sum + (p.amount || 0), 0);
         return {
           ...base,
-          stepIdx: 2,
+          stepIdx: 3,
           mood: celebrating ? "celebrating" : "pointing",
-          title: "STEP 2/5 · SELL CALIBRATED SCIENCE",
+          title: "STEP 3/5 · SELL CALIBRATED SCIENCE",
           body: `You have <b>${sciQ.length} calibrated science package</b> worth <b>+${fmtMoney(tot)}</b>! Open <b>RECORDS → SPECTRA</b> to sell it.`,
           cta: "OPEN SPECTRA TO SELL ▸",
           guide: () => { hooks.navigateTo("spectra"); spotlight("#sp-sell, #mc-sp-sell"); },
         };
       }
       const target = snap.objects.find(o => o.alive && !o.sciSold && o.own !== snap.agency.id &&
-        (o.kind === "UNID" || o.kind === "AST" || o.kind === "DER") && (o.parent === "Earth" || o.parent === "Moon"));
+        (o.kind === "DER" || o.kind === "AST" || o.kind === "UNID" || o.kind === "SAT") && (o.parent === "Earth" || o.parent === "Moon"));
       return {
         ...base,
-        stepIdx: 2,
+        stepIdx: 3,
         mood: celebrating ? "celebrating" : "pointing",
-        title: "STEP 2/5 · RUN SPECTRAL ASSAY",
+        title: "STEP 3/5 · RUN SPECTRAL ASSAY",
         body: target
-          ? `Run a <b>Spectral Assay</b> on reachable <b>${escHtml(target.vis || "Earth/Luna contact")}</b> to generate a calibrated science package for brokering.`
-          : `No reachable Earth/Luna assay target is available yet. Keep operating near Earth or Luna; ORBI will guide an assay when a safe target is available.` ,
-        cta: "START ASSAY ▸",
+          ? `Run a <b>Spectral Assay</b> on <b>${escHtml(target.vis || "an Earth/Luna contact")}</b>: click <b>Spectral Assay</b> on the right panel, then <b>EXECUTE SPECTRAL ASSAY</b> to earn a sellable science package.`
+          : `No reachable Earth/Luna assay target is available yet. Keep operating near Earth or Luna; ORBI will guide an assay when a safe target is available.`,
+        cta: "FOCUS SPECTRAL ASSAY ▸",
         guide: () => {
           hooks.navigateTo("track");
           if (!target) return;
           hooks.focusObject(target.id, "survey");
-          spotlight("#insp-start-op, [data-mc-op]");
+          spotlight("#insp-start-op, [data-pick-op='survey'], [data-mc-op='survey']");
         },
       };
     }
@@ -199,9 +227,9 @@ export function createCompanion(hooks) {
       if (ready) {
         return {
           ...base,
-          stepIdx: 3,
+          stepIdx: 4,
           mood: "celebrating",
-          title: "STEP 3/5 · CLAIM CONTRACT PAYOUT",
+          title: "STEP 4/5 · CLAIM MISSION PAYOUT",
           body: `Objective verified for <b>${escHtml(ready.title)}</b>! Open <b>AGENCY</b> and claim <b>+${fmtMoney(ready.reward)}</b>.`,
           cta: "CLAIM IN AGENCY ▸",
           guide: () => { hooks.navigateTo("agency"); spotlight("#ctr-list button.on, [data-mc-ctr]"); },
@@ -211,34 +239,22 @@ export function createCompanion(hooks) {
       if (accepted) {
         return {
           ...base,
-          stepIdx: 3,
+          stepIdx: 4,
           mood: celebrating ? "celebrating" : "pointing",
-          title: "STEP 3/5 · COMPLETE ACTIVE CONTRACT",
-          body: `Contract active: <b>${escHtml(accepted.title)}</b> (+${fmtMoney(accepted.reward)}). Focus its target and execute the operation.`,
-          cta: "FOCUS CONTRACT TARGET ▸",
-          guide: () => { hooks.focusObject(accepted.targetId); spotlight("#insp-start-op, [data-mc-op]"); },
+          title: "STEP 4/5 · COMPLETE AGENT MISSION",
+          body: `Mission active: <b>${escHtml(accepted.title)}</b> (+${fmtMoney(accepted.reward)}). Focus its target and execute the required operation.`,
+          cta: "FOCUS MISSION TARGET ▸",
+          guide: () => { hooks.navigateTo("track"); hooks.focusObject(accepted.targetId); spotlight("#insp-start-op, [data-mc-op]"); },
         };
       }
       return {
         ...base,
-        stepIdx: 3,
-        mood: celebrating ? "celebrating" : "pointing",
-        title: "STEP 3/5 · ACCEPT YOUR FIRST CONTRACT",
-        body: `Open <b>AGENCY</b> and accept an Earth-orbit contract (service, salvage, or classify) to fund your first launch.`,
-        cta: "OPEN CONTRACT BOARD ▸",
-        guide: () => { hooks.navigateTo("agency"); spotlight("#ctr-list button, [data-mc-ctr]"); },
-      };
-    }
-
-    if (!m.launchSat) {
-      return {
-        ...base,
         stepIdx: 4,
         mood: celebrating ? "celebrating" : "pointing",
-        title: "STEP 4/5 · LAUNCH YOUR EARNING SATELLITE",
-        body: `Your <b>$1.00M First-Launch Grant credit</b> drops a starter <b>Relay Sat</b> to ~<b>$2.4M</b> and earns <b>+$22k/day</b>. Dry-run it in <b>LAB</b> or launch directly!`,
-        cta: "LOAD STARTER RELAY SAT ▸",
-        guide: () => { hooks.selectStarterPreset(); hooks.navigateTo("launch"); spotlight("#exec-launch, #mc-exec-launch"); },
+        title: "STEP 4/5 · ACCEPT YOUR FIRST AGENT MISSION",
+        body: `Your fleet is online! Open <b>AGENCY</b> and accept an Earth/Luna agent contract (service, salvage, or spectral assay) to grow your treasury.`,
+        cta: "OPEN CONTRACT BOARD ▸",
+        guide: () => { hooks.navigateTo("agency"); spotlight("#ctr-list button, [data-mc-ctr]"); },
       };
     }
 
@@ -292,7 +308,7 @@ export function createCompanion(hooks) {
     el.classList.remove("hidden");
     el.classList.toggle("celebrating", Boolean(g.celebrating));
 
-    const dots = ["observe", "research", "contract", "launchSat", "profitable"].map((k, i) =>
+    const dots = ["launchSat", "observe", "research", "contract", "profitable"].map((k, i) =>
       `<span class="orbi-dot ${g.milestones[k] ? "done" : (g.stepIdx === i + 1 ? "cur" : "")}" title="Milestone ${i + 1}"></span>`
     ).join("");
 

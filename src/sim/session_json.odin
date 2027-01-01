@@ -165,8 +165,7 @@ launcher_from_str :: proc(s: string) -> Launcher_Type {
 
 @(private="file")
 parse_blueprint_from_json :: proc(body: string) -> (bp: Spacecraft_Blueprint, target_body: Body_ID) {
-	name, ok_n := json_extract_string(body, "name")
-	if !ok_n || len(name) == 0 { name = "0RB1T-SAT-1" }
+	name, _ := json_extract_string(body, "name")
 	bus_s, _  := json_extract_string(body, "bus")
 	prop_s, _ := json_extract_string(body, "prop")
 	pwr_s, _  := json_extract_string(body, "powerSource")
@@ -179,6 +178,20 @@ parse_blueprint_from_json :: proc(body: string) -> (bp: Spacecraft_Blueprint, ta
 	if !has_rh { rad_h = 0.25 }
 
 	inst: Instrument_Loadout
+	inst_s, has_inst_str := json_extract_string(body, "instruments")
+	if has_inst_str {
+		for tok in strings.split_iterator(&inst_s, ",") {
+			switch strings.trim_space(tok) {
+			case "Optical":    inst += {.Optical_Imager}
+			case "Radar":      inst += {.Synthetic_Radar}
+			case "MassSpec":   inst += {.Mass_Spectrometer}
+			case "Drill":      inst += {.Mining_Drill}
+			case "ServiceArm": inst += {.Servicing_Arm}
+			case "SampleCap":  inst += {.Sample_Capsule}
+			case "RelayDish":  inst += {.Deep_Relay_Dish}
+			}
+		}
+	}
 	if strings.contains(body, `"Optical"`)    { inst += {.Optical_Imager} }
 	if strings.contains(body, `"Radar"`)      { inst += {.Synthetic_Radar} }
 	if strings.contains(body, `"MassSpec"`)   { inst += {.Mass_Spectrometer} }

@@ -90,8 +90,9 @@ soak_5000_hours_of_playtime :: proc(t: ^testing.T) {
         if !ok_premature { contracts_rejected_incomplete += 1 }
     }
 
-    // Send a real speed-of-light delayed command to PROSPECTOR-1 in the Main Belt (~23 min 1-way LT)!
-    if prosp, ok_p := sim.universe_find_by_designation(&u, "PROSPECTOR-1"); ok_p {
+    // Send a real speed-of-light delayed command to an agency Main Belt scout (~23 min 1-way LT)!
+    prosp := spawn_test_probe(&u, ag.id, "BELT-SCOUT-1", .Sun, 2.38 * sim.AU_KM, u.now_s)
+    {
         _, lt_s, imm, _ := sim.queue_probe_command(&u, &es, ag.id, prosp.id, .Toggle_Relay, 0, .Sun, 0, 0, 0, u.now_s)
         testing.expect(t, !imm && lt_s > 60.0)
         delayed_cmds_sent += 1

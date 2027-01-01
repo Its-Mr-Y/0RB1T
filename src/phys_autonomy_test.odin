@@ -138,12 +138,12 @@ forecast_offline_risks_flags_capture_deficit_and_jupiter_solar :: proc(t: ^testi
     stn.autonomy_rules = {.Auto_Low_Power_Safe_Mode}
 
     // Hazard 1: Probe with an active transfer capture delta-v deficit.
-    wren, ok_w := sim.universe_find_by_designation(&u, "WREN-01")
-    testing.expect(t, ok_w)
+    wren := spawn_test_probe(&u, "POS-ALPHA", "WREN-01", .Earth, 6_980.0, u.now_s)
+    wren_id := wren.id
     wren.autonomy_rules = {.Auto_Low_Power_Safe_Mode, .Auto_Evade_Conjunction}
     wren.dv_budget_ms = 2_000.0
     _, ok_tr, _ := sim.schedule_probe_transfer(
-        &u, &es, "POS-ALPHA", wren.id, .Mars, 0, u.now_s,
+        &u, &es, "POS-ALPHA", wren_id, .Mars, 0, u.now_s,
         20 * 86_400, 1_100.0, 900.0,
         {.Auto_Capture_Burn},
     )
@@ -152,8 +152,8 @@ forecast_offline_risks_flags_capture_deficit_and_jupiter_solar :: proc(t: ^testi
     wren.dv_budget_ms = 140.0
 
     // Hazard 2: Solar-array craft placed at Jupiter (~5.2 AU, inside Jovian radiation belt).
-    prospector, ok_p := sim.universe_find_by_designation(&u, "PROSPECTOR-1")
-    testing.expect(t, ok_p)
+    prospector := spawn_test_probe(&u, "POS-ALPHA", "PROSPECTOR-1", .Jupiter, 720_000.0, u.now_s)
+    prospector_id := prospector.id
     prospector.power_source = .Solar_Array
     prospector.rad_hardening = 0.0
     prospector.autonomy_rules = {.Auto_Low_Power_Safe_Mode}
@@ -168,10 +168,10 @@ forecast_offline_risks_flags_capture_deficit_and_jupiter_solar :: proc(t: ^testi
     saw_jupiter_solar_risk := false
     for i in 0..<report.count {
         item := report.items[i]
-        if item.object_id == wren.id && item.category == "CAPTURE_DV_SHORTFALL" && item.severity >= sim.Risk_Severity.Warning {
+        if item.object_id == wren_id && item.category == "CAPTURE_DV_SHORTFALL" && item.severity >= sim.Risk_Severity.Warning {
             saw_capture_risk = true
         }
-        if item.object_id == prospector.id && item.category == "SOLAR_POWER_STARVATION" && item.severity >= sim.Risk_Severity.Warning {
+        if item.object_id == prospector_id && item.category == "SOLAR_POWER_STARVATION" && item.severity >= sim.Risk_Severity.Warning {
             saw_jupiter_solar_risk = true
         }
     }

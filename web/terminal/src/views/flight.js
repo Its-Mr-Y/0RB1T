@@ -30,7 +30,8 @@ export function renderFlightView(workspace, ctx) {
               <div class="${o.safe || o.radF || o.hp < 70 ? "crit" : (o.hp < 90 ? "sig" : "ok")}">${o.safe ? "SAFE MODE" : (o.radF ? "RAD FAULT" : `${Math.round(o.hp)}% HP${o.hp < 90 ? " · DEGRADED" : " · NOMINAL"}`)}</div>
             </div>
           </div>`).join("")}
-        <button class="btn cta" id="flt-new-launch" type="button" style="margin-top:12px;">+ BUILD NEW SPACECRAFT ▸</button>
+        ${probes.length === 0 ? `<div class="dossier-box" style="margin-top:8px;"><b>0 SPACECRAFT IN FLEET:</b> Open <b>LAUNCH BAY</b> to build and name your first satellite (your <b>$1.00M First-Launch Grant</b> applies automatically; satellite names are visible to other players in the universe).</div>` : ""}
+        <button class="btn cta" id="flt-new-launch" type="button" style="margin-top:12px;">+ BUILD &amp; NAME SPACECRAFT ▸</button>
       </div>
     </section>
 
@@ -39,7 +40,6 @@ export function renderFlightView(workspace, ctx) {
       <div class="pane-body">
         ${craft ? `
           <div class="lead-card">
-            ${craft.vis === "WREN-01" ? `<div class="dim">Starter general-purpose probe: optical imaging, radar, and servicing capability; useful for observation, transfer planning, or servicing missions.</div>` : ""}
             <div class="lead-top">
               <span class="lead-name">${escHtml(craft.vis)}</span>
               <span class="status-pill ${craft.safe || craft.hp < 70 || craft.radF ? "crit" : (craft.hp < 90 ? "sig" : "ok")}">${craft.safe ? "SAFE MODE" : (craft.radF ? "RAD FAULT" : (craft.hp < 90 ? `DEGRADED · ${Math.round(craft.hp)}% HP` : "NOMINAL"))}</span>

@@ -246,6 +246,7 @@ deploy_player_relay :: proc(
         alive                  = true,
     }
     append(&u.objects, obj)
+    u.id_to_index[obj.id] = len(u.objects) - 1
     universe_push_event(u, now_s, .Player_Relay_Online, owner_agency, id,
         fmt.tprintf("%s brought relay %s online (%.0f%% DSN ops savings)", owner_agency, designation, obj.relay_fee_discount_pct),
         fmt.tprintf("Public RF relay active around %s (%.1fm dish, %.0f kbps).", SOLAR_BODIES[orbit.parent].name, obj.relay_dish_m, obj.relay_bandwidth_kbps))
@@ -415,6 +416,7 @@ agency_launch_spacecraft :: proc(
         obj.modules = Station_Modules{hab = 1, solar_array = 1, comms_hub = 1, fuel_depot = 1, supply_pct = 100.0, propellant_depot_kg = 4_000.0}
     }
     append(&u.objects, obj)
+    u.id_to_index[obj.id] = len(u.objects) - 1
     universe_set_knowledge(u, ag.id, Catalog_Entry{
         object_id = id, level = .Identified, sigma_km = 0.02, last_observed_s = now_s,
         observation_count = 1, catalogued = true, notes = "launched_by_agency",

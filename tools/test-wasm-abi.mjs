@@ -115,6 +115,30 @@ await test("OrbitCore WASM ABI and behavior", async () => {
   const plan = core.dispatch({ cmd: "traject_plan", dest: "Mars", probeId: 0 });
   check(plan && [plan.dv1, plan.dv2, plan.totalDv, plan.tofS, plan.departS, plan.arriveS].every(Number.isFinite), "traject_plan returned invalid numbers or missing departS/arriveS");
   check(plan.arriveS > plan.departS, "trajectory arrival does not follow departure");
+
+  // New-player zero-ship start + profanity filter parity + Spectral Assay labeling
+  const snap = core.refreshSnapshot(true);
+  check(snap.cashflow.probes === 0, `expected 0 starting probes, got ${snap.cashflow.probes}`);
+  const { validateCraftDesignation } = await import(new URL("../web/terminal/src/profanity.js", import.meta.url));
+  for (const okName of ["AURORA-1", "TITAN", "URANUS-ORB", "CASSINI-2", "SPICA", "ASSAY-1", "COCKPIT-1", "SEXTANT"]) {
+    check(validateCraftDesignation(okName).ok, `JS profanity filter false-positived on ${okName}`);
+  }
+  for (const badName of ["", "A", "FUCK-1", "F.U.C.K", "F U C K", "SH1T-SAT", "A55H0LE", "B1TCH", "C O C K", "FUUUUCK"]) {
+    check(!validateCraftDesignation(badName).ok, `JS profanity filter missed ${badName}`);
+    const r = core.dispatch({ cmd: "deploy_blueprint", name: badName, bus: "MicroSat", prop: "HallIon", propKg: 200, powerSource: "Solar", launcher: "Small", targetBody: "Earth", instruments: "Optical,RelayDish" });
+    check(r.ok === false, `WASM deploy_blueprint accepted invalid/profane name ${badName}`);
+  }
+  const okLaunch = core.dispatch({ cmd: "deploy_blueprint", name: "AURORA-1", bus: "MicroSat", prop: "HallIon", propKg: 200, powerSource: "Solar", launcher: "Small", targetBody: "Earth", instruments: ["Optical", "RelayDish"] });
+  check(okLaunch.ok === true && okLaunch.objId > 0, `WASM deploy_blueprint failed on clean name: ${okLaunch.msg}`);
+  const snapAfter = core.refreshSnapshot(true);
+  const launched = core.getObjectById(okLaunch.objId);
+  check(Boolean(launched) && launched.rel === true, "launched Relay Sat did not enable relay flag (instrument parsing bug)");
+  check(snapAfter.cashflow.relays === 2 && snapAfter.cashflow.tollDaily === 44000, `expected 2 relays (+$44k/d tolls), got ${snapAfter.cashflow.relays} relays ($${snapAfter.cashflow.tollDaily}/d)`);
+  const unid = snap.objects.find(o => o.alive && o.kind === "UNID" && o.parent === "Earth");
+  check(Boolean(unid), "no Earth UNID found");
+  const det = core.dispatch({ cmd: "get_object_detail", objId: unid.id });
+  const surveyOp = (det.validOps || []).find(o => o.kind === "survey");
+  check(Boolean(surveyOp) && surveyOp.title.includes("SPECTRAL ASSAY"), `expected SPECTRAL ASSAY title, got ${surveyOp?.title}`);
 });
 
 if (errors.length) { console.error(`\n${errors.length} verification(s) failed.`); process.exitCode = 1; }

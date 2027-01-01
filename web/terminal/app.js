@@ -112,7 +112,10 @@ async function boot() {
   }
 
   const initSnap = core.refreshSnapshot(true);
-  const wren = initSnap.objects.find(o => o.des === "WREN-01") || initSnap.objects[0];
+  const ownedCraft = initSnap.objects.find(o => o.alive && o.own === initSnap.agency.id && o.kind !== "STN")
+    || initSnap.objects.find(o => o.alive && o.own === initSnap.agency.id)
+    || initSnap.objects[0];
+  const ownedProbe = initSnap.objects.find(o => o.alive && o.own === initSnap.agency.id && o.kind !== "STN") || null;
   const starterTarget = initSnap.objects.find(o => o.alive && o.kind === "UNID" && o.parent === "Earth");
   const restoredCamPreset = readStore(CAM_PRESET_KEY, "Earth_LEO");
 
@@ -130,8 +133,8 @@ async function boot() {
     speed: 1,
     previewOffsetS: 0,
     cam: createCamera(restoredCamPreset || "Earth_LEO"),
-    selectedObjId: !initSnap.progress?.milestones?.observe ? (starterTarget?.id ?? wren?.id ?? null) : (wren?.id ?? null),
-    selectedFleetId: wren?.id ?? null,
+    selectedObjId: !initSnap.progress?.milestones?.observe ? (starterTarget?.id ?? ownedCraft?.id ?? null) : (ownedCraft?.id ?? null),
+    selectedFleetId: ownedCraft?.id ?? null,
     selectedRealId: null,
     selectedOp: "observe",
     selectedMode: "standard",
@@ -139,13 +142,13 @@ async function boot() {
     catKind: "ALL",
     catParent: "ALL",
     trajectDest: "Mars",
-    trajectProbeId: wren?.id ?? 0,
+    trajectProbeId: ownedProbe?.id ?? 0,
     trajectAero: false,
     archiveShowHist: false,
     wl: loadJson(WATCHLIST_KEY, { dismissed: false }),
     mp: loadMpConfig(initSnap.agency.id),
     launchBp: {
-      name: "RELAY-ONE",
+      name: initSnap.progress?.milestones?.launchSat ? "RELAY-ONE" : "",
       bus: "MicroSat",
       prop: "HallIon",
       propKg: 200,
@@ -257,11 +260,12 @@ async function boot() {
     focusObject: (id, op) => actions.focusObject(id, op),
     selectStarterPreset: () => {
       Object.assign(ui.launchBp, {
-        name: "RELAY-ONE", bus: "MicroSat", prop: "HallIon", propKg: 200,
+        bus: "MicroSat", prop: "HallIon", propKg: 200,
         powerSource: "Solar", launcher: "Small", targetBody: "Earth",
         radHardening: 0.25, heatShieldKg: 0, instruments: ["Optical", "RelayDish"],
       });
     },
+    getLaunchName: () => ui.launchBp.name || "",
     isSignedIn: () => Boolean(account.getSession()),
     openAccountModal: () => account.openModal(),
     playClick: () => AUDIO.playClick(),
@@ -404,9 +408,12 @@ async function boot() {
       corruptSave = false; staleSave = false;
       exitFocus(ui.cam);
       const snap = core.refreshSnapshot(true);
-      const w = snap.objects.find(o => o.des === "WREN-01") || snap.objects[0];
-      ui.selectedObjId = w?.id ?? null;
-      ui.selectedFleetId = w?.id ?? null;
+      const stTarget = snap.objects.find(o => o.alive && o.kind === "UNID" && o.parent === "Earth");
+      const home = snap.objects.find(o => o.alive && o.own === snap.agency.id) || snap.objects[0];
+      ui.selectedObjId = stTarget?.id ?? home?.id ?? null;
+      ui.selectedFleetId = home?.id ?? null;
+      ui.trajectProbeId = 0;
+      ui.launchBp.name = "";
       markViewportDirty();
       ui.selectedRealId = null;
       companion.resetSeen();
@@ -506,7 +513,7 @@ async function boot() {
   }
 
   function renderAppInto(targetEl, appId) {
-    if (appId !== "track" && targetEl === ws) delete ws.dataset.mountedView;
+    if (appId !== "track" && appId !== "launch" && targetEl === ws) delete ws.dataset.mountedView;
     switch (appId) {
       case "track":   return renderTrackView(targetEl, ctx);
       case "lab":     return renderLabView(targetEl, ctx);

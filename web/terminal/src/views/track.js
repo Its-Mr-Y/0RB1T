@@ -282,7 +282,7 @@ function renderWatchlist(snap, ctx) {
   const deb = snap.objects.find(o => o.alive && o.kind === "DEB" && o.parent === "Earth");
   const items = [
     unid && { id: unid.id, op: "observe", title: `Classify ${unid.vis}`, sub: "Earth orbit · Unidentified contact" },
-    degSat && { id: degSat.id, op: "service", title: `Service ${degSat.vis}`, sub: `Health ${Math.round(degSat.hp)}% · Paid contractor or WREN-01` },
+    degSat && { id: degSat.id, op: "service", title: `Service ${degSat.vis}`, sub: `Health ${Math.round(degSat.hp)}% · Owned station/craft or contractor` },
     deb && { id: deb.id, op: "salvage", title: `Salvage ${deb.vis}`, sub: "Clears orbital conjunction hazard" },
   ].filter(Boolean);
   if (!items.length) return "";
@@ -423,7 +423,7 @@ export function renderTrackView(workspace, ctx) {
       const fee = chosen.fee || 0;
       const title = effectiveDeep ? `DEEP ${chosen.title}` : chosen.title;
       const opInfo = {
-        observe: ["Observe", "Identify unknown track & unlock dossier"], survey: ["Survey", "Run spectral assay → sellable Level-4 science package"],
+        observe: ["Observe", "Identify unknown track & unlock dossier"], survey: ["Spectral Assay", "Run Spectral Assay → sellable Level-4 science package"],
         service: ["Service", "Restore spacecraft health and reliability"], salvage: ["Salvage", "Recover materials and clear orbital debris"],
         classify: ["Classify", "Improve the track solution and identify the object"], map_moon: ["Map Surface", "Survey lunar surface and locate useful sites"],
         triangulate: ["Triangulate", "Combine observations for a more precise orbit"], deflect: ["Deflect", "Nudge a hazardous object away from impact"],

@@ -53,12 +53,12 @@ export function showHandoverModal(onEnter) {
     onEnter?.({ audio });
   };
   const { ov, close } = spawnModal("handover-modal", `
-    <div class="hk">PRECISION ORBITAL SYSTEMS // WORKSTATION v6</div>
+    <div class="hk">PRECISION ORBITAL SYSTEMS // WORKSTATION v8</div>
     <div class="ht" id="handover-modal-title">SHIFT B HANDOVER</div>
-    <p><b>Step 1:</b> Select an Earth-orbit contact and run your first <b>Observe</b> pass. Tap once to inspect; ORBI’s <b>GUIDE ME</b> focuses the current task.</p>
+    <p><b>Step 1:</b> Open <b>LAUNCH BAY</b> to build, name, and launch your first satellite before taking agency missions. ORBI’s <b>BUILD &amp; NAME SATELLITE</b> button guides you straight there.</p>
     <ul class="handover-bullets">
-      <li>Your first launch includes a positive <b>$1.00M First-Launch Grant credit</b>.</li>
-      <li>ORBI guides your first-contact sequence. Advanced telemetry and orbital references are in <b>GUIDE</b>.</li>
+      <li>You start with <b>0 ships</b> and a <b>$1.00M First-Launch Grant credit</b> toward your first satellite.</li>
+      <li><b>Heads up:</b> Other players in the universe can see your satellite's name — keep callsigns clean.</li>
       <li>Tap to select; double-tap to follow closely. LAB lets you test craft and real-sky targets without agency risk.</li>
     </ul>
     <div class="modal-actions">
@@ -71,7 +71,7 @@ export function showHandoverModal(onEnter) {
 
 export function showGuideModal() {
   const { ov, close } = spawnModal("guide-modal", `
-    <div class="hk">0RB1T v6 // OPERATOR QUICK-REFERENCE</div>
+    <div class="hk">0RB1T v8 // OPERATOR QUICK-REFERENCE</div>
     <div class="ht" id="guide-modal-title">WORKSTATION SHIFT GUIDE</div>
     <ul class="handover-bullets">
       <li><b>TRACK:</b> Interactive 3D orbital viewport. Drag to orbit, scroll/pinch to zoom, single-tap to inspect, double-tap to follow closely.</li>

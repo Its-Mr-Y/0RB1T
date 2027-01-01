@@ -50,8 +50,7 @@ phase2_all_five_unscripted_emergent_stories :: proc(t: ^testing.T) {
         }
     }
     testing.expect(t, rich_ast_id != 0)
-    prospector, ok_pr := sim.universe_find_by_designation(&u, "PROSPECTOR-1")
-    testing.expect(t, ok_pr)
+    prospector := spawn_test_probe(&u, "POS-ALPHA", "PROSPECTOR-1", .Sun, 2.38 * sim.AU_KM, u.now_s, 3_800.0, .Hall_Ion_Drive, {.Optical_Imager, .Mass_Spectrometer, .Mining_Drill})
     _, ok_tr_mine, _ := sim.schedule_probe_transfer(
         &u, &es, "POS-ALPHA", prospector.id, .Sun, rich_ast_id, u.now_s,
         2 * 86400, 350.0, 250.0,
@@ -153,8 +152,7 @@ phase2_audit_hardening_nan_duplicate_and_flyby :: proc(t: ^testing.T) {
     es := sim.emergent_init()
     defer sim.emergent_destroy(&es)
 
-    wren, ok_w := sim.universe_find_by_designation(&u, "WREN-01")
-    testing.expect(t, ok_w)
+    wren := spawn_test_probe(&u, "POS-ALPHA", "WREN-01", .Earth, 6_980.0, u.now_s)
     // Reject negative and NaN delta-v (High severity Astra 6.3 audit fix)
     _, ok_neg, _ := sim.schedule_probe_transfer(&u, &es, "POS-ALPHA", wren.id, .Mars, 0, u.now_s, 86400, -500.0, 0.0)
     testing.expect(t, !ok_neg)

@@ -2,6 +2,7 @@
 
 import { BODY_INDEX, C_KM_S } from "../wasm_core.js";
 import { escHtml, fmtMoney, gTerm } from "../format.js";
+import { containsProfanity } from "../profanity.js";
 
 export function renderNetworkView(workspace, ctx) {
   const { core, ui, shared, actions } = ctx;
@@ -116,6 +117,11 @@ export function renderNetworkView(workspace, ctx) {
       actions.playClick();
       const url = workspace.querySelector("#mp-url").value.trim();
       const cs = workspace.querySelector("#mp-cs").value.trim().toUpperCase() || "POS-ALPHA";
+      if (!mp.connected && containsProfanity(cs)) {
+        actions.playAlert();
+        actions.setPrompt("Callsign blocked by profanity filter — choose a clean callsign visible to other players.");
+        return;
+      }
       actions.toggleSharedSky(!mp.connected, url, cs);
     };
     const ps = workspace.querySelector("#mp-sync-now");

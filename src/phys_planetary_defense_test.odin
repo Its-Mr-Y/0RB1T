@@ -12,7 +12,9 @@ planetary_defense_dart_kinetic_impactor_and_conservation :: proc(t: ^testing.T) 
     defer sim.universe_destroy(&u)
 
     now := sim.SOLAR_EPOCH + 86_400
-    probe, ok_p := sim.universe_find_by_designation(&u, "PROSPECTOR-1")
+    probe_init := spawn_test_probe(&u, "POS-ALPHA", "PROSPECTOR-1", .Sun, 2.38 * sim.AU_KM, now)
+    probe_id := probe_init.id
+    probe, ok_p := sim.universe_find_object(&u, probe_id)
     ast, ok_a := sim.universe_find_by_designation(&u, "AST-0001")
     testing.expect(t, ok_p && ok_a)
 

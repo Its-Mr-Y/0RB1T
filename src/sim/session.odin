@@ -638,7 +638,7 @@ session_plan_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: Op
 			plan.est_payout = i64(math.round(raw * bon.science_mult * (is_deep ? 1.35 : 1.0)))
 		}
 		if obj.kind == .Unidentified_Object {
-			plan.title = is_deep ? "DEEP UNID CLASSIFICATION" : "CLASSIFY UNID CONTACT"
+			plan.title = is_deep ? "DEEP SPECTRAL ASSAY & CLASSIFY" : "SPECTRAL ASSAY & CLASSIFY"
 		} else {
 			plan.title = is_deep ? "DEEP SPECTRAL ASSAY" : "SPECTRAL ASSAY"
 		}
@@ -1273,7 +1273,13 @@ session_eval_blueprint_with_grant :: proc(s: ^Session, bp: Spacecraft_Blueprint,
 }
 
 session_deploy_blueprint :: proc(s: ^Session, bp: Spacecraft_Blueprint, target_body: Body_ID) -> (obj_id: u64, ok: bool, msg: string) {
-	m, grant := session_eval_blueprint_with_grant(s, bp, target_body)
+	clean_name, name_ok, name_err := validate_craft_designation(bp.name)
+	if !name_ok {
+		return 0, false, name_err
+	}
+	bp_clean := bp
+	bp_clean.name = clean_name
+	m, grant := session_eval_blueprint_with_grant(s, bp_clean, target_body)
 	if !m.fits_launcher {
 		return 0, false, fmt.tprintf("Overweight: %.0f kg exceeds launcher limit %.0f kg.", m.wet_mass_kg, m.max_payload_kg)
 	}
@@ -1285,7 +1291,7 @@ session_deploy_blueprint :: proc(s: ^Session, bp: Spacecraft_Blueprint, target_b
 		s.ag.funds_usd += grant
 		s.progress.first_launch_grant_used = true
 	}
-	obj_id, _, ok, msg = agency_launch_spacecraft(&s.u, &s.ag, bp, target_body, s.u.now_s)
+	obj_id, _, ok, msg = agency_launch_spacecraft(&s.u, &s.ag, bp_clean, target_body, s.u.now_s)
 	if !ok {
 		if grant > 0 {
 			s.ag.funds_usd -= grant

@@ -1,6 +1,7 @@
-// 0RB1T v6 — LAUNCH BAY View (Modular Spacecraft Configurator + SVG Schematic + Orbit Lab Dry-Run)
+// 0RB1T v7 — LAUNCH BAY View (Modular Spacecraft Configurator + Public Callsign Filter + Orbit Lab Dry-Run)
 
 import { escHtml, fmtMoney, gTerm } from "../format.js";
+import { suggestCleanCallsign, validateCraftDesignation } from "../profanity.js";
 
 const BUSES = ["MicroSat", "Explorer", "DeepSpace", "MiningRig", "StationCore"];
 const PROPS = ["Hydrazine", "Biprop", "HallIon", "NTR"];
@@ -52,20 +53,65 @@ export function renderLaunchView(workspace, ctx) {
   const ev = core.dispatch({
     cmd: "eval_blueprint",
     ...bp,
-    instruments: bp.instruments.join(","),
+    instruments: bp.instruments,
   });
   const canAfford = snap.agency.funds >= ev.finalCost;
-  const designationOk = Boolean(String(bp.name || "").trim());
+  const nameCheck = validateCraftDesignation(bp.name);
+  const designationOk = nameCheck.ok;
   const reqDv = MISSION_DV[bp.targetBody] ?? 0;
   const dvOk = ev.dv >= reqDv;
   const ready = ev.fits && canAfford && designationOk;
 
+  const buildCtaText = (nc, evObj, snapObj) => {
+    const afford = snapObj.agency.funds >= evObj.finalCost;
+    if (!nc.ok) return String(bp.name || "").trim() ? "CHOOSE A CLEAN SATELLITE NAME" : "NAME YOUR SATELLITE TO LAUNCH";
+    if (!evObj.fits) return "REDUCE MASS OR SELECT HEAVIER LAUNCHER";
+    if (!afford) return `NEED ${fmtMoney(evObj.finalCost - snapObj.agency.funds)} MORE FUNDS`;
+    return `LAUNCH ${nc.clean} · EARTH LEO → ${bp.targetBody.toUpperCase()} MISSION (${fmtMoney(evObj.finalCost)})`;
+  };
+  const buildNameStatusHtml = nc => {
+    const trimmed = String(bp.name || "").trim();
+    if (!trimmed) return `<span class="sig">Enter a clean satellite name (2–28 chars) before launch.</span>`;
+    if (!nc.ok) return `<span class="crit">▲ ${escHtml(nc.error)}</span>`;
+    return `<span class="ok">✓ Callsign "${escHtml(nc.clean)}" cleared for universe broadcast.</span>`;
+  };
+  const buildEvalHtml = () => `
+    <div class="kv-row"><span class="k">Dry / Wet Mass</span><span class="v ${ev.fits ? "" : "crit"}">${Math.round(ev.dry).toLocaleString()} / ${Math.round(ev.wet).toLocaleString()} kg (max ${Math.round(ev.maxCap).toLocaleString()} kg)</span></div>
+    <div class="kv-row"><span class="k">${gTerm("Isp")} / ${gTerm("dv", "Delta-v")}</span><span class="v ${dvOk ? "ok" : (ev.dv >= reqDv * 0.75 ? "sig" : "crit")}">${Math.round(ev.isp)} s · ${Math.round(ev.dv).toLocaleString()} m/s available / ${Math.round(reqDv).toLocaleString()} m/s mission requirement</span></div>
+    <div class="kv-row"><span class="k">Power @ 1 AU / Thrust</span><span class="v">${Math.round(ev.power1AuW)} W · ${ev.thrustN.toFixed(1)} N</span></div>
+    <div class="kv-row"><span class="k">Base Vehicle + Launch</span><span class="v">${fmtMoney(ev.baseCost)}</span></div>
+    ${ev.dsnSavings > 0 ? `<div class="kv-row"><span class="k">Relay Discount (${ev.relayPct}% via ${escHtml(ev.relayProv)})</span><span class="v ok">-${fmtMoney(ev.dsnSavings)}</span></div>` : ""}
+    ${ev.firstLaunchGrant > 0 ? `<div class="kv-row"><span class="k">First-Launch Grant credit</span><span class="v ok">-${fmtMoney(ev.firstLaunchGrant)}</span></div>` : ""}
+    <div class="kv-row"><span class="k">$1.00M First-Launch Grant credit applies automatically on your first satellite launch (capped; minimum $450k charge).</span><span class="v"></span></div>
+    <div class="kv-row"><span class="k"><b>TOTAL LAUNCH COST</b></span><span class="v ${canAfford ? "ok" : "crit"}"><b>${fmtMoney(ev.finalCost)}</b></span></div>`;
+
+  // Preserve mounted Launch Bay inputs/sliders across 1 Hz simulation ticks so typing in #ln-name never loses focus!
+  if (workspace.dataset.mountedView === "launch" && workspace.querySelector("#ln-name")) {
+    const fm = workspace.querySelector("#ln-funds-meta");
+    if (fm) fm.textContent = `FUNDS: ${fmtMoney(snap.agency.funds)}`;
+    const fitM = workspace.querySelector("#ln-fit-meta");
+    if (fitM) fitM.textContent = ev.fits ? "LAUNCHER FIT ✓" : "OVERWEIGHT !";
+    const evEl = workspace.querySelector("#launch-eval");
+    if (evEl) evEl.innerHTML = buildEvalHtml();
+    const statusEl = workspace.querySelector("#ln-name-status");
+    if (statusEl) statusEl.innerHTML = buildNameStatusHtml(nameCheck);
+    const schemEl = workspace.querySelector("#ln-schem-name");
+    if (schemEl) schemEl.textContent = nameCheck.clean || "UNNAMED SATELLITE";
+    const cta = workspace.querySelector("#exec-launch");
+    if (cta) {
+      cta.disabled = !ready;
+      cta.textContent = buildCtaText(nameCheck, ev, snap);
+    }
+    return;
+  }
+
+  workspace.dataset.mountedView = "launch";
   workspace.className = "sub-workspace split-even";
   workspace.innerHTML = `
     <section class="pane">
       <div class="pane-head">
         <span class="title">SPACECRAFT ASSEMBLY BAY</span>
-        <span class="meta">FUNDS: ${fmtMoney(snap.agency.funds)}</span>
+        <span class="meta" id="ln-funds-meta">FUNDS: ${fmtMoney(snap.agency.funds)}</span>
       </div>
       <div class="pane-body">
         <div class="toolbar">
@@ -75,8 +121,13 @@ export function renderLaunchView(workspace, ctx) {
         </div>
 
         <div class="acct-field">
-          <label for="ln-name">SPACECRAFT DESIGNATION</label>
-          <input class="search" id="ln-name" value="${escHtml(bp.name)}" maxlength="28">
+          <label for="ln-name">SATELLITE / SPACECRAFT NAME (PUBLIC IN UNIVERSE)</label>
+          <div class="toolbar" style="margin-bottom:4px;">
+            <input class="search" id="ln-name" value="${escHtml(bp.name)}" maxlength="28" placeholder="Name your satellite (e.g. AURORA-1)" autocomplete="off">
+            <button class="btn sm" id="ln-suggest-name" type="button" title="Suggest a clean callsign">SUGGEST</button>
+          </div>
+          <div class="dim" style="font-size:11px;margin-bottom:4px;">Reminder: <b>other players in the universe can see your satellite's name</b> — keep it clean (profanity filter active).</div>
+          <div id="ln-name-status" style="font-size:11px;min-height:16px;">${buildNameStatusHtml(nameCheck)}</div>
         </div>
 
         <div class="toolbar">
@@ -116,54 +167,58 @@ export function renderLaunchView(workspace, ctx) {
     <section class="pane">
       <div class="pane-head">
         <span class="title">LAUNCH TELEMETRY &amp; COST AUDIT</span>
-        <span class="meta">${ev.fits ? "LAUNCHER FIT ✓" : "OVERWEIGHT !"}</span>
+        <span class="meta" id="ln-fit-meta">${ev.fits ? "LAUNCHER FIT ✓" : "OVERWEIGHT !"}</span>
       </div>
       <div class="pane-body">
         <div class="launch-schematic" id="launch-schematic">
           ${spacecraftSvg(bp)}
           <div class="ls-cap">
             MODULAR BLUEPRINT
-            <b>${escHtml(bp.name)}</b>
+            <b id="ln-schem-name">${escHtml(nameCheck.clean || "UNNAMED SATELLITE")}</b>
             <span>${escHtml(bp.bus)} · ${escHtml(bp.prop)} · ${escHtml(bp.powerSource)}</span>
           </div>
         </div>
 
-        <div class="kv-list" id="launch-eval">
-          <div class="kv-row"><span class="k">Dry / Wet Mass</span><span class="v ${ev.fits ? "" : "crit"}">${Math.round(ev.dry).toLocaleString()} / ${Math.round(ev.wet).toLocaleString()} kg (max ${Math.round(ev.maxCap).toLocaleString()} kg)</span></div>
-          <div class="kv-row"><span class="k">${gTerm("Isp")} / ${gTerm("dv", "Delta-v")}</span><span class="v ${dvOk ? "ok" : (ev.dv >= reqDv * 0.75 ? "sig" : "crit")}">${Math.round(ev.isp)} s · ${Math.round(ev.dv).toLocaleString()} m/s available / ${Math.round(reqDv).toLocaleString()} m/s mission requirement</span></div>
-          <div class="kv-row"><span class="k">Power @ 1 AU / Thrust</span><span class="v">${Math.round(ev.power1AuW)} W · ${ev.thrustN.toFixed(1)} N</span></div>
-          <div class="kv-row"><span class="k">Base Vehicle + Launch</span><span class="v">${fmtMoney(ev.baseCost)}</span></div>
-          ${ev.dsnSavings > 0 ? `<div class="kv-row"><span class="k">Relay Discount (${ev.relayPct}% via ${escHtml(ev.relayProv)})</span><span class="v ok">-${fmtMoney(ev.dsnSavings)}</span></div>` : ""}
-          ${ev.firstLaunchGrant > 0 ? `<div class="kv-row"><span class="k">First-Launch Grant credit</span><span class="v ok">-${fmtMoney(ev.firstLaunchGrant)}</span></div>` : ""}
-          <div class="kv-row"><span class="k">$1.00M First-Launch Grant credit applies automatically on your first satellite launch (capped; minimum $450k charge).</span><span class="v"></span></div>
-          <div class="kv-row"><span class="k"><b>TOTAL LAUNCH COST</b></span><span class="v ${canAfford ? "ok" : "crit"}"><b>${fmtMoney(ev.finalCost)}</b></span></div>
-        </div>
+        <div class="kv-list" id="launch-eval">${buildEvalHtml()}</div>
 
         <div class="toolbar" style="margin:12px 0;">
           <button class="btn" id="ln-dry-lab" type="button" style="flex:1;">DRY-RUN IN ORBIT LAB ($0) ▸</button>
         </div>
         <button class="btn cta" id="exec-launch" type="button" ${ready ? "" : "disabled"}>
-          ${ready ? `LAUNCH ${escHtml(bp.name)} · EARTH LEO → ${escHtml(bp.targetBody.toUpperCase())} MISSION (${fmtMoney(ev.finalCost)})` : (!designationOk ? "ENTER SPACECRAFT DESIGNATION" : (!ev.fits ? "REDUCE MASS OR SELECT HEAVIER LAUNCHER" : (!canAfford ? `NEED ${fmtMoney(ev.finalCost - snap.agency.funds)} MORE FUNDS` : `Δv SHORTFALL: ${Math.round(reqDv - ev.dv)} m/s · CHECK TRAJECT`)))}
+          ${escHtml(buildCtaText(nameCheck, ev, snap))}
         </button>
       </div>
     </section>`;
 
-  const re = () => actions.render();
+  const re = () => { delete workspace.dataset.mountedView; actions.render(); };
   const refreshEvaluation = () => {
-    const temp = document.createElement("div"); renderLaunchView(temp, ctx);
-    const freshS = temp.querySelector("#launch-schematic"), oldS = workspace.querySelector("#launch-schematic");
-    const freshE = temp.querySelector("#launch-eval"), oldE = workspace.querySelector("#launch-eval");
-    if (freshS && oldS) oldS.innerHTML = freshS.innerHTML;
-    if (freshE && oldE) oldE.innerHTML = freshE.innerHTML;
-    const freshC = temp.querySelector("#exec-launch"), oldC = workspace.querySelector("#exec-launch");
-    if (freshC && oldC) { oldC.disabled = freshC.disabled; oldC.textContent = freshC.textContent; }
+    renderLaunchView(workspace, ctx);
+  };
+  const syncNameUi = () => {
+    const nc = validateCraftDesignation(bp.name);
+    const liveSnap = core.getSnapshot();
+    const liveEv = core.dispatch({ cmd: "eval_blueprint", ...bp, instruments: bp.instruments });
+    const liveAfford = liveSnap.agency.funds >= liveEv.finalCost;
+    const statusEl = workspace.querySelector("#ln-name-status");
+    if (statusEl) statusEl.innerHTML = buildNameStatusHtml(nc);
+    const schemEl = workspace.querySelector("#ln-schem-name");
+    if (schemEl) schemEl.textContent = nc.clean || "UNNAMED SATELLITE";
+    const cta = workspace.querySelector("#exec-launch");
+    if (cta) {
+      cta.disabled = !(nc.ok && liveEv.fits && liveAfford);
+      cta.textContent = buildCtaText(nc, liveEv, liveSnap);
+    }
   };
   workspace.querySelector("#ln-name").oninput = e => {
     bp.name = e.target.value;
-    const cta = workspace.querySelector("#exec-launch");
-    const ok = Boolean(String(bp.name).trim()) && ev.fits && canAfford;
-    cta.disabled = !ok;
-    cta.textContent = ok ? `LAUNCH ${bp.name.trim()} · EARTH LEO → ${bp.targetBody.toUpperCase()} MISSION (${fmtMoney(ev.finalCost)})` : (!String(bp.name).trim() ? "ENTER SPACECRAFT DESIGNATION" : (!ev.fits ? "REDUCE MASS OR SELECT HEAVIER LAUNCHER" : `NEED ${fmtMoney(ev.finalCost - snap.agency.funds)} MORE FUNDS`));
+    syncNameUi();
+  };
+  workspace.querySelector("#ln-suggest-name").onclick = () => {
+    actions.playClick();
+    bp.name = suggestCleanCallsign(bp.name);
+    const inp = workspace.querySelector("#ln-name");
+    if (inp) { inp.value = bp.name; inp.focus(); }
+    syncNameUi();
   };
   workspace.querySelector("#ln-bus").onchange = e => { bp.bus = e.target.value; re(); };
   workspace.querySelector("#ln-prop").onchange = e => { bp.prop = e.target.value; re(); };
@@ -186,7 +241,8 @@ export function renderLaunchView(workspace, ctx) {
 
   workspace.querySelector("#ln-pre-relay").onclick = () => {
     actions.playClick();
-    Object.assign(bp, { name: "RELAY-ONE", bus: "MicroSat", prop: "HallIon", propKg: 200, powerSource: "Solar", launcher: "Small", targetBody: "Earth", radHardening: 0.25, heatShieldKg: 0, instruments: ["Optical", "RelayDish"] });
+    const keepName = validateCraftDesignation(bp.name).ok ? bp.name : "";
+    Object.assign(bp, { name: keepName, bus: "MicroSat", prop: "HallIon", propKg: 200, powerSource: "Solar", launcher: "Small", targetBody: "Earth", radHardening: 0.25, heatShieldKg: 0, instruments: ["Optical", "RelayDish"] });
     re();
   };
   workspace.querySelector("#ln-pre-mars").onclick = () => {
@@ -203,7 +259,7 @@ export function renderLaunchView(workspace, ctx) {
   workspace.querySelector("#ln-dry-lab").onclick = () => {
     actions.playClick();
     actions.openInLab({
-      label: `BLUEPRINT · ${bp.name}`,
+      label: `BLUEPRINT · ${validateCraftDesignation(bp.name).clean || "SAT"}`,
       parent: bp.targetBody,
       altKm: bp.targetBody === "Jupiter" ? 420000 : 480,
       ecc: 0.02,
@@ -219,15 +275,27 @@ export function renderLaunchView(workspace, ctx) {
   };
 
   workspace.querySelector("#exec-launch").onclick = () => {
+    const nc = validateCraftDesignation(bp.name);
+    if (!nc.ok) {
+      actions.playAlert();
+      actions.setPrompt(nc.error);
+      syncNameUi();
+      return;
+    }
     const r = actions.dispatchAndRefresh({
       cmd: "deploy_blueprint",
       ...bp,
-      instruments: bp.instruments.join(","),
+      name: nc.clean,
+      instruments: bp.instruments,
     });
     if (r?.ok) {
       actions.playSignal();
       actions.setPrompt(r.msg);
+      const deployed = r.objId ? core.getObjectById(r.objId) : null;
+      if (deployed) ctx.shared?.publishCraft?.(deployed);
       if (r.objId) {
+        ui.selectedFleetId = r.objId;
+        ui.trajectProbeId = r.objId;
         actions.focusObject(r.objId);
         actions.navigateTo("track");
       }

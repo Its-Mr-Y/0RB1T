@@ -135,6 +135,38 @@ export function createSharedSkyClient(hooks) {
     }
   }
 
+  async function publishCraft(obj) {
+    const cfg = hooks.getMpConfig();
+    const base = apiBase();
+    if (!cfg.connected || !base || !obj) return null;
+    try {
+      const action = obj.rel ? "deploy_relay" : "sync_craft";
+      const res = await fetch(`${base}/api/v1/universe/action`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action,
+          agency_id: cfg.callsign,
+          request_key: `craft-${cfg.callsign}-${obj.id}-${obj.des}`,
+          designation: obj.des || obj.vis,
+          kind: obj.kind || "PRB",
+          parent: obj.parent || "Earth",
+          a_km: obj.a || 6820,
+          e: obj.e || 0.002,
+          i_rad: obj.i || 0.5,
+          is_relay: obj.rel ? 1 : 0,
+          relay_disc: obj.rDisc || 0,
+          dv_ms: obj.dv || 0,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.ok) pollOnce();
+      return data;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function publishRelay(name, parent, aKm, discountPct) {
     const cfg = hooks.getMpConfig();
     const base = apiBase();
@@ -233,6 +265,7 @@ export function createSharedSkyClient(hooks) {
     registerAgency,
     pollOnce,
     claimDiscovery,
+    publishCraft,
     publishRelay,
     refreshLiveRealSky,
     startPolling,

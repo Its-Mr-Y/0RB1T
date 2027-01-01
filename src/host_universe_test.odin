@@ -78,7 +78,14 @@ shared_universe_multi_agency_sync_cors_and_static_wasm :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(d2.body, `"claimed":false`))
 	testing.expect(t, strings.contains(d2.body, `"owner":"POS-ALPHA"`))
 
-	// 6. Agency B syncs craft and combined state returns both
+	// 6. Agency B syncs craft and combined state returns both; profane designation is rejected with HTTP 400
+	p_bad, ok_pb := host.http_request(addr, "POST", "/api/v1/universe/action",
+		`{"action":"sync_craft","agency_id":"KRONOS-OPS","name":"Kronos Orbital","request_key":"rk-prb-bad","designation":"F.U.C.K-1","kind":"PRB","parent":"Mars","a_km":6400,"e":0.02,"is_relay":0,"dv_ms":4200}`)
+	testing.expect(t, ok_pb)
+	defer delete(p_bad.body)
+	testing.expect_value(t, p_bad.status, 400)
+	testing.expect(t, strings.contains(p_bad.body, `"ok":false`))
+
 	p2, ok_p2 := host.http_request(addr, "POST", "/api/v1/universe/action",
 		`{"action":"sync_craft","agency_id":"KRONOS-OPS","name":"Kronos Orbital","request_key":"rk-prb-b","designation":"KRONOS-VANGUARD","kind":"PRB","parent":"Mars","a_km":6400,"e":0.02,"is_relay":0,"dv_ms":4200}`)
 	testing.expect(t, ok_p2)
