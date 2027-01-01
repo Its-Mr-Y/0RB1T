@@ -210,7 +210,18 @@ serve_static_asset :: proc(web_root, req_path: string, allocator := context.temp
 		rel = fmt.tprintf("%sindex.html", rel)
 	}
 
-	full := fmt.tprintf("%s/%s", strings.trim_right(web_root, "/\\"), rel)
+	// Reject any symlinked segment beneath web_root so static files cannot escape root.
+	root_clean := strings.trim_right(web_root, "/\\")
+	walk := root_clean
+	for seg in strings.split(rel, "/", context.temp_allocator) {
+		if len(seg) == 0 { continue }
+		walk = fmt.tprintf("%s/%s", walk, seg)
+		if linfo, lerr := os.lstat(walk, context.temp_allocator); lerr == nil && linfo.type == .Symlink {
+			return HTTP_Response{status = 403, content_type = "application/json", body = strings.clone(`{"error":"forbidden_symlink"}`, allocator)}, true
+		}
+	}
+
+	full := fmt.tprintf("%s/%s", root_clean, rel)
 	if os.is_dir(full) {
 		// Redirect bare directory URLs (e.g. /terminal -> /terminal/) so relative ./src/ and ./0rb1t-core.wasm paths resolve cleanly.
 		if !strings.has_suffix(req_path, "/") {
@@ -416,7 +427,9 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 	want_continue := false
 
 	for len(raw) < MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
-		if time.diff(started, time.now()) >= HTTP_REQUEST_DEADLINE { break }
+		rem := HTTP_REQUEST_DEADLINE - time.diff(started, time.now())
+		if rem <= 0 { break }
+		_ = net.set_option(client, .Receive_Timeout, min(rem, 5 * time.Second))
 		n, rerr := net.recv_tcp(client, chunk[:])
 		if n <= 0 || rerr != nil { break }
 		append(&raw, ..chunk[:n])

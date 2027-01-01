@@ -1,6 +1,7 @@
 package sim
 
 import "core:math"
+import "core:slice"
 
 // =========================================================================
 // CONTINUOUS CPA CONJUNCTION SCREENING, FOSTER/CHAN Pc & BOUNDED KESSLER FLUX
@@ -586,6 +587,12 @@ Earth_Obj_Meta :: struct {
 }
 
 @(private="file")
+earth_meta_less :: proc(a, b: Earth_Obj_Meta) -> bool {
+    return a.rp_km < b.rp_km
+}
+
+
+@(private="file")
 obj_sigma_km :: proc(u: ^Universe, agency_id: string, obj_id: u64) -> f64 {
     k := universe_get_knowledge(u, agency_id, obj_id)
     if k.level == .Undetected || k.sigma_km <= 0.0 || k.sigma_km >= 1e5 {
@@ -706,35 +713,28 @@ screen_earth_conjunctions :: proc(
     n := len(metas)
     if n < 2 { return 0, 0 }
 
-    // Sort by periapsis rp_km (insertion sort is O(N log N)/fast on ~600 items, zero extra allocations)
-    for i := 1; i < n; i += 1 {
-        key := metas[i]
-        j := i - 1
-        for j >= 0 && metas[j].rp_km > key.rp_km {
-            metas[j + 1] = metas[j]
-            j -= 1
-        }
-        metas[j + 1] = key
-    }
+    // Sort by periapsis so radial sweep-and-prune is O(N log N).
+    slice.sort_by(metas[:], earth_meta_less)
 
     screen_margin :: 38.0 // Covers all miss <= 30 km warnings and all high-Pc collisions
 
     for i := 0; i < n; i += 1 {
         ma := metas[i]
+        // Debris only participates as the inner candidate; this preserves every
+        // asset/asset and asset/debris check without enumerating debris pairs.
+        if ma.is_debris { continue }
         ia := ma.idx
         if !u.objects[ia].alive { continue }
 
-        for j := i + 1; j < n; j += 1 {
+        for j := 0; j < n; j += 1 {
             mb := metas[j]
+            if !mb.is_debris && j <= i { continue }
             // Sweep-and-prune break: since sorted by rp_km, no subsequent object can radially overlap ma!
             if mb.rp_km > ma.ra_km + screen_margin {
                 break
             }
             ib := mb.idx
             if !u.objects[ib].alive { continue }
-            // Avoid debris-vs-debris combinatorial cascade while still screening all debris against all assets
-            if ma.is_debris && mb.is_debris { continue }
-
             oa := u.objects[ia].orbit
             ob := u.objects[ib].orbit
             if can_reject_pair_fast(ma, mb, oa, ob, start_s, target_s, screen_margin) {

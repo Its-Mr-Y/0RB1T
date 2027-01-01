@@ -57,9 +57,11 @@ export function renderLabView(workspace, ctx) {
   const dragCls = rep.reentered ? "crit" : (rep.altLossKm > 25 ? "sig" : "ok");
   const batCls = rep.batteryMinPct < 20 ? "crit" : (rep.batteryMinPct < 45 ? "sig" : "ok");
   const radCls = rep.radFaultRisk ? "crit" : (rep.radTotalKrad > 12 ? "sig" : "ok");
-  const highDecay = rep.altLossKm > 25;
+  const highDecay = !rep.reentered && rep.altLossKm > 25;
   const overallOk = !rep.reentered && !highDecay && !rep.radFaultRisk && rep.batteryMinPct >= 20;
-  const overallLabel = highDecay ? "CAUTION · HIGH ORBITAL DECAY" : (overallOk ? "PASSES ENVELOPE" : "DESIGN HAZARD");
+  const overallLabel = rep.reentered
+    ? "DESIGN HAZARD · REENTRY"
+    : (highDecay ? "CAUTION · HIGH ORBITAL DECAY" : (overallOk ? "PASSES ENVELOPE" : "DESIGN HAZARD"));
 
   workspace.className = "workspace split-even";
   workspace.innerHTML = `

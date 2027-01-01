@@ -54,9 +54,6 @@ self.addEventListener("fetch", event => {
 
   const navigation = req.mode === "navigate";
   event.respondWith((async () => {
-    const cached = navigation ? null : await caches.match(req);
-    if (cached) return cached;
-
     try {
       const res = await fetch(req);
       if (res && res.ok && res.status === 200) {

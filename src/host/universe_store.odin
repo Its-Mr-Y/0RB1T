@@ -762,12 +762,13 @@ shared_universe_apply_action :: proc(
             if !inserted {
                 return 500, strings.clone(`{"ok":false,"error":"discovery_claim_race"}`, allocator), .IO_Error
             }
-            if st_u, ok_u := sql_prepare(s.api, s.db,
-                "UPDATE shared_agencies SET discoveries_count = discoveries_count + 1 WHERE agency_id = ?"); ok_u {
-                sql_bind_str(s.api, st_u, 1, agency_id)
-                _ = s.api.step(st_u)
-                _ = s.api.finalize(st_u)
-            }
+            st_u, ok_u := sql_prepare(s.api, s.db,
+                "UPDATE shared_agencies SET discoveries_count = discoveries_count + 1 WHERE agency_id = ?")
+            if !ok_u { return 500, strings.clone(`{"ok":false,"error":"discovery_counter_failed"}`, allocator), .IO_Error }
+            sql_bind_str(s.api, st_u, 1, agency_id)
+            rc_u := s.api.step(st_u)
+            _ = s.api.finalize(st_u)
+            if rc_u != SQLITE_DONE { return 500, strings.clone(`{"ok":false,"error":"discovery_counter_failed"}`, allocator), .IO_Error }
             claimed = true
             owner = agency_id
             bonus = SHARED_FIRST_DISCOVERY_BONUS_USD

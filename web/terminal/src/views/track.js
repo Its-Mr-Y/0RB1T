@@ -34,8 +34,8 @@ export function buildViewportHtml(ui, snap) {
           <button class="btn sm" id="vp-reset-cam" type="button">RESET</button>
         </div>
       </div>
-      <div class="vp-views">${presets}${realJumps}</div>
-      <div class="vp-real-mode" title="Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs"><span>REAL SKY</span>${["OFF", "OVERLAY", "ONLY"].map(mode => `<button class="btn sm ${ui.realSkyMode === mode ? "on" : ""}" data-rsmode="${mode}" type="button">${mode}</button>`).join("")}<span class="dim">Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs</span></div>
+      <div class="vp-views">${presets}</div>
+      <div class="vp-real-mode" title="Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs"><span>REAL SKY</span>${["OFF", "OVERLAY", "ONLY"].map(mode => `<button class="btn sm ${ui.realSkyMode === mode ? "on" : ""}" data-rsmode="${mode}" type="button">${mode}</button>`).join("")}${realJumps || `<span class="dim">Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs</span>`}</div>
       <div class="vp-gesture-hint">Drag: Orbit · Wheel/Pinch: Zoom · Click: Select</div>
       <div class="vp-quickbar" id="vp-quickbar"></div>
       <div class="vp-zoom-pad">
@@ -59,6 +59,7 @@ export function bindViewportBar(root, ctx) {
     onFocus: id => { actions.playLock(); actions.focusObject(id); },
     onSelectReal: id => { actions.playClick(); actions.selectRealObject(id); },
     onFocusReal: id => { actions.playLock(); actions.focusRealObject(id); },
+    onSelectBody: () => { actions.playClick(); actions.render(); },
   });
 
   root.querySelectorAll("[data-rsmode]").forEach(btn => {
@@ -349,7 +350,7 @@ export function renderTrackView(workspace, ctx) {
           </div>` : `<div class="dim">Standard pass · no distinct deep-pass benefit for this operation</div>`}
           <div class="readout-lines">
             ${chosen.ok
-              ? `<strong>${escHtml(title)}</strong><br>${escHtml(chosen.note)}${chosen.ok && !chosen.canAfford ? `<br><span class="sig">Need ${fmtMoney(fee)} · Have ${fmtMoney(snap.agency.funds)}</span>` : ""}${fee > 0 ? `<br>Fee ${fmtMoney(fee)}` : "Fee $0"}${pay > 0 ? ` · Est. Payout ${fmtMoney(pay)} · Net ${pay - fee >= 0 ? "+" : "−"}${fmtMoney(Math.abs(pay - fee))}` : ""}`
+              ? `<strong>${escHtml(title)}</strong><br>${escHtml(chosen.note)}${chosen.ok && !chosen.canAfford ? `<br><span class="sig">Need ${fmtMoney(fee)} · Have ${fmtMoney(snap.agency.funds)}</span>` : ""}<br>Fee ${fee > 0 ? fmtMoney(fee) : "$0"}${pay > 0 ? ` · Est. Payout ${fmtMoney(pay)} · Net ${pay - fee >= 0 ? "+" : "−"}${fmtMoney(Math.abs(pay - fee))}` : ""}`
               : `<span class="sig">▲ ${escHtml(chosen.err || det.dispatchNote)}</span>`}
           </div>
           <button class="btn cta" id="insp-start-op" type="button" ${chosen.ok && chosen.canAfford ? "" : "disabled"}>

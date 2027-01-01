@@ -526,8 +526,13 @@ account_recover_json :: proc(s: ^Store, body: string, now_s: i64, allocator := c
     } else { return 500, strings.clone(`{"ok":false,"error":"recovery_update_failed"}`, allocator) }
     if d_stmt, ok_d := sql_prepare(s.api, s.db, "DELETE FROM account_sessions WHERE account_id = ?"); ok_d {
         sql_bind_str(s.api, d_stmt, 1, acct_id)
-        _ = s.api.step(d_stmt)
+        rc_d := s.api.step(d_stmt)
         _ = s.api.finalize(d_stmt)
+        if rc_d != SQLITE_DONE {
+            return 500, strings.clone(`{"ok":false,"error":"session_revoke_failed"}`, allocator)
+        }
+    } else {
+        return 500, strings.clone(`{"ok":false,"error":"session_revoke_failed"}`, allocator)
     }
     token, ok_tok := create_session_locked(s, acct_id, now_s, context.temp_allocator)
     if !ok_tok { return 500, strings.clone(`{"ok":false,"error":"session_failed"}`, allocator) }

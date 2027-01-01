@@ -84,6 +84,7 @@ for (const step of script.split(";").map(s => s.trim()).filter(Boolean)) {
           ver: window.Phone ? Phone.version() : "",
           w: innerWidth, h: innerHeight, dpr: devicePixelRatio,
           meta: document.getElementById("meta-stats")?.textContent || "",
+          v6Selectors: { handoverModal: !!document.querySelector("#handover-modal"), exitFocus: !!document.querySelector("#vp-exit-focus") },
           time: document.getElementById("tape-time")?.textContent || "",
           canvas: (() => { const c = document.getElementById("track-canvas"); return c ? [c.width, c.height] : null; })()
         })`)

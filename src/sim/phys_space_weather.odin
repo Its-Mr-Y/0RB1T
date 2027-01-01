@@ -15,6 +15,7 @@ Drag_Decay_Result :: struct {
     reentered:            bool,
     reboost_dv_needed_ms: f64,
     new_peri_alt_km:      f64,
+    integration_capped:   bool,
 }
 
 // Smooth 11-year Schwabe solar cycle modulating baseline F10.7 solar flux
@@ -216,7 +217,9 @@ apply_atmospheric_drag :: proc(obj: ^Space_Object, dt_s: f64, drag_mult: f64) ->
             break
         }
 
-        dt_sub := remaining_s
+        // Bound each numerical step for stability; the step-count cap below
+        // prevents pathological frame durations from monopolizing a tick.
+        dt_sub := min(remaining_s, DAY_S)
         max_da_km := 2.0
         if -da_dt_km_s * dt_sub > max_da_km {
             dt_sub = max_da_km / (-da_dt_km_s)
@@ -248,6 +251,7 @@ apply_atmospheric_drag :: proc(obj: ^Space_Object, dt_s: f64, drag_mult: f64) ->
         }
     }
 
+    capped := remaining_s > 0.0 && !reentered && a * (1.0 - e) - r_body < body.atmo_top_km
     obj.orbit.a_km = a
     obj.orbit.e = e
     if reentered {
@@ -273,6 +277,7 @@ apply_atmospheric_drag :: proc(obj: ^Space_Object, dt_s: f64, drag_mult: f64) ->
         reentered            = reentered,
         reboost_dv_needed_ms = reboost_dv_ms,
         new_peri_alt_km      = new_peri_alt_km,
+        integration_capped   = capped,
     }
 }
 
@@ -306,7 +311,9 @@ estimate_orbital_lifetime_days :: proc(orbit: Kepler_Elements, mass_kg, area_m2,
     total_s := 0.0
 
     max_steps :: 512
-    for _ in 0..<max_steps {
+    steps := 0
+    for steps < max_steps {
+        steps += 1
         hp_km := a * (1.0 - e) - r_body
         if hp_km <= fatal_alt_km {
             break
@@ -350,6 +357,11 @@ estimate_orbital_lifetime_days :: proc(orbit: Kepler_Elements, mass_kg, area_m2,
         e = e_next
     }
 
+    // A capped estimate is unknown, not a completed lifetime. Report the
+    // established no-finite-estimate sentinel rather than a short partial sum.
+    if steps >= max_steps && a * (1.0 - e) - r_body > fatal_alt_km {
+        return 1e9
+    }
     days := total_s / DAY_S
     if math.is_nan(days) || math.is_inf(days, 0) {
         return 1e9

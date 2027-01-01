@@ -154,6 +154,7 @@ export function createCompanion(hooks) {
         body: `ORBI online! Let's focus <b>${escHtml(unid?.vis || "an unidentified track")}</b> in Earth orbit and run your first observation pass.`,
         cta: "GUIDE ME TO TARGET ▸",
         guide: () => {
+          hooks.navigateTo("track");
           if (unid) hooks.focusObject(unid.id, "observe");
           spotlight("#insp-start-op, [data-mc-op]");
         },
@@ -185,7 +186,8 @@ export function createCompanion(hooks) {
           : `No reachable Earth/Luna assay target is available yet. Keep operating near Earth or Luna; ORBI will guide an assay when a safe target is available.` ,
         cta: "START ASSAY ▸",
         guide: () => {
-          if (!target) { hooks.navigateTo("track"); return; }
+          hooks.navigateTo("track");
+          if (!target) return;
           hooks.focusObject(target.id, "survey");
           spotlight("#insp-start-op, [data-mc-op]");
         },

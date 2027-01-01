@@ -18,8 +18,10 @@ export function renderAgencyView(workspace, ctx) {
   const stations = snap.objects.filter(o => o.alive && o.own === ag.id && o.kind === "STN");
   const contracts = (ag.contracts || []).filter(c => !c.completed);
   const contractAction = c => ({
-    "Debris Clearance": "CLEAR", "Asteroid Survey": "ASSAY", "Satellite Servicing": "SERVICE",
-    "UNID Classification": "SURVEY", "Comet Sample": "SAMPLE", "Moon Mapping": "MAP"
+    DEB: "SALVAGE / CLEAR", AST: "SPECTRAL ASSAY", SAT: "SERVICE",
+    UNID: "OBSERVE / SURVEY", COM: "SAMPLE", MOON: "MAP MOON",
+    "Debris Clearance": "SALVAGE / CLEAR", "Asteroid Survey": "SPECTRAL ASSAY", "Satellite Servicing": "SERVICE",
+    "UNID Classification": "OBSERVE / SURVEY", "Comet Sample": "SAMPLE", "Moon Mapping": "MAP MOON"
   }[c.cat] || "SURVEY");
 
   workspace.className = "workspace split-even";

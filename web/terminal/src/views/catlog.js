@@ -47,6 +47,53 @@ export function renderCatlogView(workspace, ctx) {
   const { filtered, aliveCount } = getFiltered(snap.objects, ui);
   let sel = filtered.find(o => o.id === ui.selectedObjId) || filtered[0] || null;
   if (sel && sel.id !== ui.selectedObjId) ui.selectedObjId = sel.id;
+
+  const bindRows = () => workspace.querySelectorAll("[data-cid]").forEach(tr => {
+    tr.onclick = () => { actions.playClick(); ui.selectedObjId = Number(tr.dataset.cid); updateResults(); };
+  });
+  const bindDossier = current => {
+    const tb = workspace.querySelector("#cat-track");
+    if (tb && current) tb.onclick = () => { actions.playLock(); actions.focusObject(current.id); actions.navigateTo("track"); };
+    const lb = workspace.querySelector("#cat-lab");
+    if (lb && current) lb.onclick = () => { actions.playClick(); const bR = bodies[current.parent]?.r || 6371; actions.openInLab({ label: current.vis, parent: current.parent, altKm: Math.max(180, Math.round(current.a - bR)), ecc: Number(current.e.toFixed(4)), incDeg: Number(((current.i * 180) / Math.PI).toFixed(2)) }); };
+  };
+  const bindMore = () => {
+    const more = workspace.querySelector("#cat-more");
+    if (more) more.onclick = () => { ui.catLimit += PAGE_SIZE; updateResults(); };
+  };
+  const updateResults = () => {
+    const s = core.getSnapshot();
+    const data = getFiltered(s.objects, ui);
+    const current = data.filtered.find(o => o.id === ui.selectedObjId) || data.filtered[0] || null;
+    if (current) ui.selectedObjId = current.id;
+    const summary = workspace.querySelector("#cat-summary");
+    if (summary) summary.textContent = `${data.filtered.length ? `Showing 1–${Math.min(data.filtered.length, ui.catLimit)} of ${data.filtered.length} matches` : "Showing 0 matches"} · ${data.aliveCount.toLocaleString()} live tracks`;
+    const tbody = workspace.querySelector("#cat-results");
+    if (tbody) tbody.innerHTML = resultRows(data.filtered, current, s, ui.catLimit);
+    const mw = workspace.querySelector("#cat-more-wrap");
+    if (mw) mw.innerHTML = data.filtered.length > ui.catLimit ? `<button class="btn sm" id="cat-more" type="button">SHOW MORE (+160)</button>` : "";
+    const selEl = workspace.querySelector("#cat-selected");
+    if (selEl) selEl.textContent = current ? `#${current.id}` : "NONE";
+    const dosEl = workspace.querySelector("#cat-dossier");
+    if (dosEl) dosEl.innerHTML = dossierHtml(current, bodies, s, dossiers);
+    workspace.querySelectorAll("[data-ckind]").forEach(b => b.classList.toggle("on", b.dataset.ckind === ui.catKind));
+    bindRows();
+    bindDossier(current);
+    bindMore();
+  };
+
+  // Preserve mounted search bar & focus across background simulation ticks!
+  if (workspace.querySelector("#cat-search")) {
+    const searchEl = workspace.querySelector("#cat-search");
+    if (document.activeElement !== searchEl && searchEl.value !== (ui.catSearch || "")) {
+      searchEl.value = ui.catSearch || "";
+    }
+    const parEl = workspace.querySelector("#cat-par");
+    if (parEl && parEl.value !== ui.catParent) parEl.value = ui.catParent;
+    updateResults();
+    return;
+  }
+
   const countLine = filtered.length ? `Showing 1–${Math.min(filtered.length, ui.catLimit)} of ${filtered.length} matches` : "Showing 0 matches";
   workspace.className = "sub-workspace split-wide";
   workspace.innerHTML = `<section class="pane"><div class="pane-head"><span class="title">SOLAR SYSTEM OBJECT CATALOG</span><span class="meta" id="cat-summary">${countLine} · ${aliveCount.toLocaleString()} live tracks</span></div>
@@ -57,30 +104,8 @@ export function renderCatlogView(workspace, ctx) {
       <div id="cat-more-wrap" style="padding:8px;text-align:center;">${filtered.length > ui.catLimit ? `<button class="btn sm" id="cat-more" type="button">SHOW MORE (+160)</button>` : ""}</div></div></div></section>
     <aside class="pane"><div class="pane-head"><span class="title">SELECTED DOSSIER</span><span class="meta" id="cat-selected">${sel ? `#${sel.id}` : "NONE"}</span></div><div class="pane-body" id="cat-dossier">${dossierHtml(sel, bodies, snap, dossiers)}</div></aside>`;
 
-  const updateResults = () => {
-    const data = getFiltered(core.getSnapshot().objects, ui);
-    const current = data.filtered.find(o => o.id === ui.selectedObjId) || data.filtered[0] || null;
-    if (current) ui.selectedObjId = current.id;
-    const summary = workspace.querySelector("#cat-summary");
-    summary.textContent = `${data.filtered.length ? `Showing 1–${Math.min(data.filtered.length, ui.catLimit)} of ${data.filtered.length} matches` : "Showing 0 matches"} · ${data.aliveCount.toLocaleString()} live tracks`;
-    workspace.querySelector("#cat-results").innerHTML = resultRows(data.filtered, current, core.getSnapshot(), ui.catLimit);
-    workspace.querySelector("#cat-more-wrap").innerHTML = data.filtered.length > ui.catLimit ? `<button class="btn sm" id="cat-more" type="button">SHOW MORE (+160)</button>` : "";
-    workspace.querySelector("#cat-selected").textContent = current ? `#${current.id}` : "NONE";
-    workspace.querySelector("#cat-dossier").innerHTML = dossierHtml(current, bodies, core.getSnapshot(), dossiers);
-    bindRows(data.filtered, current);
-    bindDossier(current);
-    bindMore(data.filtered.length);
-  };
-  const bindRows = (rows, current) => workspace.querySelectorAll("[data-cid]").forEach(tr => { tr.onclick = () => { actions.playClick(); ui.selectedObjId = Number(tr.dataset.cid); updateResults(); }; });
-  const bindDossier = current => {
-    const tb = workspace.querySelector("#cat-track");
-    if (tb && current) tb.onclick = () => { actions.playLock(); actions.focusObject(current.id); actions.navigateTo("track"); };
-    const lb = workspace.querySelector("#cat-lab");
-    if (lb && current) lb.onclick = () => { actions.playClick(); const bR = bodies[current.parent]?.r || 6371; actions.openInLab({ label: current.vis, parent: current.parent, altKm: Math.max(180, Math.round(current.a - bR)), ecc: Number(current.e.toFixed(4)), incDeg: Number(((current.i * 180) / Math.PI).toFixed(2)) }); };
-  };
-  const bindMore = total => { const more = workspace.querySelector("#cat-more"); if (more) more.onclick = () => { ui.catLimit += PAGE_SIZE; updateResults(); }; };
   workspace.querySelector("#cat-search").oninput = e => { ui.catSearch = e.target.value; ui.catLimit = PAGE_SIZE; updateResults(); };
-  workspace.querySelector("#cat-par").onchange = e => { ui.catParent = e.target.value; ui.catLimit = PAGE_SIZE; actions.render(); };
-  workspace.querySelectorAll("[data-ckind]").forEach(b => { b.onclick = () => { actions.playClick(); ui.catKind = b.dataset.ckind; ui.catLimit = PAGE_SIZE; actions.render(); }; });
-  bindRows(filtered, sel); bindDossier(sel); bindMore(filtered.length);
+  workspace.querySelector("#cat-par").onchange = e => { ui.catParent = e.target.value; ui.catLimit = PAGE_SIZE; updateResults(); };
+  workspace.querySelectorAll("[data-ckind]").forEach(b => { b.onclick = () => { actions.playClick(); ui.catKind = b.dataset.ckind; ui.catLimit = PAGE_SIZE; updateResults(); }; });
+  bindRows(); bindDossier(sel); bindMore();
 }

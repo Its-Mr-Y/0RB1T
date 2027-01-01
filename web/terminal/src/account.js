@@ -564,6 +564,8 @@ export function createAccountClient(hooks) {
     getSession: () => session,
     onLocalSave,
     openModal,
+    closeModal,
+    hasActiveModal: () => Boolean(activeModalEl),
     refreshOnBoot,
   };
 }

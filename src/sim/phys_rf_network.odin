@@ -2,6 +2,9 @@ package sim
 
 import "core:math"
 
+@(private="file")
+Ground_Station_Geometry :: struct { pos, zenith: Vec3 }
+
 // =========================================================================
 // TRUE 3D RF LINK GEOMETRY, EARTH SIDEREAL ROTATION, FRIIS LINK BUDGETS,
 // SOLAR CONJUNCTION BLACKOUTS & 1-HOP RELAY ROUTING
@@ -149,7 +152,13 @@ find_best_comm_route :: proc(
         }
     }
 
-    gs0_pos, _ := ground_station_helio_state(ag.ground_stations[0], earth_pos, now_s)
+    gs_geometry := make([]Ground_Station_Geometry, len(ag.ground_stations))
+    defer delete(gs_geometry)
+    for gs, gs_idx in ag.ground_stations {
+        gs_pos, gs_zenith := ground_station_helio_state(gs, earth_pos, now_s)
+        gs_geometry[gs_idx] = Ground_Station_Geometry{gs_pos, gs_zenith}
+    }
+    gs0_pos := gs_geometry[0].pos
     fallback_direct_lt := light_time_seconds(gs0_pos, target_pos_helio)
 
     // 1. Evaluate direct links across every ground station.
@@ -164,7 +173,8 @@ find_best_comm_route :: proc(
     direct_blocked_body := earth_occ ? earth_occ_by : Body_ID.Earth
 
     for gs, gs_idx in ag.ground_stations {
-        gs_pos, gs_zenith := ground_station_helio_state(gs, earth_pos, now_s)
+        gs_pos := gs_geometry[gs_idx].pos
+        gs_zenith := gs_geometry[gs_idx].zenith
         el_deg := elevation_from_state(gs_pos, gs_zenith, target_pos_helio)
         if el_deg < GROUND_MIN_ELEVATION_DEG {
             continue
@@ -253,7 +263,8 @@ find_best_comm_route :: proc(
                               (dist_relay_target <= zone_radius_km)
 
             for gs, gs_idx in ag.ground_stations {
-                gs_pos, gs_zenith := ground_station_helio_state(gs, earth_pos, now_s)
+                gs_pos := gs_geometry[gs_idx].pos
+                gs_zenith := gs_geometry[gs_idx].zenith
                 if elevation_from_state(gs_pos, gs_zenith, relay_pos) < GROUND_MIN_ELEVATION_DEG {
                     continue
                 }

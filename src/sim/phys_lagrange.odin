@@ -38,7 +38,7 @@ is_valid_lagrange_pair :: proc(primary, secondary: Body_ID) -> bool {
 // for the collinear Lagrange points L1, L2, and L3 in the Circular Restricted 3-Body Problem.
 @(private="file")
 eval_euler_quintic :: proc(g, mu: f64, point: Lagrange_ID) -> (f, fp: f64) {
-    switch point {
+    #partial switch point {
     case .L1:
         // gamma^5 - (3 - mu)*gamma^4 + (3 - 2*mu)*gamma^3 - mu*gamma^2 + 2*mu*gamma - mu = 0
         c4 := -(3.0 - mu)
@@ -67,7 +67,7 @@ eval_euler_quintic :: proc(g, mu: f64, point: Lagrange_ID) -> (f, fp: f64) {
         c0 := -om
         f  = ((((g + c4) * g + c3) * g + c2) * g + c1) * g + c0
         fp = (((5.0 * g + 4.0 * c4) * g + 3.0 * c3) * g + 2.0 * c2) * g + c1
-    case .None, .L4, .L5:
+    case .L4, .L5:
         return 0.0, 1.0
     }
     return f, fp
@@ -79,12 +79,12 @@ solve_collinear_gamma :: proc(mu: f64, point: Lagrange_ID) -> f64 {
     lo := 0.0
     hi := 1.0
     g: f64
-    switch point {
+    #partial switch point {
     case .L1, .L2:
         g = clamp(math.pow(mu / 3.0, 1.0 / 3.0), 1e-6, 0.99)
     case .L3:
         g = clamp(1.0 - (7.0 / 12.0) * mu, 1e-6, 0.999999)
-    case .None, .L4, .L5:
+    case .L4, .L5:
         return 0.0
     }
 
@@ -119,7 +119,7 @@ solve_collinear_gamma :: proc(mu: f64, point: Lagrange_ID) -> f64 {
 
 @(private="file")
 estimate_stationkeeping_dv_ms_yr :: proc(point: Lagrange_ID, mass_ratio, ecc: f64, naturally_stable: bool) -> f64 {
-    switch point {
+    #partial switch point {
     case .L1:
         return clamp(18.0 + 250.0 * ecc + 400.0 * mass_ratio, 15.0, 58.0)
     case .L2:
@@ -128,8 +128,6 @@ estimate_stationkeeping_dv_ms_yr :: proc(point: Lagrange_ID, mass_ratio, ecc: f6
         return clamp(48.0 + 80.0 * ecc + 150.0 * mass_ratio, 45.0, 60.0)
     case .L4, .L5:
         return naturally_stable ? 0.0 : 120.0
-    case .None:
-        return 0.0
     }
     return 0.0
 }
@@ -178,7 +176,7 @@ compute_lagrange_state :: proc(primary, secondary: Body_ID, point: Lagrange_ID, 
     v_rel: Vec3
     naturally_stable := false
 
-    switch point {
+    #partial switch point {
     case .L1:
         gamma := solve_collinear_gamma(mass_ratio, .L1)
         k := 1.0 - gamma
@@ -206,8 +204,6 @@ compute_lagrange_state :: proc(primary, secondary: Body_ID, point: Lagrange_ID, 
         vh := v3_dot(v_vec, h_hat)
         v_rel = v3_add(v3_add(v3_scale(r_prime, vr), v3_scale(t_prime, vt)), v3_scale(h_hat, vh))
         naturally_stable = mass_ratio < ROUTH_MU_CRIT
-    case .None:
-        return {}, false
     }
 
     hill_r := compute_hill_radius_km(primary, secondary)
@@ -241,7 +237,7 @@ lagrange_object_orbit :: proc(primary, secondary: Body_ID, point: Lagrange_ID, n
     m_now := kepler_mean_anomaly_at(sec.orbit, now_s)
     el.epoch_s = now_s
 
-    switch point {
+    #partial switch point {
     case .L1:
         gamma := solve_collinear_gamma(mass_ratio, .L1)
         el.a_km = sec.orbit.a_km * (1.0 - gamma)

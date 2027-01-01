@@ -183,7 +183,8 @@ export class OrbitCore {
 
   // Hot 60 FPS zero-copy linear-memory views (single WASM call computes all 1,600+ bodies!)
   computeFrame(simNowS, utcNowS, includeRealSky = false) {
-    if (this._frameCache && this._frameCache.simNowS === simNowS && this._frameCache.utcNowS === utcNowS && this._frameCache.includeRealSky === !!includeRealSky && this._frameCache.buffer === this.mem.buffer) return this._frameCache.frame;
+    const rev = this.stateRev;
+    if (this._frameCache && this._frameCache.rev === rev && this._frameCache.simNowS === simNowS && this._frameCache.utcNowS === utcNowS && this._frameCache.includeRealSky === !!includeRealSky && this._frameCache.buffer === this.mem.buffer) return this._frameCache.frame;
     this.exp.wasm_compute_frame(simNowS, utcNowS, includeRealSky ? 1 : 0);
     const buf = this.mem.buffer;
     const objCount = this.exp.wasm_obj_count();
@@ -196,7 +197,7 @@ export class OrbitCore {
         realPos: new Float64Array(buf, realPtr, realCount * 6) };
     }
     const frame = { bodyPos: this._frameViews.bodyPos, objPos: this._frameViews.objPos, realPos: this._frameViews.realPos, objCount, realCount };
-    this._frameCache = { simNowS, utcNowS, includeRealSky: !!includeRealSky, buffer: buf, frame };
+    this._frameCache = { rev, simNowS, utcNowS, includeRealSky: !!includeRealSky, buffer: buf, frame };
     return frame;
   }
 

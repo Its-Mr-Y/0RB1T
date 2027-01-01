@@ -516,10 +516,13 @@ session_traject_plan_json :: proc(s: ^Session, dest_key: string, probe_id: u64, 
 	if dest_key == "SLINGSHOT" {
 		sl := evaluate_slingshot_route(.Earth, .Mars, .Jupiter)
 		h_dir := plan_hohmann_transfer(.Sun, SOLAR_BODIES[.Earth].orbit.a_km, SOLAR_BODIES[.Jupiter].orbit.a_km)
+		h_leg2 := plan_hohmann_transfer(.Sun, SOLAR_BODIES[.Mars].orbit.a_km, SOLAR_BODIES[.Jupiter].orbit.a_km)
 		tof := h_dir.transfer_time_s + sl.extra_days * DAY_S
+		sl_dv2 := min(sl.assisted_dv_ms, h_leg2.dv2_ms)
+		sl_dv1 := max(0.0, sl.assisted_dv_ms - sl_dv2)
 		fmt.sbprintf(&b,
-			`{{"ok":true,"mode":"SLINGSHOT","dest":"Jupiter","parent":"Sun","r1":%.1f,"r2":%.1f,"dv1":%.1f,"dv2":0,"totalDv":%.1f,"tofS":%.0f,"departS":%d,"arriveS":%d,"savedDv":%.1f,"isLambert":false,"supportsAero":false,"aeroViable":false,"aeroMinAlt":0,"aeroMaxAlt":0}}`,
-			SOLAR_BODIES[.Earth].orbit.a_km, SOLAR_BODIES[.Jupiter].orbit.a_km, 0.0, sl.assisted_dv_ms, tof, s.u.now_s, s.u.now_s + i64(tof), sl.dv_saved_ms)
+			`{{"ok":true,"mode":"SLINGSHOT","dest":"Jupiter","parent":"Sun","r1":%.1f,"r2":%.1f,"dv1":%.1f,"dv2":%.1f,"totalDv":%.1f,"tofS":%.0f,"departS":%d,"arriveS":%d,"savedDv":%.1f,"isLambert":false,"supportsAero":false,"aeroViable":false,"aeroMinAlt":0,"aeroMaxAlt":0}}`,
+			SOLAR_BODIES[.Earth].orbit.a_km, SOLAR_BODIES[.Jupiter].orbit.a_km, sl_dv1, sl_dv2, sl.assisted_dv_ms, tof, s.u.now_s, s.u.now_s + i64(tof), sl.dv_saved_ms)
 		return strings.to_string(b)
 	}
 

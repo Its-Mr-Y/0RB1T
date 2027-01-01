@@ -473,8 +473,16 @@ async function boot() {
     const recGroup = ui.surfaceMode === "guided" && REC_TABS.some(t => t.id === ui.app);
 
     if (opsGroup || recGroup) {
+      const groupKey = opsGroup ? "ops" : "rec";
       const tabs = opsGroup ? OPS_TABS : REC_TABS;
       const cur = tabs.find(t => t.id === ui.app) || tabs[0];
+      const existingSub = (ws.dataset.subGroup === groupKey && ws.dataset.subApp === ui.app) ? ws.querySelector("#sub-ws") : null;
+      if (existingSub) {
+        renderAppInto(existingSub, ui.app);
+        return;
+      }
+      ws.dataset.subGroup = groupKey;
+      ws.dataset.subApp = ui.app;
       ws.className = "workspace has-subnav";
       ws.innerHTML = `
         <div class="sub-nav">
@@ -490,6 +498,8 @@ async function boot() {
       return;
     }
 
+    delete ws.dataset.subGroup;
+    delete ws.dataset.subApp;
     renderAppInto(ws, ui.app);
   }
 
@@ -545,9 +555,12 @@ async function boot() {
       if (b) b.classList.toggle("on", ui.speed === sp);
     }
 
+    const sciCnt = (snap.scienceQueue || []).length;
+    const readyCtr = (snap.agency.contracts || []).filter(c => !c.completed && c.accepted && c.fulfilled).length;
+    const activeOps = (snap.operations || []).filter(o => !o.completed).length;
     const dockSig = `${ui.surfaceMode}|${ui.app}|${sciCnt}|${readyCtr}|${activeOps}`;
     if (dockSig !== lastDockSig) { lastDockSig = dockSig; renderDock(); }
-    const companionSig = `${ui.app}|${ui.selectedObjId}|${JSON.stringify(snap.progress?.milestones || {})}|${(snap.scienceQueue || []).length}|${(snap.operations || []).filter(o => !o.completed).length}`;
+    const companionSig = `${ui.app}|${ui.selectedObjId}|${JSON.stringify(snap.progress?.milestones || {})}|${sciCnt}|${activeOps}`;
     if (companionSig !== lastCompanionSig) { lastCompanionSig = companionSig; companion.render(); }
   }
 
@@ -634,10 +647,13 @@ async function boot() {
   document.getElementById("btn-step-1h").onclick = () => stepBy(3600, "+1 Hour");
   document.getElementById("btn-step-12h").onclick = () => stepBy(12 * 3600, "+12 Hours");
   document.getElementById("btn-step-90d").onclick = () => stepBy(90 * DAY_S, "+90 Days");
-  document.getElementById("btn-clock-policy").onclick = () => {
-    advPop.classList.remove("open");
-    actions.toggleSharedSky(!ui.mp.connected);
-  };
+  const clockPolBtn = document.getElementById("btn-clock-policy");
+  if (clockPolBtn) {
+    clockPolBtn.onclick = () => {
+      advPop.classList.remove("open");
+      actions.toggleSharedSky(!ui.mp.connected);
+    };
+  }
   document.getElementById("btn-next-op").onclick = () => {
     const snap = core.getSnapshot();
     if (!snap.hasNextOp) return;
@@ -686,6 +702,7 @@ async function boot() {
 
   // Keyboard shortcuts
   window.addEventListener("keydown", ev => {
+    if (account.hasActiveModal?.()) { if (ev.key === "Escape") account.closeModal?.(); return; }
     if (hasActiveModal()) { if (ev.key === "Escape") closeActiveModal(); return; }
     if (ev.target && ( /INPUT|TEXTAREA|SELECT|BUTTON|A|SUMMARY/.test(ev.target.tagName) || ev.target.closest?.('[role="button"], [role="slider"]'))) return;
     if (ev.key === " ") { ev.preventDefault(); setSpeed(ui.speed > 0 ? 0 : 1); }
@@ -720,10 +737,10 @@ async function boot() {
       writeStore(ONBOARD_KEY, "1");
       if (choice && typeof choice.audio === "boolean") AUDIO.setEnabled?.(choice.audio);
       AUDIO.playSignal();
-      if (offlineDigest) setTimeout(() => showReturnDigestModal(offlineDigest), 220);
+      if (offlineDigest) setTimeout(() => showReturnDigestModal(offlineDigest, core.getSnapshot()), 220);
     });
   } else if (offlineDigest) {
-    showReturnDigestModal(offlineDigest);
+    showReturnDigestModal(offlineDigest, core.getSnapshot());
   }
 
   // 60 FPS zero-copy WASM rendering + 1 Hz authoritative simulation advance loop
