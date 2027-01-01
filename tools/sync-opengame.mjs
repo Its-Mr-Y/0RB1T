@@ -31,6 +31,52 @@ function copyDir(fromDir, toDir) {
 fs.copyFileSync(path.join(root, "web", "icon.svg"), path.join(dst, "icon.svg"));
 copyDir(src, dst);
 
+// OpenGame standalone builds run purely on local browser storage with no account/password UI.
+fs.writeFileSync(
+  path.join(dst, "src", "account.js"),
+  [
+    "// 0RB1T Standalone Build — local browser storage only (no account UI or network auth).",
+    "export function createAccountClient() {",
+    "  return {",
+    "    getSession: () => null,",
+    "    onLocalSave() {},",
+    "    openModal() {},",
+    "    closeModal() {},",
+    "    hasActiveModal: () => false,",
+    "    async refreshOnBoot() {},",
+    "  };",
+    "}",
+    "",
+  ].join("\n"),
+  "utf8"
+);
+
+// Strip the unreachable sign-in copy from ORBI's post-milestone advisor block in standalone builds.
+const compPath = path.join(dst, "src", "companion.js");
+let compJs = fs.readFileSync(compPath, "utf8");
+const compRe = /\s*const signedIn = Boolean\(hooks\.isSignedIn\?\.\(\)\);\r?\n\s*const showSignIn = !window\.ORBIT_STANDALONE && !signedIn;\r?\n\s*return \{\r?\n\s*\.\.\.base,\r?\n\s*stepIdx: 5,\r?\n\s*mood: celebrating \? "celebrating" : "idle",\r?\n\s*title: `ADVISOR MODE · \$\{pr\.rank\}`,\r?\n\s*body: showSignIn[\s\S]*?cta: showSignIn \? "SIGN IN TO CLOUD SYNC ▸" : "OPEN ORBIT LAB ▸",\r?\n\s*guide: \(\) => \{\r?\n\s*if \(showSignIn\) hooks\.openAccountModal\?\.\(\);\r?\n\s*else hooks\.navigateTo\("lab"\);\r?\n\s*\},\r?\n\s*\};/;
+if (!compRe.test(compJs)) {
+  throw new Error("sync-opengame.mjs: could not strip standalone sign-in block from src/companion.js");
+}
+compJs = compJs.replace(
+  compRe,
+  [
+    "",
+    "    return {",
+    "      ...base,",
+    "      stepIdx: 5,",
+    "      mood: celebrating ? \"celebrating\" : \"idle\",",
+    "      title: `ADVISOR MODE · ${pr.rank}`,",
+    "      body: `All 5 milestones complete! Net passive cashflow <b>${cf.netDaily >= 0 ? \"+\" : \"\"}${fmtMoney(cf.netDaily)}/d</b>. Send probes beyond Luna to unlock deep-space ops, or tuck me away anytime.`,",
+    "      cta: \"OPEN ORBIT LAB ▸\",",
+    "      guide: () => {",
+    "        hooks.navigateTo(\"lab\");",
+    "      },",
+    "    };",
+  ].join("\n")
+);
+fs.writeFileSync(compPath, compJs, "utf8");
+
 let html = fs.readFileSync(path.join(src, "index.html"), "utf8");
 html = html.replace(/\s*<link rel="manifest" href="\.\.\/manifest\.json">\r?\n?/g, "\n");
 html = html.replace(/href="\.\.\/icon\.svg"/g, 'href="./icon.svg"');
