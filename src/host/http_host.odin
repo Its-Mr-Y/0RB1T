@@ -226,7 +226,7 @@ serve_static_asset :: proc(web_root, req_path: string, allocator := context.temp
 	if !os.exists(full) || os.is_dir(full) {
 		return {}, false
 	}
-	info, ierr := os.stat(full)
+	info, ierr := os.stat(full, context.temp_allocator)
 	if ierr != nil || info.size < 0 || info.size > MAX_STATIC_FILE_BYTES {
 		return HTTP_Response{status = 413, body = `{"error":"static_file_too_large"}`}, true
 	}
@@ -234,7 +234,7 @@ serve_static_asset :: proc(web_root, req_path: string, allocator := context.temp
 	if err != nil { return {}, false }
 	// Stable content-derived validator without relying on filesystem timestamps.
 	hash: u64 = 14695981039346656037
-	for b in data { hash = (hash ^ u64(b)) * 1099511628211 }
+	for b in data { hash = (hash ~ u64(b)) * 1099511628211 }
 	etag := fmt.tprintf(`"static-%016x"`, hash)
 	return HTTP_Response{
 		status        = 200,

@@ -95,8 +95,9 @@ wasm_dispatch :: proc "c" (in_len: i32) -> i32 {
 	ensure_init()
 
 	if in_len <= 0 || int(in_len) > len(g_in_buf) || int(in_len) > MAX_DISPATCH_BYTES {
+		err_resp := `{"ok":false,"error":"invalid input length"}`
 		clear(&g_out_buf)
-		append(&g_out_buf, ..transmute([]byte)`{"ok":false,"error":"invalid input length"}`)
+		append(&g_out_buf, ..transmute([]byte)err_resp)
 		return i32(len(g_out_buf))
 	}
 	n := int(in_len)

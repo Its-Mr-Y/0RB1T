@@ -9,7 +9,6 @@ import "core:math"
 // =========================================================================
 
 @(private="file")
-@(private="file")
 TROPICAL_YEAR_S :: 365.25 * DAY_S
 @(private="file")
 GRAVITY_TRACTOR_PLUME_CANT :: 1.15 // ~30 deg canted ion exhaust to clear asteroid surface

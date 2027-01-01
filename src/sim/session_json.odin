@@ -769,11 +769,12 @@ session_dispatch_json :: proc(s: ^Session, cmd_json: string, allocator := contex
 
 		if ckind == "SAFE_RECOVER" {
 			if prb, ok_p := session_find_object(s, u64(max(i64(0), pid))); ok_p && prb.alive {
-				if prb.max_rad_dose_krad > 0 && prb.rad_dose_krad >= prb.max_rad_dose_krad { return strings.clone(`{"ok":false,"error":"Radiation dose remains above the safe recovery limit."}`, allocator) }
+				acfg := effective_autonomy_cfg(prb.autonomy_cfg)
+				if acfg.max_rad_dose_krad > 0 && prb.rad_dose_krad >= acfg.max_rad_dose_krad { return strings.clone(`{"ok":false,"error":"Radiation dose remains above the safe recovery limit."}`, allocator) }
 				if prb.battery_cap_wh > 0 && prb.battery_wh <= 0 { return strings.clone(`{"ok":false,"error":"Battery depleted; recovery requires available charge."}`, allocator) }
 				prb.in_safe_mode = false
 				prb.rad_fault = false
-				if prb.battery_cap_wh > 0 { prb.battery_wh = max(prb.battery_wh, prb.battery_cap_wh * 0.45) }
+				if prb.battery_cap_wh > 0 { prb.battery_wh = max(prb.battery_wh, prb.battery_cap_wh * max(0.45, (acfg.min_battery_reserve_pct + 5.0) / 100.0)) }
 				s.state_rev += 1
 				return fmt.aprintf(`{{"ok":true,"rev":%d,"msg":"%s rebooted out of safe mode."}}`, s.state_rev, json_escape(prb.designation), allocator = allocator)
 			}

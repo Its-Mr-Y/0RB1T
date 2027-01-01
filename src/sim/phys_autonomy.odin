@@ -43,7 +43,6 @@ Autonomy_Decision :: struct {
     note:        string, // Static literal
 }
 
-@(private="file")
 effective_autonomy_cfg :: proc(raw: Autonomy_Config) -> Autonomy_Config {
     def := default_autonomy_config()
     return Autonomy_Config{

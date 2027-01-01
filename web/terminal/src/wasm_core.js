@@ -44,6 +44,18 @@ export class OrbitCore {
           const msg = decoder.decode(new Uint8Array(memRef.buffer, Number(ptr), Number(len)));
           if (msg.trim()) console.warn("[0rb1t-wasm]", msg.trim());
         },
+        trap: () => { throw new Error("0RB1T WASM runtime trap"); },
+        abort: () => { throw new Error("0RB1T WASM runtime abort"); },
+        time_now: () => BigInt(Date.now()),
+        tick_now: () => (globalThis.performance?.now ? performance.now() : Date.now()),
+        time_sleep: () => {},
+        sqrt: Math.sqrt,
+        sin: Math.sin,
+        cos: Math.cos,
+        pow: Math.pow,
+        fmuladd: (a, b, c) => a * b + c,
+        ln: Math.log,
+        exp: Math.exp,
         rand_bytes: (ptr, len) => {
           if (!memRef || !len) return;
           const view = new Uint8Array(memRef.buffer, Number(ptr), Number(len));
