@@ -81,7 +81,14 @@ async function boot() {
 
   const core = await OrbitCore.load("./0rb1t-core.wasm");
 
-  // Restore saved session or seed fresh Solar System
+  let serverOffsetMs = 0;
+  const liveUnixS = () => Math.floor((Date.now() + serverOffsetMs) / 1000);
+  const fmtUtcClock = unixS => {
+    try { return new Date(unixS * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC"; }
+    catch (_) { return fmtClock(unixS); }
+  };
+
+  // Restore saved session or seed fresh Solar System at exact 1:1 live UTC
   let offlineDigest = null;
   const rawSaved = readStore(SAVE_KEY, null);
   let saved = null, corruptSave = false, saveSeq = 0;
@@ -91,24 +98,30 @@ async function boot() {
     core.init(saved.seed, 0, saved.nowS);
     const imp = core.dispatch({ cmd: "import_save", ...saved });
     if (imp?.ok) {
-      const elapsedS = Math.floor((Date.now() - (saved.lastWallMs || Date.now())) / 1000);
-      if (elapsedS > 10) {
-        if (elapsedS > 90 * DAY_S) offlineDigest = { elapsedS: 90 * DAY_S, capped: true };
-        const snap = core.refreshSnapshot(true);
-        const dig = core.dispatch({ cmd: "advance", targetS: snap.nowS + Math.min(elapsedS, 90 * DAY_S) });
-        if (dig?.ok && elapsedS >= 600) offlineDigest = { ...dig, capped: elapsedS > 90 * DAY_S };
+      const nowLive = liveUnixS();
+      const snap = core.refreshSnapshot(true);
+      if (snap.nowS > nowLive + 60) {
+        // Legacy Solo-Sandbox save warped ahead of real UTC — re-anchor smoothly to 1:1 live UTC.
+        core.dispatch({ cmd: "reanchor_realtime", nowS: nowLive });
+      } else {
+        const elapsedS = Math.max(0, nowLive - snap.nowS);
+        if (elapsedS > 10) {
+          if (elapsedS > 90 * DAY_S) offlineDigest = { elapsedS: 90 * DAY_S, capped: true };
+          const dig = core.dispatch({ cmd: "sync_realtime", nowS: nowLive });
+          if (dig?.ok && elapsedS >= 600) offlineDigest = { ...dig, capped: elapsedS > 90 * DAY_S };
+        }
       }
     } else {
       corruptSave = true;
       if (rawSaved != null) writeStore(CORRUPT_KEY, rawSaved);
-      core.init(2026, 7, Math.floor(Date.now() / 1000));
+      core.init(2026, 7, liveUnixS());
     }
   } else {
     if (rawSaved != null) {
       corruptSave = true;
       writeStore(CORRUPT_KEY, rawSaved);
     }
-    core.init(2026, 7, Math.floor(Date.now() / 1000));
+    core.init(2026, 7, liveUnixS());
   }
 
   const initSnap = core.refreshSnapshot(true);
@@ -130,7 +143,6 @@ async function boot() {
     app: "track",
     surfaceMode: savedSurface,
     realSkyMode: savedRsMode,
-    speed: 1,
     previewOffsetS: 0,
     cam: createCamera(restoredCamPreset || "Earth_LEO"),
     selectedObjId: !initSnap.progress?.milestones?.observe ? (starterTarget?.id ?? ownedCraft?.id ?? null) : (ownedCraft?.id ?? null),
@@ -230,6 +242,9 @@ async function boot() {
 
   const shared = createSharedSkyClient({
     getMpConfig: () => ui.mp,
+    onServerClock: srvS => {
+      if (Number.isFinite(srvS) && srvS > 0) serverOffsetMs = srvS * 1000 - Date.now();
+    },
     onSharedSync: () => { refreshMeta(); if (ui.app === "network") renderWorkspace(); },
     onRealSkyUpdated: count => { setPrompt(`Live Real-World Sky updated (${count} CelesTrak/NASA objects).`); refreshMeta(); },
   });
@@ -240,6 +255,10 @@ async function boot() {
     applyCloudSave: saveObj => {
       if (saveObj && saveObj.seed && saveObj.nowS) {
         core.dispatch({ cmd: "import_save", ...saveObj });
+        const nowLive = liveUnixS();
+        const cur = core.refreshSnapshot(true);
+        if (cur.nowS > nowLive + 60) core.dispatch({ cmd: "reanchor_realtime", nowS: nowLive });
+        else if (nowLive > cur.nowS + 1) core.dispatch({ cmd: "sync_realtime", nowS: nowLive });
         core.refreshSnapshot(true);
         validateSelections();
         corruptSave = false; staleSave = false;
@@ -364,8 +383,6 @@ async function boot() {
         ui.mp.callsign = callsign;
         core.dispatch({ cmd: "set_callsign", callsign });
       }
-      core.dispatch({ cmd: "set_clock_policy", policy: ui.mp.connected ? "MULTIPLAYER_REALTIME" : "SOLO_SANDBOX" });
-      if (ui.mp.connected && ui.speed > 1) ui.speed = 1;
       saveMpConfig(ui.mp);
       if (ui.mp.connected) shared.startPolling();
       else shared.stopPolling();
@@ -379,7 +396,7 @@ async function boot() {
       const blob = new Blob([JSON.stringify(exportSaveObj(), null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `0rb1t-v6-save-${Date.now()}.json`;
+      a.download = `0rb1t-save-${Date.now()}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
     },
@@ -387,12 +404,16 @@ async function boot() {
     importSaveJson(parsed) {
       const r = core.dispatch({ cmd: "import_save", ...parsed });
       if (r?.ok) {
+        const nowLive = liveUnixS();
+        const cur = core.refreshSnapshot(true);
+        if (cur.nowS > nowLive + 60) core.dispatch({ cmd: "reanchor_realtime", nowS: nowLive });
+        else if (nowLive > cur.nowS + 1) core.dispatch({ cmd: "sync_realtime", nowS: nowLive });
         core.refreshSnapshot(true);
         validateSelections();
         corruptSave = false; staleSave = false;
         saveNow(true);
         AUDIO.playSignal();
-        setPrompt("Imported save JSON successfully.");
+        setPrompt("Imported save JSON and synced to 1:1 live UTC.");
         renderWorkspace();
         refreshMeta();
       } else {
@@ -402,7 +423,7 @@ async function boot() {
     },
 
     factoryReset() {
-      core.dispatch({ cmd: "reset", seed: 2026, nowS: Math.floor(Date.now() / 1000) });
+      core.dispatch({ cmd: "reset", seed: 2026, nowS: liveUnixS() });
       [WATCHLIST_KEY, TUCK_KEY, SEEN_MILESTONE_KEY, CORRUPT_KEY].forEach(k => writeStore(k, ""));
       ui.wl = { dismissed: false };
       corruptSave = false; staleSave = false;
@@ -540,8 +561,11 @@ async function boot() {
 
     const skyBtn = document.getElementById("btn-sky-mode");
     if (skyBtn) {
-      skyBtn.textContent = ui.mp.connected ? "SHARED SKY: LIVE" : "SOLO SANDBOX";
-      skyBtn.classList.toggle("shared-pill", ui.mp.connected);
+      const st = shared.state.status;
+      skyBtn.textContent = ui.mp.connected
+        ? (st === "live" ? "SHARED SKY: LIVE" : (st === "error" ? "SHARED SKY: RETRY" : "SHARED SKY: SYNCING"))
+        : "SHARED SKY: LOCAL 1:1";
+      skyBtn.classList.toggle("shared-pill", ui.mp.connected && st !== "error");
     }
     const rsBtn = document.getElementById("btn-realsky");
     if (rsBtn) {
@@ -549,20 +573,14 @@ async function boot() {
       rsBtn.classList.toggle("real-pill", ui.realSkyMode !== "OFF");
     }
 
-    const nextOpBtn = document.getElementById("btn-next-op");
-    if (nextOpBtn) {
-      const show = snap.hasNextOp && snap.clockPolicy !== "Multiplayer_Realtime";
-      nextOpBtn.style.display = show ? "" : "none";
-      if (show) nextOpBtn.textContent = `NEXT OP (${fmtDur(Math.max(0, snap.nextOpEtaS - snap.nowS))}) ▸`;
-    }
-
-    const polBtn = document.getElementById("btn-clock-policy");
-    if (polBtn) polBtn.textContent = snap.clockPolicy === "Multiplayer_Realtime" ? "CLOCK: 1:1 LIVE SHARED" : "CLOCK: SOLO SANDBOX";
-
-    // Sync speed buttons
-    for (const [id, sp] of [["spd-0", 0], ["spd-1", 1], ["spd-60", 60], ["spd-1k", 1000], ["spd-10k", 10000]]) {
-      const b = document.getElementById(id);
-      if (b) b.classList.toggle("on", ui.speed === sp);
+    const opPill = document.getElementById("live-op-pill");
+    if (opPill) {
+      if (snap.hasNextOp) {
+        opPill.style.display = "";
+        opPill.textContent = `LIVE OP · ${fmtDur(Math.max(0, snap.nextOpEtaS - snap.nowS))}`;
+      } else {
+        opPill.style.display = "none";
+      }
     }
 
     const sciCnt = (snap.scienceQueue || []).length;
@@ -579,7 +597,7 @@ async function boot() {
   if (skyBtn) {
     skyBtn.onclick = () => {
       AUDIO.playClick();
-      actions.toggleSharedSky(!ui.mp.connected);
+      actions.navigateTo("network");
     };
   }
 
@@ -608,67 +626,16 @@ async function boot() {
     });
   };
 
-  // Bind bottom mission clock & warp controls
-  function setSpeed(sp) {
-    const snap = core.getSnapshot();
-    if (snap.clockPolicy === "Multiplayer_Realtime" && sp > 1) {
-      AUDIO.playAlert();
-      setPrompt("Time warp disabled in 1:1 Shared Sky mode. Switch to Solo Sandbox to warp.");
-      return;
-    }
-    ui.speed = sp;
-    AUDIO.playClick();
-    refreshMeta();
-  }
-  document.getElementById("spd-0").onclick = () => setSpeed(0);
-  document.getElementById("spd-1").onclick = () => setSpeed(1);
-  document.getElementById("spd-60").onclick = () => setSpeed(60);
-  document.getElementById("spd-1k").onclick = () => setSpeed(1000);
-  document.getElementById("spd-10k").onclick = () => { setSpeed(10000); document.getElementById("adv-popover").classList.remove("open"); };
-
-  const advPop = document.getElementById("adv-popover");
-  document.getElementById("btn-adv-toggle").onclick = ev => {
-    ev.stopPropagation();
-    AUDIO.playClick();
-    advPop.classList.toggle("open");
-  };
+  // Glossary popover interactions (no manual time-warp / skip controls — strict 1:1 live UTC)
   document.addEventListener("keydown", ev => {
     const gl = ev.target.closest?.("[data-gloss]");
     if (gl && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openGlossary(gl.dataset.gloss, gl); }
   });
   document.addEventListener("click", ev => {
-    if (!advPop.contains(ev.target) && ev.target.id !== "btn-adv-toggle") advPop.classList.remove("open");
     const gl = ev.target.closest?.("[data-gloss]");
     if (gl) { ev.stopPropagation(); openGlossary(gl.dataset.gloss, gl); }
     else if (!ev.target.closest?.(".gloss-pop")) closeGlossary();
   });
-
-  function stepBy(dtS, label) {
-    advPop.classList.remove("open");
-    const r = actions.dispatchAndRefresh({ cmd: "advance", dtS });
-    if (r?.ok) {
-      AUDIO.playSignal();
-      setPrompt(`Advanced ${label} · ${r.opsCompleted} op(s) finished · net ${r.netFunds >= 0 ? "+" : ""}$${Math.round(r.netFunds / 1000)}k.`);
-    } else {
-      AUDIO.playAlert();
-      setPrompt(r?.msg || "Time step blocked by clock policy.");
-    }
-  }
-  document.getElementById("btn-step-1h").onclick = () => stepBy(3600, "+1 Hour");
-  document.getElementById("btn-step-12h").onclick = () => stepBy(12 * 3600, "+12 Hours");
-  document.getElementById("btn-step-90d").onclick = () => stepBy(90 * DAY_S, "+90 Days");
-  const clockPolBtn = document.getElementById("btn-clock-policy");
-  if (clockPolBtn) {
-    clockPolBtn.onclick = () => {
-      advPop.classList.remove("open");
-      actions.toggleSharedSky(!ui.mp.connected);
-    };
-  }
-  document.getElementById("btn-next-op").onclick = () => {
-    const snap = core.getSnapshot();
-    if (!snap.hasNextOp) return;
-    stepBy(Math.max(1, snap.nextOpEtaS - snap.nowS + 1), "to next operation");
-  };
 
   // Visual-only ±3h orbit preview scrubber
   const trackEl = document.getElementById("timeline-track");
@@ -717,8 +684,7 @@ async function boot() {
     if (account.hasActiveModal?.()) { if (ev.key === "Escape") account.closeModal?.(); return; }
     if (hasActiveModal()) { if (ev.key === "Escape") closeActiveModal(); return; }
     if (ev.target && ( /INPUT|TEXTAREA|SELECT|BUTTON|A|SUMMARY/.test(ev.target.tagName) || ev.target.closest?.('[role="button"], [role="slider"]'))) return;
-    if (ev.key === " ") { ev.preventDefault(); setSpeed(ui.speed > 0 ? 0 : 1); }
-    else if (ev.key === "Escape") { closeGlossary(); exitFocus(ui.cam); renderWorkspace(); markViewportDirty(); }
+    if (ev.key === "Escape") { closeGlossary(); exitFocus(ui.cam); renderWorkspace(); markViewportDirty(); }
     else if (ev.key.toLowerCase() === "f" && ui.selectedObjId != null) { actions.focusObject(ui.selectedObjId); }
     else if (ev.key === "0") { ui.surfaceMode = ui.surfaceMode === "mission" ? "guided" : "mission"; renderWorkspace(); refreshMeta(); }
     else if (ev.key >= "1" && ev.key <= "9") {
@@ -755,34 +721,27 @@ async function boot() {
     showReturnDigestModal(offlineDigest, core.getSnapshot());
   }
 
-  // 60 FPS zero-copy WASM rendering + 1 Hz authoritative simulation advance loop
-  let lastFrameMs = performance.now();
-  let simAccumS = 0;
+  // 60 FPS zero-copy WASM rendering + strict 1:1 real-time UTC simulation sync
   let lastUiClockS = -1;
   let lastSaveMs = performance.now();
 
   function tick(nowMs) {
-    const dtRealS = Math.min(0.25, Math.max(0, (nowMs - lastFrameMs) / 1000));
-    lastFrameMs = nowMs;
-
-    if (ui.speed > 0) {
-      simAccumS += dtRealS * ui.speed;
-      if (simAccumS >= 1.0) {
-        const stepS = Math.floor(simAccumS);
-        simAccumS -= stepS;
-        const adv = core.dispatch({ cmd: "advance", dtS: stepS });
-        if (adv?.ok) {
-          if (adv.opsCompleted > 0 || adv.newEvents > 0 || adv.netFunds !== 0) {
-            core.refreshSnapshot(true);
-            markViewportDirty();
-            if (adv.opsCompleted > 0) AUDIO.playSignal();
-            renderWorkspace();
-            refreshMeta();
-            scheduleSave(false);
-          } else {
-            core.syncClock(adv.nowS, adv.rev);
-            markViewportDirty();
-          }
+    const targetS = liveUnixS();
+    const curSnap = core.getSnapshot();
+    if (targetS > curSnap.nowS) {
+      const hadActiveOps = (curSnap.operations || []).some(o => !o.completed);
+      const adv = core.dispatch({ cmd: "sync_realtime", nowS: targetS });
+      if (adv?.ok) {
+        if (adv.opsCompleted > 0 || adv.newEvents > 0 || adv.netFunds !== 0 || hadActiveOps) {
+          core.refreshSnapshot(true);
+          markViewportDirty();
+          if (adv.opsCompleted > 0) AUDIO.playSignal();
+          renderWorkspace();
+          refreshMeta();
+          if (adv.opsCompleted > 0 || adv.newEvents > 0 || adv.netFunds !== 0) scheduleSave(false);
+        } else {
+          core.syncClock(adv.nowS, adv.rev);
+          markViewportDirty();
         }
       }
     }
@@ -794,12 +753,20 @@ async function boot() {
       const tEl = document.getElementById("tape-time");
       if (tEl) {
         tEl.textContent = ui.previewOffsetS
-          ? `${fmtClock(clockS - snap.epoch)} (PREVIEW)`
-          : fmtClock(clockS - snap.epoch);
+          ? `${fmtUtcClock(clockS)} (PREVIEW)`
+          : fmtUtcClock(clockS);
       }
-      const nextOpBtn = document.getElementById("btn-next-op");
-      if (nextOpBtn && snap.hasNextOp && snap.clockPolicy !== "Multiplayer_Realtime") {
-        nextOpBtn.textContent = `NEXT OP (${fmtDur(Math.max(0, snap.nextOpEtaS - snap.nowS))}) ▸`;
+      const opPill = document.getElementById("live-op-pill");
+      if (opPill) {
+        if (snap.hasNextOp) {
+          const remS = Math.max(0, snap.nextOpEtaS - snap.nowS);
+          opPill.style.display = "";
+          opPill.textContent = `LIVE OP · ${fmtDur(remS)}`;
+          const orbiRem = document.getElementById("orbi-op-rem");
+          if (orbiRem) orbiRem.textContent = fmtDur(remS);
+        } else {
+          opPill.style.display = "none";
+        }
       }
     }
 
@@ -813,7 +780,7 @@ async function boot() {
       canvas.dataset.dirtyBound = "1";
       ["pointerdown", "pointermove", "wheel", "dblclick"].forEach(type => canvas.addEventListener(type, markViewportDirty, { passive: true }));
     }
-    if (canvas && !document.hidden && (ui.speed > 0 || viewportDirty)) {
+    if (canvas && !document.hidden) {
       renderViewport3D(canvas, core, ui.cam, {
         selectedObjId: ui.selectedObjId,
         selectedRealId: ui.selectedRealId,
@@ -828,7 +795,7 @@ async function boot() {
   }
   requestAnimationFrame(tick);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) { lastFrameMs = performance.now(); markViewportDirty(); requestAnimationFrame(tick); }
+    if (!document.hidden) { markViewportDirty(); requestAnimationFrame(tick); }
   });
   window.addEventListener("resize", markViewportDirty);
 }

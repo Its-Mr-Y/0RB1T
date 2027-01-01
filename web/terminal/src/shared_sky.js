@@ -1,7 +1,8 @@
 // 0RB1T v6 — Shared Persistent Solar System & Live Real-Sky Feed Client
 // Talks to the unified Odin HTTP host (`/api/v1/universe/*` and `/api/v1/realsky`).
 
-const MP_KEY = "0rb1t_multiplayer_cfg_v1";
+const MP_KEY = "0rb1t_multiplayer_cfg_v2";
+const LEGACY_MP_KEY = "0rb1t_multiplayer_cfg_v1";
 
 function detectDefaultApi() {
   if (window.ORBIT_STANDALONE) return "";
@@ -20,8 +21,16 @@ export function loadMpConfig(defaultCallsign = "POS-ALPHA") {
         connected: window.ORBIT_STANDALONE ? false : Boolean(r.connected),
       };
     }
+    const leg = JSON.parse(localStorage.getItem(LEGACY_MP_KEY) || "null");
+    if (leg && typeof leg === "object") {
+      return {
+        url: window.ORBIT_STANDALONE ? "" : (leg.url || detectDefaultApi()),
+        callsign: leg.callsign || defaultCallsign,
+        connected: !window.ORBIT_STANDALONE,
+      };
+    }
   } catch (_) {}
-  return { url: detectDefaultApi(), callsign: defaultCallsign, connected: false };
+  return { url: detectDefaultApi(), callsign: defaultCallsign, connected: !window.ORBIT_STANDALONE };
 }
 
 export function saveMpConfig(cfg) {
@@ -94,6 +103,9 @@ export function createSharedSkyClient(hooks) {
       state.lastError = "";
       state.failures = 0;
       state.lastSyncMs = Date.now();
+      if (Number.isFinite(Number(payload?.serverTimeS)) && Number(payload.serverTimeS) > 0) {
+        hooks.onServerClock?.(Number(payload.serverTimeS));
+      }
       hooks.onSharedSync?.(payload);
       return true;
     } catch (err) {

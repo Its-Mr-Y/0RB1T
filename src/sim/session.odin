@@ -287,7 +287,7 @@ session_init :: proc(seed: u64 = 2026, warmup_days: int = 365, now_unix_s: i64 =
 		u                = universe_seed(seed, epoch_s, "POS-ALPHA"),
 		es               = emergent_init(),
 		ag               = agency_init("POS-ALPHA", "Precision Orbital Systems", SESSION_STARTING_FUNDS_USD),
-		clock_policy     = .Solo_Sandbox,
+		clock_policy     = .Multiplayer_Realtime,
 		operations       = make([dynamic]Timed_Operation),
 		science_queue    = make([dynamic]Science_Package),
 		science_claimed  = make(map[u64]bool),
@@ -1135,6 +1135,35 @@ push_decision :: proc(s: ^Session, kind: Decision_Kind, obj_id, probe_id: u64, t
 		}
 		if !removed { break }
 	}
+}
+
+// Re-anchors a legacy Solo-Sandbox save that was warped ahead of real UTC time back onto live UTC
+// without discarding player progress, fleet, or active operations.
+session_reanchor_realtime :: proc(s: ^Session, now_s: i64) {
+	if now_s <= 0 || now_s >= s.u.now_s { return }
+	delta := now_s - s.u.now_s // negative shift back to real UTC
+	s.u.epoch_s += delta
+	s.u.now_s = now_s
+	for &obj in s.u.objects {
+		obj.orbit.epoch_s += delta
+	}
+	for &op in s.operations {
+		op.start_s += delta
+		op.end_s += delta
+	}
+	for &tr in s.es.transfers {
+		tr.depart_s += delta
+		tr.arrive_s += delta
+		tr.transfer_orbit.epoch_s += delta
+	}
+	for &cmd in s.es.cmd_queue {
+		cmd.sent_s += delta
+		cmd.deliver_at_s += delta
+	}
+	for &sh in s.es.shuttle_loops {
+		sh.last_haul_s += delta
+	}
+	s.state_rev += 1
 }
 
 session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {

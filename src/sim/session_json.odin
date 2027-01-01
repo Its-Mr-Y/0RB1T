@@ -691,6 +691,31 @@ session_dispatch_json :: proc(s: ^Session, cmd_json: string, allocator := contex
 		s^ = session_init(has_s && seed_i > 0 ? u64(seed_i) : 2026, 7, now_i)
 		return fmt.aprintf(`{{"ok":true,"rev":%d}}`, s.state_rev, allocator = allocator)
 
+	case "sync_realtime":
+		now_s, ok_n := json_extract_i64(cmd_json, "nowS")
+		if !ok_n || now_s <= 0 {
+			return strings.clone(`{"ok":false,"msg":"Valid real-time nowS timestamp required."}`, allocator)
+		}
+		if now_s <= s.u.now_s {
+			return fmt.aprintf(
+				`{{"ok":true,"rev":%d,"nowS":%d,"elapsedS":0,"netFunds":0,"burn":0,"passive":0,"opsCompleted":0,"newEvents":0}}`,
+				s.state_rev, s.u.now_s, allocator = allocator)
+		}
+		target_s := min(now_s, s.u.now_s + 90 * DAY_S)
+		dig := session_advance(s, target_s)
+		return fmt.aprintf(
+			`{{"ok":true,"rev":%d,"nowS":%d,"elapsedS":%d,"netFunds":%d,"burn":%d,"passive":%d,"opsCompleted":%d,"newEvents":%d}}`,
+			s.state_rev, s.u.now_s, dig.elapsed_s, dig.net_funds_usd, dig.burn_usd, dig.passive_usd, dig.ops_completed, dig.new_event_count,
+			allocator = allocator)
+
+	case "reanchor_realtime":
+		now_s, ok_n := json_extract_i64(cmd_json, "nowS")
+		if !ok_n || now_s <= 0 {
+			return strings.clone(`{"ok":false,"msg":"Valid real-time nowS timestamp required."}`, allocator)
+		}
+		session_reanchor_realtime(s, now_s)
+		return fmt.aprintf(`{{"ok":true,"rev":%d,"nowS":%d}}`, s.state_rev, s.u.now_s, allocator = allocator)
+
 	case "advance":
 		target_s, ok_t := json_extract_i64(cmd_json, "targetS")
 		if !ok_t {
@@ -891,10 +916,10 @@ session_dispatch_json :: proc(s: ^Session, cmd_json: string, allocator := contex
 		return fmt.aprintf(`{{"ok":true,"agencyId":"%s","rev":%d}}`, json_escape(s.ag.id), s.state_rev, allocator = allocator)
 
 	case "set_clock_policy":
-		pol, _ := json_extract_string(cmd_json, "policy")
-		s.clock_policy = pol == "MULTIPLAYER_REALTIME" ? .Multiplayer_Realtime : .Solo_Sandbox
+		// 0RB1T runs strictly on 1:1 live persistent time across all players; manual warp/sandbox is disabled.
+		s.clock_policy = .Multiplayer_Realtime
 		s.state_rev += 1
-		return fmt.aprintf(`{{"ok":true,"rev":%d}}`, s.state_rev, allocator = allocator)
+		return fmt.aprintf(`{{"ok":true,"policy":"Multiplayer_Realtime","rev":%d}}`, s.state_rev, allocator = allocator)
 
 	case "load_realsky":
 		cat, ok := realsky_parse_json(cmd_json)

@@ -53,13 +53,14 @@ export function showHandoverModal(onEnter) {
     onEnter?.({ audio });
   };
   const { ov, close } = spawnModal("handover-modal", `
-    <div class="hk">PRECISION ORBITAL SYSTEMS // WORKSTATION v8</div>
+    <div class="hk">PRECISION ORBITAL SYSTEMS // WORKSTATION v9</div>
     <div class="ht" id="handover-modal-title">SHIFT B HANDOVER</div>
     <p><b>Step 1:</b> Open <b>LAUNCH BAY</b> to build, name, and launch your first satellite before taking agency missions. ORBI’s <b>BUILD &amp; NAME SATELLITE</b> button guides you straight there.</p>
     <ul class="handover-bullets">
       <li>You start with <b>0 ships</b> and a <b>$1.00M First-Launch Grant credit</b> toward your first satellite.</li>
       <li><b>Heads up:</b> Other players in the universe can see your satellite's name — keep callsigns clean.</li>
-      <li>Tap to select; double-tap to follow closely. LAB lets you test craft and real-sky targets without agency risk.</li>
+      <li><b>1:1 Persistent Universe:</b> Every scan, launch, and transfer runs on the same real-time UTC clock for all players (and keeps progressing while your tab is closed).</li>
+      <li>Tap to select; double-tap to follow closely. Drag the bottom <b>±3h Orbit Preview</b> or open <b>LAB</b> to look ahead without altering live time.</li>
     </ul>
     <div class="modal-actions">
       <button class="btn cta" id="ho-audio-on" type="button">ENTER · AUDIO ON</button>
@@ -71,14 +72,14 @@ export function showHandoverModal(onEnter) {
 
 export function showGuideModal() {
   const { ov, close } = spawnModal("guide-modal", `
-    <div class="hk">0RB1T v8 // OPERATOR QUICK-REFERENCE</div>
+    <div class="hk">0RB1T v9 // OPERATOR QUICK-REFERENCE</div>
     <div class="ht" id="guide-modal-title">WORKSTATION SHIFT GUIDE</div>
     <ul class="handover-bullets">
       <li><b>TRACK:</b> Interactive 3D orbital viewport. Drag to orbit, scroll/pinch to zoom, single-tap to inspect, double-tap to follow closely.</li>
       <li><b>OPS (Fleet / Transfers / Launch / Network):</b> Command your probes, run 3D Lambert + aerocapture plans, assemble modular spacecraft, and join the Shared Persistent Sky.</li>
       <li><b>LAB (Orbit Lab Console):</b> Zero-cost physics workbench. Load any fleet craft, blueprint, or real satellite (ISS, Hubble, JWST, Apophis) and stress-test J2 precession, solar-storm drag, eclipse battery margins, radiation dose, and aerocapture.</li>
       <li><b>AGENCY &amp; RECORDS:</b> Accept contracts, upgrade STN-ORBITAL-1 with solar arrays &amp; refineries (+$65k/d), hire specialists, and broker calibrated science packages in SPECTRA.</li>
-      <li><b>KEYS:</b> <code>1</code> TRACK, <code>2</code> LAB, <code>3</code> CATLOG, <code>4</code> FLIGHT, <code>5</code> TRAJECT, <code>6</code> SPECTRA, <code>7</code> LAUNCH, <code>8</code> NETWORK, <code>9</code> AGENCY; ARCHIVE is in the dock. <code>0</code> toggles Mission/Guided surface, <code>Space</code> pause/play, <code>F</code> follow target, <code>Esc</code> exit follow.</li>
+      <li><b>KEYS:</b> <code>1</code> TRACK, <code>2</code> LAB, <code>3</code> CATLOG, <code>4</code> FLIGHT, <code>5</code> TRAJECT, <code>6</code> SPECTRA, <code>7</code> LAUNCH, <code>8</code> NETWORK, <code>9</code> AGENCY; ARCHIVE is in the dock. <code>0</code> toggles Mission/Guided surface, <code>F</code> follow target, <code>Esc</code> exit follow.</li>
     </ul>
     <div class="modal-actions">
       <button class="btn cta" id="gd-close" type="button">RETURN TO CONSOLE</button>

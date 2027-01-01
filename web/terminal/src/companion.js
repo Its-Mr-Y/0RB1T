@@ -1,7 +1,7 @@
 // 0RB1T v6 — ORBI Companion (Dockbot-Series Orbital Division)
 // Reads authoritative progress & cashflow directly from the Odin WASM snapshot.
 
-import { escHtml, fmtMoney } from "./format.js";
+import { escHtml, fmtDur, fmtMoney } from "./format.js";
 
 const TUCK_KEY = "0rb1t_orbi_tucked_v4";
 const SEEN_MILESTONE_KEY = "0rb1t_orbi_seen_ms_v4";
@@ -143,14 +143,15 @@ export function createCompanion(hooks) {
 
     if (activeOps.length > 0 && done < 4) {
       const op = activeOps[0];
+      const remS = Math.max(0, (op.endS || snap.nowS) - snap.nowS);
       return {
         ...base,
         stepIdx: Math.min(5, done + 1),
         mood: celebrating ? "celebrating" : "scanning",
-        title: `OPERATION IN PROGRESS · ${op.objName}`,
-        body: `Running <b>${escHtml(op.title)}</b>! Watch the scan beam live, or click <b>NEXT OP ▸</b> on the bottom deck to jump right to completion.`,
-        cta: "FOCUS NEXT OP ▸",
-        guide: () => spotlight("#btn-next-op"),
+        title: `LIVE OPERATION · ${op.objName}`,
+        body: `Running <b>${escHtml(op.title)}</b> in real time — <b id="orbi-op-rem">${fmtDur(remS)}</b> remaining across the persistent universe. Watch the live scan beam, or inspect other tracks while it finishes.`,
+        cta: "TRACK LIVE SCAN ▸",
+        guide: () => { hooks.navigateTo("track"); if (op.objId) hooks.focusObject(op.objId); },
       };
     }
 

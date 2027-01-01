@@ -139,6 +139,18 @@ await test("OrbitCore WASM ABI and behavior", async () => {
   const det = core.dispatch({ cmd: "get_object_detail", objId: unid.id });
   const surveyOp = (det.validOps || []).find(o => o.kind === "survey");
   check(Boolean(surveyOp) && surveyOp.title.includes("SPECTRAL ASSAY"), `expected SPECTRAL ASSAY title, got ${surveyOp?.title}`);
+
+  // Strict 1:1 persistent real-time guard: manual warp/advance blocked; sync_realtime advances cleanly; no warp buttons in UI.
+  check(snap.clockPolicy === "Multiplayer_Realtime", `expected Multiplayer_Realtime default, got ${snap.clockPolicy}`);
+  check(core.dispatch({ cmd: "advance", dtS: 3600 }).ok === false, "manual advance warp must be blocked");
+  core.dispatch({ cmd: "set_clock_policy", policy: "SOLO_SANDBOX" });
+  check(core.dispatch({ cmd: "advance", dtS: 3600 }).ok === false, "set_clock_policy must not re-enable manual warp");
+  const rtSync = core.dispatch({ cmd: "sync_realtime", nowS: nowS + 5 });
+  check(rtSync.ok === true && rtSync.elapsedS === 5, `sync_realtime failed: ${JSON.stringify(rtSync)}`);
+  const termHtml = fs.readFileSync(path.join(web, "terminal", "index.html"), "utf8");
+  for (const forbidden of ['id="btn-next-op"', 'id="spd-60"', 'id="spd-1k"', 'id="spd-10k"', 'id="spd-0"', 'id="btn-step-90d"']) {
+    check(!termHtml.includes(forbidden), `terminal/index.html still contains warp/skip control ${forbidden}`);
+  }
 });
 
 if (errors.length) { console.error(`\n${errors.length} verification(s) failed.`); process.exitCode = 1; }

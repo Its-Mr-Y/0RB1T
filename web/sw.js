@@ -1,5 +1,5 @@
 // 0RB1T (0RB1T.MR-Y.DEV) -- Network-first Service Worker for offline-ready PWA launches
-const CACHE_NAME = "0rb1t-v8";
+const CACHE_NAME = "0rb1t-v9";
 const SHELL_ASSETS = [
   "/",
   "/index.html",

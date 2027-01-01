@@ -54,10 +54,10 @@ export function renderNetworkView(workspace, ctx) {
     <section class="pane">
       <div class="pane-head">
         <span class="title">PUBLIC RELAYS &amp; SHARED PERSISTENT SKY</span>
-        <span class="meta">${mp.connected ? `SHARED: ${shared.state.status.toUpperCase()}` : "SOLO SANDBOX"}</span>
+        <span class="meta">${mp.connected ? `SHARED: ${shared.state.status.toUpperCase()}` : "LOCAL 1:1 UTC"}</span>
       </div>
       <div class="pane-body">
-        <div class="dim" style="font-size:11px;margin-bottom:8px;">SOLO SANDBOX: full time-warp &amp; NEXT OP · SHARED SKY 1:1 LIVE: real-time persistent universe, public relay tolls &amp; first-discovery callsigns.</div>
+        <div class="dim" style="font-size:11px;margin-bottom:8px;">STRICT 1:1 LIVE PERSISTENT UNIVERSE: Everyone shares the same real-time UTC clock — operations, relays, and transfers run in real time for every player.</div>
         ${!window.ORBIT_STANDALONE ? `
           <div class="shared-banner">
             <div class="kv-row" style="margin-bottom:6px;">

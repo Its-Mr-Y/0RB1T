@@ -203,9 +203,23 @@ v6_unified_session_ops_earned_hardware_lab_and_save_roundtrip :: proc(t: ^testin
 	eta, has_eta := sim.session_next_op_eta(&s)
 	testing.expect(t, has_eta && eta > s.u.now_s)
 
-	r_adv := sim.session_dispatch_json(&s, fmt.tprintf(`{{"cmd":"advance","targetS":%d}}`, eta + 2), context.temp_allocator)
+	// Strict 1:1 real-time clock policy: manual warp/advance is rejected, even after set_clock_policy attempts;
+	// sync_realtime advances strictly forward with real UTC time, and reanchor_realtime heals future-warped legacy saves.
+	testing.expect_value(t, s.clock_policy, sim.Sim_Clock_Policy.Multiplayer_Realtime)
+	r_warp := sim.session_dispatch_json(&s, `{"cmd":"advance","dtS":3600}`, context.temp_allocator)
+	testing.expect(t, strings.contains(r_warp, `"ok":false`))
+	_ = sim.session_dispatch_json(&s, `{"cmd":"set_clock_policy","policy":"SOLO_SANDBOX"}`, context.temp_allocator)
+	testing.expect_value(t, s.clock_policy, sim.Sim_Clock_Policy.Multiplayer_Realtime)
+	r_warp2 := sim.session_dispatch_json(&s, `{"cmd":"advance","dtS":3600}`, context.temp_allocator)
+	testing.expect(t, strings.contains(r_warp2, `"ok":false`))
+
+	r_adv := sim.session_dispatch_json(&s, fmt.tprintf(`{{"cmd":"sync_realtime","nowS":%d}}`, eta + 2), context.temp_allocator)
 	testing.expect(t, strings.contains(r_adv, `"opsCompleted":1`))
 	testing.expect(t, len(s.science_queue) == 1)
+
+	// Re-anchoring a future timestamp snaps back onto live UTC cleanly without discarding progress.
+	r_re := sim.session_dispatch_json(&s, fmt.tprintf(`{{"cmd":"reanchor_realtime","nowS":%d}}`, s.u.now_s - 7200), context.temp_allocator)
+	testing.expect(t, strings.contains(r_re, `"ok":true`))
 
 	funds_before := s.ag.funds_usd
 	r_sell := sim.session_dispatch_json(&s, `{"cmd":"sell_science"}`, context.temp_allocator)
