@@ -185,6 +185,7 @@ Universe :: struct {
     next_obj_id:   u64,
     next_event_seq: u64,
     objects:       [dynamic]Space_Object,
+    id_to_index:   map[u64]int,
     // Fog-of-knowledge keyed by "<agency_id>:<object_id>"
     knowledge:     map[string]Catalog_Entry,
     events:        [dynamic]Emergent_Event,
@@ -218,6 +219,8 @@ spectral_label :: proc(s: Spectral_Class) -> string {
     return "UNK"
 }
 
+MAX_UNIVERSE_EVENTS :: 2000
+
 // Fast deterministic SplitMix64 PRNG so every universe seed is 100% reproducible.
 Rng :: struct { state: u64 }
 
@@ -250,6 +253,7 @@ universe_destroy :: proc(u: ^Universe) {
         delete(obj.discovered_by)
     }
     delete(u.objects)
+    delete(u.id_to_index)
     for k, v in u.knowledge {
         delete(k)
         delete(v.notes)
@@ -274,11 +278,28 @@ universe_push_event :: proc(u: ^Universe, occurred_s: i64, kind: Emergent_Event_
         headline   = strings.clone(headline),
         detail     = strings.clone(detail),
     })
+    if len(u.events) > MAX_UNIVERSE_EVENTS {
+        excess := len(u.events) - MAX_UNIVERSE_EVENTS
+        for _ in 0..<excess {
+            old := u.events[0]
+            delete(old.agency_id)
+            delete(old.headline)
+            delete(old.detail)
+            ordered_remove(&u.events, 0)
+        }
+    }
 }
 
 universe_find_object :: proc(u: ^Universe, id: u64) -> (^Space_Object, bool) {
-    for &obj in u.objects {
-        if obj.id == id { return &obj, true }
+    if idx, ok := u.id_to_index[id]; ok && idx >= 0 && idx < len(u.objects) && u.objects[idx].id == id {
+        return &u.objects[idx], true
+    }
+    for idx in 0..<len(u.objects) {
+        obj := &u.objects[idx]
+        if obj.id == id {
+            u.id_to_index[id] = idx
+            return obj, true
+        }
     }
     return nil, false
 }
@@ -341,6 +362,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
         objects     = make([dynamic]Space_Object, 0, 2048),
         knowledge   = make(map[string]Catalog_Entry),
         events      = make([dynamic]Emergent_Event, 0, 128),
+        id_to_index = make(map[u64]int),
     }
     rng := Rng{state = seed == 0 ? 0x54454C454D455452 : seed}
 
@@ -374,6 +396,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive              = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         universe_set_knowledge(&u, default_agency, Catalog_Entry{object_id = id, level = .Identified, sigma_km = 0.5, last_observed_s = epoch_s, observation_count = 1, catalogued = true, notes = "ephemeris_known"})
     }
 
@@ -449,6 +472,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive                  = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         // Initial ground radar tracks Earth-orbit satellites as identified or UNID tracks.
         if parent == .Earth && i < 160 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
@@ -559,6 +583,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive              = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         if i < 40 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
                 object_id = id, level = .Orbit_Determined, sigma_km = 420.0,
@@ -599,6 +624,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive         = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         if i < 8 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
                 object_id = id, level = .Identified, sigma_km = 1_200.0,
@@ -640,6 +666,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive         = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         if i < 90 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
                 object_id = id, level = .Identified, sigma_km = 3.5,
@@ -685,6 +712,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive           = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         if i < 6 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
                 object_id = id, level = .Unidentified_Track, sigma_km = 24.0,
@@ -748,6 +776,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive                  = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         universe_set_knowledge(&u, default_agency, Catalog_Entry{
             object_id = id, level = .Identified, sigma_km = 0.2,
             last_observed_s = epoch_s, observation_count = 10, catalogued = true, notes = "station_transponder",
@@ -788,6 +817,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive           = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         if i < 20 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
                 object_id = id, level = .Unidentified_Track, sigma_km = 85.0,
@@ -853,11 +883,12 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive                  = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         if mine || i < 12 {
             universe_set_knowledge(&u, default_agency, Catalog_Entry{
                 object_id = id, level = .Identified, sigma_km = mine ? 0.05 : 4.5,
                 last_observed_s = epoch_s, observation_count = mine ? 50 : 3, catalogued = true,
-                notes = mine ? "owned_telemetry" : "public_transponder",
+                notes = i == 0 ? "Starter Earth-orbit utility probe — handles local servicing, surveying & deep-space relay testing" : (mine ? "owned_telemetry" : "public_transponder"),
             })
         }
     }
@@ -909,6 +940,7 @@ universe_seed :: proc(seed: u64, epoch_s: i64, default_agency := "AGENCY-01") ->
             alive                  = true,
         }
         append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
         universe_set_knowledge(&u, default_agency, Catalog_Entry{
             object_id = id, level = .Identified, sigma_km = 1.5,
             last_observed_s = epoch_s, observation_count = 8, catalogued = true,
@@ -977,29 +1009,6 @@ act_observe_object :: proc(u: ^Universe, agency_id: string, obj_id: u64, now_s: 
 }
 
 // Visibility-gated observation using optical apparent magnitude, solar glare exclusion, and 1/R^4 radar SNR!
-act_observe_object_with_agency :: proc(u: ^Universe, ag: ^Agency, obj_id: u64, now_s: i64) -> Action_Result {
-    obj, found := universe_find_object(u, obj_id)
-    if !found || !obj.alive { return {ok = false, summary = "Object not found or no longer intact."} }
-    vis := evaluate_observation_visibility(u, ag, obj^, now_s)
-    if !vis.observable {
-        return Action_Result{
-            ok = false,
-            summary = fmt.tprintf("Target obscured (%s; mag %.1f, elong %.1f deg, radar %.1f dB).",
-                vis.reason, vis.apparent_mag, vis.solar_elongation_deg, vis.radar_snr_db),
-        }
-    }
-    res := act_observe_object(u, ag.id, obj_id, now_s)
-    if res.ok {
-        cur := universe_get_knowledge(u, ag.id, obj_id)
-        cur.sigma_km = max(0.08, cur.sigma_km * vis.sigma_reduction_factor)
-        cur.along_track_sigma_km = cur.sigma_km * 0.92
-        cur.cross_track_sigma_km = cur.sigma_km * 0.39
-        universe_set_knowledge(u, ag.id, cur)
-        res.summary = fmt.tprintf("[%v] %s (mag %.1f, elong %.0f deg)", vis.channel, res.summary, vis.apparent_mag, vis.solar_elongation_deg)
-    }
-    return res
-}
-
 // Classify an Unidentified_Object -> reveals true_kind and designation!
 act_classify_unidentified :: proc(u: ^Universe, agency_id: string, obj_id: u64, now_s: i64) -> Action_Result {
     obj, found := universe_find_object(u, obj_id)
@@ -1123,15 +1132,6 @@ act_mine_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, hours: f
 }
 
 // Momentum-conserving physical planetary defense kinetic strike using an owned spacecraft impactor!
-act_redirect_asteroid_physical :: proc(u: ^Universe, agency_id: string, impactor_id, ast_id: u64, rel_v_kms: f64, now_s: i64) -> Action_Result {
-    dres := apply_kinetic_deflection(u, agency_id, impactor_id, ast_id, rel_v_kms, now_s)
-    return Action_Result{
-        ok         = dres.ok,
-        dv_used_ms = dres.dv_applied_ms,
-        summary    = dres.summary,
-    }
-}
-
 // Mass-aware asteroid deflection (scales request by momentum physics; preserves legacy call signature).
 act_redirect_asteroid :: proc(u: ^Universe, agency_id: string, ast_id: u64, dv_ms: f64, now_s: i64) -> Action_Result {
     obj, found := universe_find_object(u, ast_id)
@@ -1249,6 +1249,7 @@ act_construct_station :: proc(u: ^Universe, agency_id, name: string, orbit: Kepl
         alive = true,
     }
     append(&u.objects, obj)
+        u.id_to_index[obj.id] = len(u.objects) - 1
     universe_set_knowledge(u, agency_id, Catalog_Entry{object_id = id, level = .Identified, sigma_km = 0.05, last_observed_s = now_s, observation_count = 1, catalogued = true, notes = "owned_station"})
     universe_push_event(u, now_s, .Station_Expanded, agency_id, id,
         fmt.tprintf("Orbital station constructed: %s", name),

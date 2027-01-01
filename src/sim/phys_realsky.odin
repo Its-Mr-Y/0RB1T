@@ -60,7 +60,9 @@ realsky_gp_to_kepler :: proc(
     mean_motion_rev_day, e, i_deg, lan_deg, argp_deg, ma_deg: f64,
     epoch_s: i64,
 ) -> (el: Kepler_Elements, ok: bool) {
-    if mean_motion_rev_day <= 0.0 || e < 0.0 || e >= 0.99 || math.is_nan(mean_motion_rev_day) || math.is_nan(e) {
+    if mean_motion_rev_day <= 0.0 || e < 0.0 || e >= 0.99 || math.is_nan(mean_motion_rev_day) || math.is_inf(mean_motion_rev_day, 0) || math.is_nan(e) || math.is_inf(e, 0) ||
+       math.is_nan(i_deg) || math.is_inf(i_deg, 0) || math.is_nan(lan_deg) || math.is_inf(lan_deg, 0) ||
+       math.is_nan(argp_deg) || math.is_inf(argp_deg, 0) || math.is_nan(ma_deg) || math.is_inf(ma_deg, 0) {
         return {}, false
     }
     mu := SOLAR_BODIES[.Earth].mu_km3_s2
@@ -106,8 +108,8 @@ realsky_propagate_state :: proc(obj: Real_Sky_Object, now_utc_s: i64) -> (pos_he
             v3_scale(h_hat, 240_000.0 * omega * math.cos(phase + 0.5)),
         )
         pos_helio_km = v3_add(l2_base, halo_off)
-        pos_rel_km = pos_helio_km
-        vel_rel_kms = v3_add(v3_scale(earth_v, 1.010034), halo_vel)
+        pos_rel_km = v3_add(v3_scale(r_hat, 1_500_000.0), halo_off)
+        vel_rel_kms = halo_vel
         return pos_helio_km, pos_rel_km, vel_rel_kms
     }
 

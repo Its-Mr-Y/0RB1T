@@ -30,7 +30,7 @@ export function renderNetworkView(workspace, ctx) {
         <span class="meta">${snap.agency.groundStations.length} DISHES</span>
       </div>
       <div class="pane-body">
-        <div class="sec-label"><span>GROUND TRACKING STATIONS</span><button class="btn sm signal" id="net-build-dsn" type="button">+ BUILD 70M DISH ($1.5M)</button></div>
+        <div class="sec-label"><span>GROUND TRACKING STATIONS</span><button class="btn sm signal" id="net-build-dsn" type="button">+ BUILD 70M DISH ($18M)</button></div>
         ${snap.agency.groundStations.map(gs => `
           <div class="ev-row">
             <div class="h">${escHtml(gs.name)} · ${gs.dishM.toFixed(0)}m Dish</div>
@@ -56,12 +56,14 @@ export function renderNetworkView(workspace, ctx) {
         <span class="meta">${mp.connected ? `SHARED: ${shared.state.status.toUpperCase()}` : "SOLO SANDBOX"}</span>
       </div>
       <div class="pane-body">
+        <div class="dim" style="font-size:11px;margin-bottom:8px;">SOLO SANDBOX: full time-warp &amp; NEXT OP · SHARED SKY 1:1 LIVE: real-time persistent universe, public relay tolls &amp; first-discovery callsigns.</div>
         ${!window.ORBIT_STANDALONE ? `
           <div class="shared-banner">
             <div class="kv-row" style="margin-bottom:6px;">
               <span><b>SHARED PERSISTENT SKY (PROXMOX 1:1 LIVE)</b></span>
-              <span class="v ${mp.connected ? "ok" : "dim"}">${mp.connected ? "CONNECTED" : "OFFLINE"}</span>
+              <span class="v ${mp.connected ? "ok" : "dim"}">${shared.state.status === "error" ? "UPLINK ERROR" : (mp.connected && shared.state.status === "live" ? "CONNECTED" : "OFFLINE")}</span>
             </div>
+            ${shared.state.status === "error" && shared.state.error ? `<div class="d crit" style="margin-bottom:6px;">Uplink poll failed: ${escHtml(shared.state.error)}</div>` : ""}
             <div class="toolbar" style="margin-bottom:6px;">
               <input class="search" id="mp-url" value="${escHtml(mp.url)}" placeholder="https://0rb1t.mr-y.dev">
               <input class="search" id="mp-cs" value="${escHtml(mp.callsign)}" placeholder="CALLSIGN" style="max-width:130px;">
@@ -102,7 +104,7 @@ export function renderNetworkView(workspace, ctx) {
   workspace.querySelector("#net-build-dsn").onclick = () => {
     const r = actions.dispatchAndRefresh({ cmd: "build_dsn" });
     if (r?.ok) { actions.playSignal(); actions.setPrompt(r.msg); }
-    else { actions.playAlert(); actions.setPrompt(r?.msg || "Need $1.5M to construct a 70m Deep Space dish."); }
+    else { actions.playAlert(); actions.setPrompt(r?.msg || "Need $18.0M to construct a 70m Deep Space dish."); }
   };
   workspace.querySelector("#net-sim-partner").onclick = () => {
     const r = actions.dispatchAndRefresh({ cmd: "simulate_partner_relay" });

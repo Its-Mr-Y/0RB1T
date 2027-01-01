@@ -516,12 +516,10 @@ session_traject_plan_json :: proc(s: ^Session, dest_key: string, probe_id: u64, 
 	if dest_key == "SLINGSHOT" {
 		sl := evaluate_slingshot_route(.Earth, .Mars, .Jupiter)
 		h_dir := plan_hohmann_transfer(.Sun, SOLAR_BODIES[.Earth].orbit.a_km, SOLAR_BODIES[.Jupiter].orbit.a_km)
-		dv1 := sl.assisted_dv_ms * 0.58
-		dv2 := sl.assisted_dv_ms * 0.42
 		tof := h_dir.transfer_time_s + sl.extra_days * DAY_S
 		fmt.sbprintf(&b,
-			`{{"ok":true,"mode":"SLINGSHOT","dest":"Jupiter","parent":"Sun","r1":%.1f,"r2":%.1f,"dv1":%.1f,"dv2":%.1f,"totalDv":%.1f,"tofS":%.0f,"savedDv":%.1f,"isLambert":false,"supportsAero":true,"aeroMinAlt":42.0,"aeroMaxAlt":88.0}}`,
-			SOLAR_BODIES[.Earth].orbit.a_km, SOLAR_BODIES[.Jupiter].orbit.a_km, dv1, dv2, sl.assisted_dv_ms, tof, sl.dv_saved_ms)
+			`{{"ok":true,"mode":"SLINGSHOT","dest":"Jupiter","parent":"Sun","r1":%.1f,"r2":%.1f,"dv1":%.1f,"dv2":0,"totalDv":%.1f,"tofS":%.0f,"departS":%d,"arriveS":%d,"savedDv":%.1f,"isLambert":false,"supportsAero":false,"aeroViable":false,"aeroMinAlt":0,"aeroMaxAlt":0}}`,
+			SOLAR_BODIES[.Earth].orbit.a_km, SOLAR_BODIES[.Jupiter].orbit.a_km, 0.0, sl.assisted_dv_ms, tof, s.u.now_s, s.u.now_s + i64(tof), sl.dv_saved_ms)
 		return strings.to_string(b)
 	}
 
@@ -565,8 +563,8 @@ session_traject_plan_json :: proc(s: ^Session, dest_key: string, probe_id: u64, 
 	}
 
 	fmt.sbprintf(&b,
-		`{{"ok":true,"mode":"STANDARD","dest":"%s","parent":"%s","r1":%.1f,"r2":%.1f,"dv1":%.1f,"dv2":%.1f,"totalDv":%.1f,"tofS":%.0f,"savedDv":0,"isLambert":%s,"supportsAero":%s,"aeroViable":%s,"aeroMinAlt":%.1f,"aeroMaxAlt":%.1f}}`,
-		body_id_key(dest), body_id_key(parent), r1, r2, dv1, dv2, total_dv, tof_s,
+		`{{"ok":true,"mode":"STANDARD","dest":"%s","parent":"%s","r1":%.1f,"r2":%.1f,"dv1":%.1f,"dv2":%.1f,"totalDv":%.1f,"tofS":%.0f,"departS":%d,"arriveS":%d,"savedDv":0,"isLambert":%s,"supportsAero":%s,"aeroViable":%s,"aeroMinAlt":%.1f,"aeroMaxAlt":%.1f}}`,
+		body_id_key(dest), body_id_key(parent), r1, r2, dv1, dv2, total_dv, tof_s, s.u.now_s, s.u.now_s + i64(tof_s),
 		is_lambert ? "true" : "false", supports_aero ? "true" : "false",
 		aero_viable ? "true" : "false", aero_min, aero_max)
 	return strings.to_string(b)
@@ -577,7 +575,7 @@ session_export_save_json :: proc(s: ^Session, allocator := context.allocator) ->
 	b: strings.Builder
 	strings.builder_init(&b, allocator)
 	fmt.sbprintf(&b,
-		`{{"schema":6,"version":"%s","seed":%d,"epoch":%d,"nowS":%d,"historicalCutoff":%d,"agencyId":"%s","funds":%d,"dailyBurn":%d,"scienceSold":%d,"oreRevenue":%d,"passiveRevenue":%d,"relayTollRev":%d,"deepDishes":%d,"shipyards":%d,"asteroidsCaptured":%d,"discoveries":%d,"firstGrantUsed":%s,"firstSatName":"%s","opsDone":%d,"sciSoldCnt":%d,"ctrClaimed":%d,"satsLaunched":%d,"staffFlight":%d,"staffComms":%d,"staffSpectra":%d,"staffProp":%d,"staffAutonomy":%d}}`,
+		`{{"schema":6,"version":"%s","seed":%d,"epoch":%d,"nowS":%d,"historicalCutoff":%d,"agencyId":"%s","funds":%d,"dailyBurn":%d,"scienceSold":%d,"oreRevenue":%d,"passiveRevenue":%d,"relayTollRev":%d,"deepDishes":%d,"shipyards":%d,"asteroidsCaptured":%d,"discoveries":%d,"firstGrantUsed":%s,"firstSatName":"%s","opsDone":%d,"sciSoldCnt":%d,"ctrClaimed":%d,"satsLaunched":%d,"nextOpId":%d,"nextScienceId":%d,"nextDecisionId":%d,"mObserve":%s,"mResearch":%s,"mContract":%s,"mLaunch":%s,"mProfitable":%s,"staffFlight":%d,"staffComms":%d,"staffSpectra":%d,"staffProp":%d,"staffAutonomy":%d}}`,
 		ORBIT_VERSION, s.u.seed, s.u.epoch_s, s.u.now_s, s.historical_cutoff_seq,
 		json_escape(s.ag.id), s.ag.funds_usd, s.ag.daily_burn_usd, s.ag.science_sold_usd,
 		s.ag.ore_revenue_usd, s.ag.passive_revenue_usd, s.ag.relay_toll_revenue_usd,
@@ -585,12 +583,17 @@ session_export_save_json :: proc(s: ^Session, allocator := context.allocator) ->
 		s.progress.first_launch_grant_used ? "true" : "false", json_escape(s.progress.first_sat_name),
 		s.progress.stats.ops_done, s.progress.stats.science_sold_count,
 		s.progress.stats.contracts_claimed, s.progress.stats.sats_launched,
+		s.next_op_id, s.next_science_id, s.next_decision_id,
+		s.progress.milestones.observe ? "true" : "false", s.progress.milestones.research ? "true" : "false",
+		s.progress.milestones.contract ? "true" : "false", s.progress.milestones.launch_sat ? "true" : "false", s.progress.milestones.profitable ? "true" : "false",
 		s.ag.staff[.Flight_Dynamics], s.ag.staff[.Deep_Space_Comms], s.ag.staff[.Spectroscopy],
 		s.ag.staff[.Propulsion_Eng], s.ag.staff[.Autonomy_AI])
 	return strings.to_string(b)
 }
 
 session_import_save_json :: proc(s: ^Session, raw: string) -> bool {
+	schema_i, ok_schema := json_extract_i64(raw, "schema")
+	if !ok_schema || schema_i != 6 { return false }
 	seed_i, ok_seed := json_extract_i64(raw, "seed")
 	now_i, ok_now   := json_extract_i64(raw, "nowS")
 	if !ok_seed || !ok_now || now_i <= 0 { return false }
@@ -604,7 +607,7 @@ session_import_save_json :: proc(s: ^Session, raw: string) -> bool {
 		session_set_callsign(s, aid)
 	}
 	if v, ok := json_extract_i64(raw, "historicalCutoff"); ok  { s.historical_cutoff_seq = u64(max(i64(0), v)) }
-	if v, ok := json_extract_i64(raw, "funds"); ok             { s.ag.funds_usd = v }
+	if v, ok := json_extract_i64(raw, "funds"); ok { s.ag.funds_usd = clamp(v, i64(0), i64(1_000_000_000_000)) }
 	if v, ok := json_extract_i64(raw, "dailyBurn"); ok         { s.ag.daily_burn_usd = v }
 	if v, ok := json_extract_i64(raw, "scienceSold"); ok       { s.ag.science_sold_usd = v }
 	if v, ok := json_extract_i64(raw, "oreRevenue"); ok        { s.ag.ore_revenue_usd = v }
@@ -623,6 +626,14 @@ session_import_save_json :: proc(s: ^Session, raw: string) -> bool {
 	if v, ok := json_extract_i64(raw, "sciSoldCnt"); ok    { s.progress.stats.science_sold_count = int(v) }
 	if v, ok := json_extract_i64(raw, "ctrClaimed"); ok    { s.progress.stats.contracts_claimed = int(v) }
 	if v, ok := json_extract_i64(raw, "satsLaunched"); ok  { s.progress.stats.sats_launched = int(v) }
+	if v, ok := json_extract_i64(raw, "nextOpId"); ok { s.next_op_id = u64(max(i64(1), v)) }
+	if v, ok := json_extract_i64(raw, "nextScienceId"); ok { s.next_science_id = u64(max(i64(1), v)) }
+	if v, ok := json_extract_i64(raw, "nextDecisionId"); ok { s.next_decision_id = u64(max(i64(1), v)) }
+	if v, ok := json_extract_bool(raw, "mObserve"); ok { s.progress.milestones.observe = v }
+	if v, ok := json_extract_bool(raw, "mResearch"); ok { s.progress.milestones.research = v }
+	if v, ok := json_extract_bool(raw, "mContract"); ok { s.progress.milestones.contract = v }
+	if v, ok := json_extract_bool(raw, "mLaunch"); ok { s.progress.milestones.launch_sat = v }
+	if v, ok := json_extract_bool(raw, "mProfitable"); ok { s.progress.milestones.profitable = v }
 	if v, ok := json_extract_i64(raw, "staffFlight"); ok   { s.ag.staff[.Flight_Dynamics] = int(v) }
 	if v, ok := json_extract_i64(raw, "staffComms"); ok    { s.ag.staff[.Deep_Space_Comms] = int(v) }
 	if v, ok := json_extract_i64(raw, "staffSpectra"); ok  { s.ag.staff[.Spectroscopy] = int(v) }
@@ -655,7 +666,8 @@ session_dispatch_json :: proc(s: ^Session, cmd_json: string, allocator := contex
 		return session_export_save_json(s, allocator)
 	case "import_save":
 		ok := session_import_save_json(s, cmd_json)
-		return fmt.aprintf(`{{"ok":%s,"rev":%d}}`, ok ? "true" : "false", s.state_rev, allocator = allocator)
+		if !ok { return strings.clone(`{"ok":false,"error":"Unsupported save schema version or invalid save fields."}`, allocator) }
+		return fmt.aprintf(`{{"ok":true,"rev":%d}}`, s.state_rev, allocator = allocator)
 	case "reset":
 		seed_i, has_s := json_extract_i64(cmd_json, "seed")
 		now_i, _ := json_extract_i64(cmd_json, "nowS")
@@ -757,6 +769,8 @@ session_dispatch_json :: proc(s: ^Session, cmd_json: string, allocator := contex
 
 		if ckind == "SAFE_RECOVER" {
 			if prb, ok_p := session_find_object(s, u64(max(i64(0), pid))); ok_p && prb.alive {
+				if prb.max_rad_dose_krad > 0 && prb.rad_dose_krad >= prb.max_rad_dose_krad { return strings.clone(`{"ok":false,"error":"Radiation dose remains above the safe recovery limit."}`, allocator) }
+				if prb.battery_cap_wh > 0 && prb.battery_wh <= 0 { return strings.clone(`{"ok":false,"error":"Battery depleted; recovery requires available charge."}`, allocator) }
 				prb.in_safe_mode = false
 				prb.rad_fault = false
 				if prb.battery_cap_wh > 0 { prb.battery_wh = max(prb.battery_wh, prb.battery_cap_wh * 0.45) }
@@ -772,6 +786,8 @@ session_dispatch_json :: proc(s: ^Session, cmd_json: string, allocator := contex
 			return fmt.aprintf(`{{"ok":%s,"transferId":%d,"rev":%d,"msg":"%s"}}`, ok_t ? "true" : "false", tr_id, s.state_rev, json_escape(msg), allocator = allocator)
 		}
 
+		valid_kind := ckind == "TRANSFER" || ckind == "MCC" || ckind == "EVADE" || ckind == "TOGGLE_RELAY"
+		if !valid_kind { return strings.clone(`{"ok":false,"error":"Unknown command kind"}`, allocator) }
 		k: Command_Kind = .Schedule_Transfer
 		switch ckind {
 		case "TRANSFER":     k = .Schedule_Transfer

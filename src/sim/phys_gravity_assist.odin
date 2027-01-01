@@ -133,7 +133,7 @@ plan_gravity_assist :: proc(
             if v3_len(axis) < 1e-9 {
                 axis = Vec3{0, 0, 1}
             } else {
-                axis = v3_norm(orb_normal)
+                axis = v3_norm(axis)
             }
         } else {
             axis = v3_norm(axis)

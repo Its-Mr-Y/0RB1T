@@ -5,6 +5,15 @@
 import { AU_KM, BODY_INDEX, BODY_ORDER } from "./wasm_core.js";
 
 const STAR_COUNT = 420;
+const ORBIT_SAMPLES = 64;
+const UNIT_CIRCLE = new Float32Array((ORBIT_SAMPLES + 1) * 2);
+for (let k = 0; k <= ORBIT_SAMPLES; k++) { const a = k / ORBIT_SAMPLES * Math.PI * 2; UNIT_CIRCLE[k * 2] = Math.cos(a); UNIT_CIRCLE[k * 2 + 1] = Math.sin(a); }
+const PROJ = { x: 0, y: 0, z: 0, scale: 0 };
+const BODY_DRAWS = [];
+const LABEL_BOXES = [];
+const orbitCache = new Map();
+const completionSeen = new Map();
+const completionPulses = new Map();
 const STAR_X = new Float32Array(STAR_COUNT);
 const STAR_Y = new Float32Array(STAR_COUNT);
 const STAR_Z = new Float32Array(STAR_COUNT);
@@ -69,8 +78,6 @@ export function createCamera(preset = "Earth_LEO") {
     localOnly: p.localOnly,
     hits: [],
     realHits: [],
-    lastScaleKmPerPx: 100,
-    lastOptics: null,
   };
 }
 
@@ -162,7 +169,7 @@ function drawPlanet(ctx, x, y, rPx, bodyId, pal) {
   ctx.beginPath();
   ctx.arc(x, y, rPx, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = "rgba(255,255,255,0.22)";
+  ctx.strokeStyle = pal.bodyStroke || pal.ink;
   ctx.lineWidth = 1;
   ctx.stroke();
 
@@ -264,21 +271,27 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
 
   const focal = (Math.min(w, h) * 0.5) / Math.tan((22 * Math.PI) / 180);
   const nearClip = Math.max(0.001, cam.distKm * 0.002);
-  cam.lastScaleKmPerPx = cam.distKm / focal;
-
   function projectHelio(hx, hy, hz) {
     const dx = hx - pivX - coX;
     const dy = hy - pivY - coY;
     const dz = hz - pivZ - coZ;
     const cz = dx * fx + dy * fy + dz * fz;
-    if (cz <= nearClip) return null;
+    if (cz <= nearClip) return false;
     const inv = focal / cz;
-    return {
-      x: halfW + (dx * rx + dy * ry + dz * rz) * inv,
-      y: halfH - (dx * ux + dy * uy + dz * uz) * inv,
-      z: cz,
-      scale: inv,
-    };
+    PROJ.x = halfW + (dx * rx + dy * ry + dz * rz) * inv;
+    PROJ.y = halfH - (dx * ux + dy * uy + dz * uz) * inv;
+    PROJ.z = cz; PROJ.scale = inv;
+    return true;
+  }
+
+  function drawProjectedCurve(curve, stride = 3) {
+    if (!curve) return;
+    ctx.beginPath(); let started = false;
+    for (let i = 0; i < curve.length; i += stride) {
+      if (!projectHelio(curve[i], curve[i + 1], curve[i + 2])) { started = false; continue; }
+      if (!started) { ctx.moveTo(PROJ.x, PROJ.y); started = true; } else ctx.lineTo(PROJ.x, PROJ.y);
+    }
+    ctx.stroke();
   }
 
   // 1. Starfield
@@ -320,11 +333,10 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
         if (aKm <= 0) continue;
         ctx.beginPath();
         let started = false;
-        for (let k = 0; k <= 64; k++) {
-          const ang = (k / 64) * Math.PI * 2;
-          const p = projectHelio(Math.cos(ang) * aKm, Math.sin(ang) * aKm, 0);
+        for (let k = 0; k <= ORBIT_SAMPLES; k++) {
+          const p = projectHelio(UNIT_CIRCLE[k * 2] * aKm, UNIT_CIRCLE[k * 2 + 1] * aKm, 0);
           if (!p) { started = false; continue; }
-          if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
+          if (!started) { ctx.moveTo(PROJ.x, PROJ.y); started = true; } else ctx.lineTo(PROJ.x, PROJ.y);
         }
         ctx.stroke();
       }
@@ -333,20 +345,15 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
     // Selected simulation object orbit + covariance search arc
     const selObj = !rsOnly && selectedObjId != null ? core.getObjectById(selectedObjId) : null;
     if (selObj && selObj.alive) {
-      const curve = core.sampleObjectOrbit(selObj.idx, simNowS, 120);
+      const curveKey = `sim:${selectedObjId}:${selObj.idx}:${simNowS}`;
+      let curve = orbitCache.get(curveKey);
+      if (!curve) { curve = core.sampleObjectOrbit(selObj.idx, simNowS, 120); if (curve) { orbitCache.clear(); orbitCache.set(curveKey, curve); } }
       if (curve) {
         ctx.save();
         ctx.strokeStyle = selObj.own === snap.agency.id ? pal.ok : pal.signal;
         ctx.lineWidth = 1.35;
         ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        let started = false;
-        for (let i = 0; i < curve.length; i += 3) {
-          const p = projectHelio(curve[i], curve[i + 1], curve[i + 2]);
-          if (!p) { started = false; continue; }
-          if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
-        }
-        ctx.stroke();
+        drawProjectedCurve(curve);
         ctx.restore();
       }
 
@@ -356,14 +363,7 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
           ctx.save();
           ctx.strokeStyle = `rgba(${pal.signalRgb},0.72)`;
           ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          let started = false;
-          for (let i = 0; i < arc.length; i += 3) {
-            const p = projectHelio(arc[i], arc[i + 1], arc[i + 2]);
-            if (!p) { started = false; continue; }
-            if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
-          }
-          ctx.stroke();
+          drawProjectedCurve(arc);
           ctx.restore();
         }
       }
@@ -372,52 +372,97 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
     // Selected Real-World Sky object orbit
     const selReal = rsActive && selectedRealId ? core.getRealSkyById(selectedRealId) : null;
     if (selReal) {
-      const rCurve = core.sampleRealSkyOrbit(selReal.idx, simNowS, nowUtcS, 120);
+      const curveKey = `real:${selectedRealId}:${selReal.idx}:${simNowS}`;
+      let rCurve = orbitCache.get(curveKey);
+      if (!rCurve) { rCurve = core.sampleRealSkyOrbit(selReal.idx, simNowS, nowUtcS, 120); if (rCurve) { orbitCache.clear(); orbitCache.set(curveKey, rCurve); } }
       if (rCurve) {
         ctx.save();
         ctx.strokeStyle = "#6fd4ff";
         ctx.lineWidth = 1.45;
         ctx.setLineDash([6, 3]);
-        ctx.beginPath();
-        let started = false;
-        for (let i = 0; i < rCurve.length; i += 3) {
-          const p = projectHelio(rCurve[i], rCurve[i + 1], rCurve[i + 2]);
-          if (!p) { started = false; continue; }
-          if (!started) { ctx.moveTo(p.x, p.y); started = true; } else ctx.lineTo(p.x, p.y);
-        }
-        ctx.stroke();
+        drawProjectedCurve(rCurve);
         ctx.restore();
       }
     }
   }
 
   // 4. Planets & natural bodies (depth-sorted)
-  const bodyDraws = [];
+  const bodyDraws = BODY_DRAWS;
+  bodyDraws.length = 0;
+  cam._bodyHits = cam._bodyHits || []; cam._bodyHits.length = 0;
   for (let i = 0; i < BODY_ORDER.length; i++) {
     const bid = BODY_ORDER[i];
     const b = bodies[bid];
     if (!b) continue;
     if (cam.localOnly && bid !== cam.centerBody && b.parent !== cam.centerBody) continue;
-    const p = projectHelio(bodyPos[i * 3], bodyPos[i * 3 + 1], bodyPos[i * 3 + 2]);
-    if (!p) continue;
-    const rPx = Math.max(bid === "Sun" ? 6 : (b.isMoon ? 2.5 : 4), Math.min(w * 0.42, b.r * p.scale));
-    bodyDraws.push({ bid, b, p, rPx });
+    if (!projectHelio(bodyPos[i * 3], bodyPos[i * 3 + 1], bodyPos[i * 3 + 2])) continue;
+    const rPx = Math.max(bid === "Sun" ? 6 : (b.isMoon ? 2.5 : 4), Math.min(w * 0.42, b.r * PROJ.scale));
+    if (PROJ.x + rPx < 0 || PROJ.x - rPx > w || PROJ.y + rPx < 0 || PROJ.y - rPx > h) continue;
+    const di = bodyDraws.length, d = bodyDraws[di] || (bodyDraws[di] = {});
+    d.bid = bid; d.b = b; d.x = PROJ.x; d.y = PROJ.y; d.z = PROJ.z; d.rPx = rPx;
   }
-  bodyDraws.sort((a, b) => b.p.z - a.p.z);
+  bodyDraws.sort((a, b) => b.z - a.z);
+  const sunVisible = projectHelio(bodyPos[BODY_INDEX.Sun * 3], bodyPos[BODY_INDEX.Sun * 3 + 1], bodyPos[BODY_INDEX.Sun * 3 + 2]);
+  const sunX = sunVisible ? PROJ.x : halfW, sunY = sunVisible ? PROJ.y : halfH;
+  const bgHex = String(pal.bg || "#0a0c0d").match(/[0-9a-f]{6}/i)?.[0] || "0a0c0d";
+  const bgLum = (Number.parseInt(bgHex.slice(0, 2), 16) * 0.2126 + Number.parseInt(bgHex.slice(2, 4), 16) * 0.7152 + Number.parseInt(bgHex.slice(4, 6), 16) * 0.0722) / 255;
+  const shadowFill = pal.shadowFill || (bgLum > 0.55 ? "rgba(18,24,28,0.13)" : "rgba(2,6,10,0.25)");
+  const inkDimHex = String(pal.inkDim || "#828c96").replace("#", "");
+  const shadowStroke = pal.shadowStroke || (bgLum > 0.55 ? "rgba(35,42,46,0.34)" : `rgba(${Number.parseInt(inkDimHex.slice(0, 2), 16)},${Number.parseInt(inkDimHex.slice(2, 4), 16)},${Number.parseInt(inkDimHex.slice(4, 6), 16)},0.32)`);
+  const labelBoxes = LABEL_BOXES; labelBoxes.length = 0;
   for (const d of bodyDraws) {
-    drawPlanet(ctx, d.p.x, d.p.y, d.rPx, d.bid, pal);
+    if (sunVisible && d.bid !== "Sun" && d.rPx >= 3) {
+      const vx = d.x - sunX, vy = d.y - sunY, vl = Math.hypot(vx, vy) || 1;
+      const ex = d.x + vx / vl * Math.max(18, d.rPx * 5), ey = d.y + vy / vl * Math.max(18, d.rPx * 5);
+      ctx.fillStyle = shadowFill;
+      ctx.strokeStyle = shadowStroke;
+      ctx.beginPath(); ctx.moveTo(d.x - vy / vl * d.rPx, d.y + vx / vl * d.rPx);
+      ctx.lineTo(d.x + vy / vl * d.rPx, d.y - vx / vl * d.rPx); ctx.lineTo(ex, ey); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
+    drawPlanet(ctx, d.x, d.y, d.rPx, d.bid, pal);
+    if (!cam._bodyHits) cam._bodyHits = [];
+    const bh = cam._bodyHits[cam._bodyHits.length] || (cam._bodyHits[cam._bodyHits.length] = {});
+    bh.x = d.x; bh.y = d.y; bh.id = d.bid; bh.prio = 4;
     if (d.rPx < w * 0.25) {
       ctx.fillStyle = pal.inkMid;
       ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
-      ctx.fillText(d.b.name.toUpperCase(), d.p.x + d.rPx + 6, d.p.y + 3);
+      const label = d.b.name.toUpperCase(); const lx = d.x + d.rPx + 6, ly = d.y + 3;
+      const tw = ctx.measureText(label).width; const box = [lx, ly - 10, lx + tw, ly + 3];
+      if (!labelBoxes.some(b => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) { ctx.fillText(label, lx, ly); labelBoxes.push(box); }
     }
   }
 
   // 5. Simulated Solar System objects (1,540–1,900+ bodies from flat WASM Float64Array)
   cam.hits.length = 0;
   cam.realHits.length = 0;
-  const activeOps = (snap.operations || []).filter(op => !op.completed);
-  const opByObj = new Map(activeOps.map(op => [op.objId, op]));
+  cam._bodyHits.length = bodyDraws.length;
+  const operations = snap.operations || [];
+  if (cam._operationsRef !== operations) {
+    cam._operationsRef = operations; cam._opByObj = new Map();
+    for (const op of operations) if (!op.completed) cam._opByObj.set(op.objId, op);
+  }
+  const opByObj = cam._opByObj;
+  const wallNow = performance.now();
+  for (const op of operations) {
+    const oid = op.id ?? `${op.objId}:${op.startS}`;
+    const was = completionSeen.get(oid);
+    if (op.completed && !was) completionPulses.set(oid, { objId: op.objId, at: wallNow });
+    completionSeen.set(oid, !!op.completed);
+  }
+  for (const result of snap.recentResults || []) {
+    if (!result || !(result.completed || result.ok || result.status === "completed")) continue;
+    const oid = result.id ?? result.opId ?? result.operationId;
+    const objId = result.objId ?? result.targetId;
+    if (oid != null && objId != null && !completionSeen.has(oid)) {
+      completionSeen.set(oid, true); completionPulses.set(oid, { objId, at: wallNow });
+    }
+  }
+  for (const result of snap.lastOpResults || []) {
+    const oid = result?.id, objId = result?.objId;
+    if (oid != null && objId != null && !completionSeen.has(oid)) {
+      completionSeen.set(oid, true); completionPulses.set(oid, { objId, at: wallNow });
+    }
+  }
   let selScreen = null;
   let selObjMeta = null;
 
@@ -428,8 +473,9 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
       if (!o.alive) continue;
       if (cam.localOnly && o.parent !== cam.centerBody && o.id !== selectedObjId) continue;
 
-      const p = projectHelio(objPos[i * 3], objPos[i * 3 + 1], objPos[i * 3 + 2]);
-      if (!p || p.x < -20 || p.x > w + 20 || p.y < -20 || p.y > h + 20) continue;
+      if (!projectHelio(objPos[i * 3], objPos[i * 3 + 1], objPos[i * 3 + 2])) continue;
+      if (PROJ.x < -20 || PROJ.x > w + 20 || PROJ.y < -20 || PROJ.y > h + 20) continue;
+      const px = PROJ.x, py = PROJ.y;
 
       const isMine = o.own === snap.agency.id;
       const isSel = o.id === selectedObjId;
@@ -445,62 +491,76 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
       else { ctx.fillStyle = pal.satFill; sz = 2.3; }
 
       if (isMine && o.kind === "STN") {
-        ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+        ctx.fillRect(px - 3, py - 3, 6, 6);
       } else if (isUnid || o.e >= 1) {
         ctx.beginPath();
-        ctx.moveTo(p.x, p.y - sz); ctx.lineTo(p.x + sz, p.y);
-        ctx.lineTo(p.x, p.y + sz); ctx.lineTo(p.x - sz, p.y);
+        ctx.moveTo(px, py - sz); ctx.lineTo(px + sz, py);
+        ctx.lineTo(px, py + sz); ctx.lineTo(px - sz, py);
         ctx.closePath();
         ctx.fill();
       } else {
-        ctx.fillRect(p.x - sz * 0.5, p.y - sz * 0.5, sz, sz);
+        ctx.fillRect(px - sz * 0.5, py - sz * 0.5, sz, sz);
       }
 
+      for (const [pulseId, pulse] of completionPulses) {
+        const age = wallNow - pulse.at;
+        if (age >= 2500) { completionPulses.delete(pulseId); continue; }
+        if (pulse.objId === o.id) {
+          const t = age / 2500; ctx.save(); ctx.strokeStyle = `rgba(${pal.okRgb},${(1 - t) * 0.85})`;
+          ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(px, py, 7 + t * 24, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+        }
+      }
       // Live active-operation beam + radial progress ring
       if (op) {
         const pct = clamp((snap.nowS - op.startS) / Math.max(1, op.durationS), 0.05, 1);
-        const eIdx = BODY_INDEX.Earth * 3;
-        const ep = projectHelio(bodyPos[eIdx], bodyPos[eIdx + 1], bodyPos[eIdx + 2]);
+        let epx, epy, ep;
+        const craftId = op.probeId ?? op.craftId ?? op.executorId ?? op.actorId;
+        const craft = craftId != null ? core.getObjectById(craftId) : null;
+        if (craft && craft.alive && craft.kind !== "STN" && craft.idx < frame.objCount) ep = projectHelio(objPos[craft.idx * 3], objPos[craft.idx * 3 + 1], objPos[craft.idx * 3 + 2]);
+        else { const eIdx = BODY_INDEX.Earth * 3; ep = projectHelio(bodyPos[eIdx], bodyPos[eIdx + 1], bodyPos[eIdx + 2]); }
+        epx = PROJ.x; epy = PROJ.y;
         if (ep) {
           ctx.save();
           ctx.strokeStyle = `rgba(${pal.signalRgb},0.55)`;
           ctx.lineWidth = 1.25;
           ctx.setLineDash([4, 3]);
           ctx.beginPath();
-          ctx.moveTo(ep.x, ep.y);
-          ctx.lineTo(p.x, p.y);
+          ctx.moveTo(epx, epy);
+          ctx.lineTo(px, py);
           ctx.stroke();
           ctx.restore();
         }
         ctx.strokeStyle = pal.signal;
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 10, -Math.PI * 0.5, -Math.PI * 0.5 + pct * Math.PI * 2);
+        ctx.arc(px, py, 10, -Math.PI * 0.5, -Math.PI * 0.5 + pct * Math.PI * 2);
         ctx.stroke();
       }
 
       if (isMine || isSel || o.e >= 1) {
-        cam.hits.push({ x: p.x, y: p.y, id: o.id, prio: isSel ? 3 : 2 });
+        const hitIndex = cam.hits.length; const hit = cam.hits[hitIndex] || (cam.hits[hitIndex] = {});
+        hit.x = px; hit.y = py; hit.id = o.id; hit.prio = isSel ? 3 : 2;
       } else {
-        cam.hits.push({ x: p.x, y: p.y, id: o.id, prio: 1 });
+        const hitIndex = cam.hits.length; const hit = cam.hits[hitIndex] || (cam.hits[hitIndex] = {});
+        hit.x = px; hit.y = py; hit.id = o.id; hit.prio = 1;
       }
-      if (isSel) { selScreen = p; selObjMeta = o; }
+      if (isSel) { selScreen = { x: px, y: py }; selObjMeta = o; }
     }
   }
 
   // 6. Selected object RF telemetry beam & reticle badge (powered directly by Odin WASM optics!)
   if (selScreen && selObjMeta) {
     const optics = core.evalObjectOptics(selObjMeta.idx, simNowS);
-    cam.lastOptics = optics;
     if (optics) {
       const lp = projectHelio(optics.linkTarget[0], optics.linkTarget[1], optics.linkTarget[2]);
+      const lpx = PROJ.x, lpy = PROJ.y;
       if (lp) {
         ctx.save();
         ctx.strokeStyle = optics.linkOk ? (optics.viaRelay ? pal.ok : `rgba(${pal.okRgb},0.45)`) : `rgba(${pal.signalRgb},0.35)`;
         ctx.lineWidth = 1.1;
         ctx.setLineDash(optics.linkOk ? [3, 3] : [2, 5]);
         ctx.beginPath();
-        ctx.moveTo(lp.x, lp.y);
+        ctx.moveTo(lpx, lpy);
         ctx.lineTo(selScreen.x, selScreen.y);
         ctx.stroke();
         ctx.restore();
@@ -518,8 +578,9 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
       const ro = rObjs[i];
       if (cam.localOnly && ro.parent !== cam.centerBody && ro.id !== selectedRealId) continue;
       const ri = i * 6;
-      const p = projectHelio(realPos[ri], realPos[ri + 1], realPos[ri + 2]);
-      if (!p || p.x < -20 || p.x > w + 20 || p.y < -20 || p.y > h + 20) continue;
+      if (!projectHelio(realPos[ri], realPos[ri + 1], realPos[ri + 2])) continue;
+      const px = PROJ.x, py = PROJ.y;
+      if (px < -20 || px > w + 20 || py < -20 || py > h + 20) continue;
 
       const isSel = ro.id === selectedRealId;
       const col = ro.pha ? pal.signal : "#6fd4ff";
@@ -527,18 +588,26 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
       ctx.fillStyle = col;
       ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.moveTo(p.x, p.y - 4.5); ctx.lineTo(p.x + 4.5, p.y);
-      ctx.lineTo(p.x, p.y + 4.5); ctx.lineTo(p.x - 4.5, p.y);
+      ctx.moveTo(px, py - 4.5); ctx.lineTo(px + 4.5, py);
+      ctx.lineTo(px, py + 4.5); ctx.lineTo(px - 4.5, py);
       ctx.closePath();
       ctx.stroke();
       if (isSel || ro.id === "NORAD-25544" || ro.id === "NORAD-50463" || ro.id === "JPL-99942") {
         ctx.fill();
-        drawReticleBadge(ctx, p.x, p.y, `REAL · ${ro.name}`, col, pal);
+        drawReticleBadge(ctx, px, py, `REAL · ${ro.name}`, col, pal);
       }
-      cam.realHits.push({ x: p.x, y: p.y, id: ro.id });
+      const hi = cam.realHits.length; const hit = cam.realHits[hi] || (cam.realHits[hi] = {});
+      hit.x = px; hit.y = py; hit.id = ro.id;
     }
   }
 
+  if (cam._hoverTarget) {
+    const t = cam._hoverTarget; ctx.save(); ctx.strokeStyle = `rgba(${pal.okRgb},0.72)`; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(t.x, t.y, 10, 0, Math.PI * 2); ctx.stroke();
+    ctx.font = '10px ui-monospace, "Cascadia Mono", Consolas, monospace';
+    const label = String(t.name || t.id); ctx.fillStyle = pal.badgeBg; ctx.fillRect(t.x + 12, t.y - 17, ctx.measureText(label).width + 10, 16);
+    ctx.fillStyle = pal.ink; ctx.fillText(label, t.x + 17, t.y - 6); ctx.restore();
+  }
   ctx.restore();
 }
 
@@ -546,83 +615,68 @@ export function bindViewportControls(canvas, cam, callbacks = {}) {
   if (!canvas || canvas._orbitBound) return;
   canvas._orbitBound = true;
 
-  let dragging = false, moved = false, lastX = 0, lastY = 0;
-  let lastTapMs = 0, pinchDist = 0;
+  let dragging = false, moved = false, wasPinching = false, pinchCooldown = 0, lastX = 0, lastY = 0;
+  let lastTapMs = 0, lastTapX = 0, lastTapY = 0, pinchDist = 0;
   const pointers = new Map();
 
-  function pickAt(clientX, clientY, isDouble) {
-    const rect = canvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
-
-    // Prefer Real-World Sky hits if close
-    let bestReal = null, bestRealD = 18;
-    for (const h of cam.realHits) {
-      const d = Math.hypot(h.x - x, h.y - y);
-      if (d < bestRealD) { bestRealD = d; bestReal = h; }
+  function nearest(x, y, radius = 22) {
+    let best = null, bestScore = radius;
+    const groups = [cam._bodyHits || [], cam.hits || [], cam.realHits || []];
+    for (let g = 0; g < groups.length; g++) for (const h of groups[g]) {
+      const d = Math.hypot(h.x - x, h.y - y); const score = d - (h.prio || 1) * 1.5;
+      if (d <= radius && score < bestScore) { bestScore = score; best = { hit: h, group: g }; }
     }
-    if (bestReal) {
-      if (isDouble && callbacks.onFocusReal) callbacks.onFocusReal(bestReal.id);
-      else if (callbacks.onSelectReal) callbacks.onSelectReal(bestReal.id);
+    return best;
+  }
+  function pickAt(clientX, clientY, isDouble) {
+    const rect = canvas.getBoundingClientRect(), x = clientX - rect.left, y = clientY - rect.top;
+    const target = nearest(x, y, 22); if (!target) return;
+    const h = target.hit;
+    if (target.group === 0) {
+      if (callbacks.onSelectBody) callbacks.onSelectBody(h.id, isDouble);
+      else { cam.centerBody = h.id; cam.focusObjId = null; cam.focusRealId = null; cam.panKm = [0, 0, 0]; cam.localOnly = h.id !== "Sun"; }
       return;
     }
-
-    let best = null, bestScore = 22;
-    for (const h of cam.hits) {
-      const d = Math.hypot(h.x - x, h.y - y);
-      const adj = d - (h.prio || 1) * 1.5;
-      if (d < 22 && adj < bestScore) { bestScore = adj; best = h; }
-    }
-    if (best) {
-      if (isDouble && callbacks.onFocus) callbacks.onFocus(best.id);
-      else if (callbacks.onSelect) callbacks.onSelect(best.id);
-    }
+    if (target.group === 2) {
+      if (isDouble && callbacks.onFocusReal) callbacks.onFocusReal(h.id);
+      else if (callbacks.onSelectReal) callbacks.onSelectReal(h.id);
+    } else if (isDouble && callbacks.onFocus) callbacks.onFocus(h.id);
+    else if (callbacks.onSelect) callbacks.onSelect(h.id);
   }
-
+  function hover(ev) {
+    if (pointers.size) return;
+    const r = canvas.getBoundingClientRect(), t = nearest(ev.clientX - r.left, ev.clientY - r.top);
+    canvas.style.cursor = t ? "pointer" : "";
+    cam._hoverTarget = t ? { ...t.hit, x: t.hit.x, y: t.hit.y, name: t.hit.name || t.hit.id } : null;
+    if (callbacks.onHover) callbacks.onHover(t?.hit || null, ev.clientX - r.left, ev.clientY - r.top);
+  }
   canvas.addEventListener("pointerdown", ev => {
     canvas.setPointerCapture?.(ev.pointerId);
     pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    if (pointers.size === 1) {
-      dragging = true; moved = false;
-      lastX = ev.clientX; lastY = ev.clientY;
-    } else if (pointers.size === 2) {
-      const pts = [...pointers.values()];
-      pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-    }
+    if (pointers.size === 1) { dragging = true; moved = false; wasPinching = false; lastX = ev.clientX; lastY = ev.clientY; }
+    else if (pointers.size === 2) { wasPinching = true; moved = true; const pts = [...pointers.values()]; pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); }
   });
-
   canvas.addEventListener("pointermove", ev => {
-    if (!pointers.has(ev.pointerId)) return;
+    if (!pointers.has(ev.pointerId)) { hover(ev); return; }
     pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-    if (pointers.size === 2) {
-      const pts = [...pointers.values()];
-      const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-      if (pinchDist > 4 && d > 4) {
-        zoomByFactor(cam, pinchDist / d);
-        pinchDist = d;
-        moved = true;
-      }
-      return;
-    }
+    if (pointers.size === 2) { const pts = [...pointers.values()], d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y); if (pinchDist > 4 && d > 4) { zoomByFactor(cam, pinchDist / d); pinchDist = d; moved = true; } return; }
     if (!dragging) return;
-    const dx = ev.clientX - lastX, dy = ev.clientY - lastY;
-    if (Math.hypot(dx, dy) > 3) moved = true;
-    lastX = ev.clientX; lastY = ev.clientY;
-    cam.yaw -= dx * 0.0075;
-    cam.pitch = clamp(cam.pitch + dy * 0.0075, -1.48, 1.48);
+    const dx = ev.clientX - lastX, dy = ev.clientY - lastY; if (Math.hypot(dx, dy) > 3) moved = true;
+    lastX = ev.clientX; lastY = ev.clientY; cam.yaw -= dx * 0.0075; cam.pitch = clamp(cam.pitch + dy * 0.0075, -1.48, 1.48);
   });
-
+  canvas.addEventListener("pointerleave", () => { canvas.style.cursor = ""; cam._hoverTarget = null; if (callbacks.onHover) callbacks.onHover(null); });
   const endPointer = ev => {
+    const normal = ev.type === "pointerup";
     pointers.delete(ev.pointerId);
+    if (wasPinching) pinchCooldown = performance.now() + 350;
     if (pointers.size < 2) pinchDist = 0;
     if (pointers.size === 0) {
-      if (dragging && !moved) {
-        const now = performance.now();
-        const isDouble = (now - lastTapMs) < 320;
-        lastTapMs = now;
-        pickAt(ev.clientX, ev.clientY, isDouble);
+      if (normal && dragging && !moved && !wasPinching && performance.now() >= pinchCooldown) {
+        const now = performance.now(), rect = canvas.getBoundingClientRect(), x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+        const isDouble = now - lastTapMs < 320 && Math.hypot(x - lastTapX, y - lastTapY) <= 16;
+        lastTapMs = now; lastTapX = x; lastTapY = y; pickAt(ev.clientX, ev.clientY, isDouble);
       }
-      dragging = false;
+      dragging = false; wasPinching = false;
     }
   };
   canvas.addEventListener("pointerup", endPointer);

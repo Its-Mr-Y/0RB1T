@@ -18,6 +18,8 @@ import sim "../sim"
 
 MAX_HTTP_HEADER_BYTES :: 16_384
 MAX_HTTP_BODY_BYTES   :: 4_194_304 // 4 MiB cap for full Solar System cloud saves
+MAX_STATIC_FILE_BYTES :: 33_554_432 // 32 MiB cap for buffered static assets
+HTTP_REQUEST_DEADLINE :: 10 * time.Second
 AUTH_RATE_LIMIT_MAX   :: 25
 AUTH_RATE_WINDOW_S    :: i64(300)  // 25 auth attempts per 5 min per IP
 SERVER_WORKER_COUNT   :: 8
@@ -69,12 +71,6 @@ Server :: struct {
 	rl_mu:           sync.Mutex,
 	rate_ring:       [64]Rate_Entry,
 	rate_next:       int,
-}
-
-server_set_clock :: proc(srv: ^Server, clk: Clock) {
-	sync.mutex_lock(&srv.clk_mu)
-	srv.clk = clk
-	sync.mutex_unlock(&srv.clk_mu)
 }
 
 server_now :: proc(srv: ^Server) -> i64 {
@@ -230,14 +226,21 @@ serve_static_asset :: proc(web_root, req_path: string, allocator := context.temp
 	if !os.exists(full) || os.is_dir(full) {
 		return {}, false
 	}
-	data, err := os.read_entire_file(full, allocator)
-	if err != nil {
-		return {}, false
+	info, ierr := os.stat(full)
+	if ierr != nil || info.size < 0 || info.size > MAX_STATIC_FILE_BYTES {
+		return HTTP_Response{status = 413, body = `{"error":"static_file_too_large"}`}, true
 	}
+	data, err := os.read_entire_file(full, allocator)
+	if err != nil { return {}, false }
+	// Stable content-derived validator without relying on filesystem timestamps.
+	hash: u64 = 14695981039346656037
+	for b in data { hash = (hash ^ u64(b)) * 1099511628211 }
+	etag := fmt.tprintf(`"static-%016x"`, hash)
 	return HTTP_Response{
 		status        = 200,
 		content_type  = mime_type_for(full),
 		body          = string(data),
+		etag          = etag,
 		cache_control = "no-cache",
 	}, true
 }
@@ -365,6 +368,10 @@ dispatch_http :: proc(
 	// Optional static workstation UI hosting (for `0rb1t desk` and `--web DIR`)
 	if is_get && len(srv.web_root) > 0 && !strings.has_prefix(path, "/api/") {
 		if resp, found := serve_static_asset(srv.web_root, path, allocator); found {
+			if resp.status == 200 && len(if_none_match) > 0 && strings.trim_space(if_none_match) == resp.etag {
+				resp.status = 304
+				resp.body = ""
+			}
 			return resp
 		}
 	}
@@ -395,6 +402,7 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 	_ = net.set_option(client, .Receive_Timeout, 5 * time.Second)
 	_ = net.set_option(client, .Send_Timeout, 5 * time.Second)
 
+	started := time.now()
 	raw := make([dynamic]byte, 0, 4096)
 	defer delete(raw)
 	chunk: [8192]byte
@@ -408,6 +416,7 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 	want_continue := false
 
 	for len(raw) < MAX_HTTP_HEADER_BYTES + MAX_HTTP_BODY_BYTES {
+		if time.diff(started, time.now()) >= HTTP_REQUEST_DEADLINE { break }
 		n, rerr := net.recv_tcp(client, chunk[:])
 		if n <= 0 || rerr != nil { break }
 		append(&raw, ..chunk[:n])
@@ -479,6 +488,12 @@ handle_client :: proc(srv: ^Server, client: net.TCP_Socket, remote_ip := "127.0.
 		}
 	}
 	if header_end < 0 { return }
+	if len(raw) - header_end < content_len {
+		payload := `{"error":"incomplete_body"}`
+		wire := fmt.tprintf("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(payload), payload)
+		send_all_tcp(client, transmute([]byte)wire)
+		return
+	}
 
 	req_head := string(raw[:header_end])
 	first_nl := strings.index(req_head, "\r\n")
@@ -649,11 +664,16 @@ server_stop :: proc(srv: ^Server) {
 	free(srv)
 }
 
-server_run_blocking :: proc(store: ^Store, port: int, clk: Clock, bind_all := false, realsky_path := "", web_root := "") -> bool {
+server_run_blocking :: proc(store: ^Store, port: int, clk: Clock, bind_all := false, realsky_path := "", web_root := "", on_ready: proc(string) = nil) -> bool {
 	addr: net.Address = bind_all ? net.IP4_Any : net.IP4_Loopback
 	ep := net.Endpoint{address = addr, port = port}
 	sock, err := net.listen_tcp(ep)
-	if err != nil { return false }
+	if err != nil {
+		fmt.eprintln(fmt.tprintf("Listener bind failed: %v", err))
+		return false
+	}
+	bound, berr := net.bound_endpoint(sock)
+	if berr != nil { fmt.eprintln(fmt.tprintf("Listener endpoint lookup failed: %v", berr)); net.close(sock); return false }
 	defer net.close(sock)
 
 	srv := new(Server)
@@ -666,16 +686,17 @@ server_run_blocking :: proc(store: ^Store, port: int, clk: Clock, bind_all := fa
 	}
 	srv.store        = store
 	srv.listener     = sock
-	srv.port         = port
+	srv.port         = bound.port
 	srv.realsky_path = len(realsky_path) > 0 ? strings.clone(realsky_path) : default_realsky_path()
 	srv.web_root     = len(web_root) > 0 ? strings.clone(web_root) : ""
 	srv.started_s    = read_clock(clk)
 	srv.clk          = clk
 	sync.atomic_store(&srv.running, true)
 	start_worker_pool(srv)
+	if on_ready != nil { on_ready(fmt.tprintf("http://%s:%d/terminal/", bind_all ? "0.0.0.0" : "127.0.0.1", srv.port)) }
 
 	fmt.printf("0RB1T HOST (%s) listening on http://%s:%d  (SQLite %s, %d workers%s)\n",
-		sim.ORBIT_VERSION, bind_all ? "0.0.0.0" : "127.0.0.1", port, sqlite_version_string(), SERVER_WORKER_COUNT,
+		sim.ORBIT_VERSION, bind_all ? "0.0.0.0" : "127.0.0.1", srv.port, sqlite_version_string(), SERVER_WORKER_COUNT,
 		len(srv.web_root) > 0 ? fmt.tprintf(", web=%s", srv.web_root) : "")
 	for sync.atomic_load(&srv.running) {
 		client, client_ep, aerr := net.accept_tcp(sock)

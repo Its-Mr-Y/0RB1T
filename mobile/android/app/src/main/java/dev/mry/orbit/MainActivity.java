@@ -106,8 +106,11 @@ public class MainActivity extends Activity {
         });
         updater = new WebUpdater(getAssets(), getFilesDir(), site, BuildConfig.VERSION_CODE, BuildConfig.SHELL_VERSION, BuildConfig.DEBUG);
         served = updater.snapshot();
-        if (BuildConfig.OTA) runUpdate(true);
-        else startTerminal();
+        startTerminal();
+        if (BuildConfig.OTA) {
+            lastCheckMs = -60000L; // Force the first OTA check without delaying the bundled terminal.
+            maybeCheckUpdateInBackground();
+        }
     }
 
     void pushInsets() {

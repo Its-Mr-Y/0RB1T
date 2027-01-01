@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import time
 import urllib.parse
 import urllib.request
 
@@ -15,6 +16,7 @@ MU_EARTH = 398600.4418
 AU_KM = 149597870.7
 DAY_S = 86400.0
 UA = "0RB1T-RealSky/v5 (https://0rb1t.mr-y.dev)"
+FETCH_DEADLINE = time.monotonic() + 120.0
 
 ICONIC_NOTES = {
     25544: ("STATION", "International Space Station (Zarya core) — crewed orbital laboratory in LEO (~415 km)."),
@@ -53,6 +55,10 @@ ICONIC_SBDB = [
 
 
 def fetch_json(url, timeout=15):
+    remaining = FETCH_DEADLINE - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("RealSky total fetch deadline exceeded")
+    timeout = min(timeout, remaining)
     req = urllib.request.Request(url, headers={"User-Agent": UA})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -80,7 +86,7 @@ def gp_to_entry(gp, category, note=""):
         norad = int(gp["NORAD_CAT_ID"])
     except Exception:
         return None
-    if mm <= 0 or ecc < 0 or ecc >= 0.99:
+    if not all(math.isfinite(v) for v in (mm, ecc, inc, lan, argp, ma, float(norad))) or mm <= 0 or ecc < 0 or ecc >= 0.99 or inc < 0 or inc > 180 or any(v < 0 or v > 360 for v in (lan, argp, ma)) or norad < 1:
         return None
     n_rad_s = (mm * 2.0 * math.pi) / DAY_S
     a_km = (MU_EARTH / (n_rad_s * n_rad_s)) ** (1.0 / 3.0)
@@ -127,9 +133,20 @@ def parse_sbdb(sbdb, fallback_label, category, note, cad_extra=None):
             pass
     a_au = el_map.get("a")
     ecc = el_map.get("e")
-    if a_au is None or a_au <= 0 or ecc is None or ecc < 0 or ecc >= 0.995:
+    if a_au is None or ecc is None:
         return None
-    epoch_jd = float(orbit.get("epoch") or 2461000.5)
+    numeric = (a_au, ecc, el_map.get("i", 0.0), el_map.get("om", 0.0), el_map.get("w", 0.0), el_map.get("ma", 0.0))
+    if not all(math.isfinite(v) for v in numeric) or a_au <= 0 or ecc < 0 or ecc >= 0.995:
+        return None
+    try:
+        epoch_jd = float(orbit.get("epoch") or 2461000.5)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(epoch_jd):
+        return None
+    a_km = a_au * AU_KM
+    if not math.isfinite(a_km) or a_km <= 0:
+        return None
     epoch_s = int(round((epoch_jd - 2440587.5) * DAY_S))
     epoch_utc = datetime.datetime.fromtimestamp(epoch_s, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     obj_info = sbdb.get("object") or {}
@@ -144,6 +161,10 @@ def parse_sbdb(sbdb, fallback_label, category, note, cad_extra=None):
                 pass
     if cad_extra and cad_extra.get("h_mag") is not None:
         h_mag = cad_extra["h_mag"]
+    if not math.isfinite(h_mag):
+        return None
+    if cad_extra and not all(math.isfinite(float(cad_extra[k])) for k in ("ca_dist_au", "v_rel_kms")):
+        return None
     safe_id = "JPL-" + "".join(ch if ch.isalnum() or ch in "_-" else "_" for ch in des)
     return {
         "id": safe_id,
@@ -155,7 +176,7 @@ def parse_sbdb(sbdb, fallback_label, category, note, cad_extra=None):
         "source": "NASA/JPL SBDB + CAD" if cad_extra else "NASA/JPL SBDB",
         "epoch_utc": epoch_utc,
         "epoch_s": epoch_s,
-        "a_km": round(a_au * AU_KM, 1),
+        "a_km": round(a_km, 1),
         "e": round(ecc, 7),
         "i_deg": round(el_map.get("i", 0.0), 4),
         "lan_deg": round(el_map.get("om", 0.0), 4),
@@ -195,6 +216,8 @@ def main():
 
     try:
         stations = fetch_json("https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json")
+        if not isinstance(stations, list) or any(not isinstance(gp, dict) for gp in stations):
+            raise ValueError("invalid CelesTrak stations response shape")
         for gp in stations:
             if gp.get("NORAD_CAT_ID") in (25544, 48274):
                 add_sat(gp, "STATION")
@@ -211,6 +234,8 @@ def main():
 
     try:
         sci = fetch_json("https://celestrak.org/NORAD/elements/gp.php?GROUP=science&FORMAT=json")
+        if not isinstance(sci, list) or any(not isinstance(gp, dict) for gp in sci):
+            raise ValueError("invalid CelesTrak science response shape")
         for gp in sci:
             if gp.get("NORAD_CAT_ID") in ICONIC_NOTES:
                 add_sat(gp, "SCIENCE")
@@ -228,13 +253,17 @@ def main():
             continue
         try:
             arr = fetch_json(f"https://celestrak.org/NORAD/elements/gp.php?CATNR={nid}&FORMAT=json", 10)
-            if isinstance(arr, list) and arr:
+            if not isinstance(arr, list) or any(not isinstance(gp, dict) for gp in arr):
+                raise ValueError("invalid CelesTrak catalog response shape")
+            if arr:
                 add_sat(arr[0], "SCIENCE")
         except Exception:
             pass
 
     try:
         wx = fetch_json("https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=json")
+        if not isinstance(wx, list) or any(not isinstance(gp, dict) for gp in wx):
+            raise ValueError("invalid CelesTrak weather response shape")
         for gp in wx:
             if gp.get("NORAD_CAT_ID") in ICONIC_NOTES:
                 add_sat(gp, "WEATHER")
@@ -251,6 +280,8 @@ def main():
 
     try:
         gps = fetch_json("https://celestrak.org/NORAD/elements/gp.php?GROUP=gps-ops&FORMAT=json")
+        if not isinstance(gps, list) or any(not isinstance(gp, dict) for gp in gps):
+            raise ValueError("invalid CelesTrak gps-ops response shape")
         step = max(1, len(gps) // 8)
         cnt = 0
         for i in range(0, len(gps), step):
@@ -263,6 +294,8 @@ def main():
 
     try:
         geo = fetch_json("https://celestrak.org/NORAD/elements/gp.php?GROUP=geo&FORMAT=json")
+        if not isinstance(geo, list) or any(not isinstance(gp, dict) for gp in geo):
+            raise ValueError("invalid CelesTrak geo response shape")
         step = max(1, len(geo) // 8)
         cnt = 0
         for i in range(0, len(geo), step):
@@ -365,7 +398,9 @@ def main():
         "count": len(objects),
         "objects": objects,
     }
-    raw = json.dumps(payload, separators=(",", ":")) + "\n"
+    if any(not math.isfinite(float(o[k])) for o in objects for k in ("norad_id", "epoch_s", "a_km", "e", "i_deg", "lan_deg", "argp_deg", "ma_deg", "mean_motion_rev_day", "ca_dist_au", "v_rel_kms", "h_mag")):
+        raise ValueError("non-finite numeric value in RealSky payload")
+    raw = json.dumps(payload, separators=(",", ":"), allow_nan=False) + "\n"
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     tmp = f"{out_path}.tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as fh:

@@ -291,7 +291,7 @@ plan_aerobraking_corridor :: proc(
        b.mu_km3_s2 <= 0.0 || b.radius_km <= 0.0 {
         return Aerobrake_Plan{body = body, viable = false}
     }
-    if !aero_is_finite(arrival_v_inf_kms) || arrival_v_inf_kms < 0.0 ||
+    if !aero_is_finite(arrival_v_inf_kms) || arrival_v_inf_kms < 0.0 || arrival_v_inf_kms > 100.0 ||
        !aero_is_finite(mass_kg) || mass_kg <= 0.0 ||
        !aero_is_finite(area_m2) || area_m2 <= 0.0 ||
        !aero_is_finite(heat_shield_kg) || heat_shield_kg < 0.0 {

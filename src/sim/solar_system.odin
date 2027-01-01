@@ -5,6 +5,7 @@ import "core:math"
 AU_KM   :: 149_597_870.7
 C_KM_S  :: 299_792.458
 G0_M_S2 :: 9.80665
+GRAV_CONST_SI :: 6.67430e-11
 DAY_S   :: 86_400.0
 DEG2RAD :: math.PI / 180.0
 RAD2DEG :: 180.0 / math.PI
@@ -332,6 +333,10 @@ state_to_kepler :: proc(parent: Body_ID, pos_km, vel_kms: Vec3, epoch_s: i64) ->
 
     energy := 0.5 * v * v - mu / r
     a_km := math.abs(energy) > 1e-12 ? -mu / (2.0 * energy) : 1e12
+    if math.abs(1.0 - e) < 1e-6 {
+        e = energy >= 0.0 ? 1.0 + 1e-6 : 1.0 - 1e-6
+        a_km = energy >= 0.0 ? -max(r * 1e6, 1e6) : max(r * 1e6, 1e6)
+    }
 
     i_rad := h_mag > 1e-12 ? math.acos(clamp(h.z / h_mag, -1.0, 1.0)) : 0.0
 

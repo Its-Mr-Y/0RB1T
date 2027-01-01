@@ -6,6 +6,8 @@ const BUSES = ["MicroSat", "Explorer", "DeepSpace", "MiningRig", "StationCore"];
 const PROPS = ["Hydrazine", "Biprop", "HallIon", "NTR"];
 const POWERS = ["Solar", "RTG", "Fission"];
 const LAUNCHERS = ["Small", "Medium", "Heavy"];
+const canvasPalette = () => globalThis.OrbitTheme?.getPalette?.() || { signal: "#e27d4c", ok: "#88b594", ink: "#e8e6e0", inkDim: "#7b8288" };
+const MISSION_DV = { Earth: 0, Moon: 3900, Mars: 6000, Jupiter: 9000, Saturn: 10500 };
 const TARGETS = ["Earth", "Moon", "Mars", "Jupiter", "Saturn"];
 const INSTRUMENTS = [
   { id: "Optical", label: "Optical Imager" },
@@ -18,7 +20,7 @@ const INSTRUMENTS = [
 ];
 
 function spacecraftSvg(bp) {
-  const pal = globalThis.OrbitTheme?.getPalette?.() || { signal: "#e27d4c", ok: "#88b594", ink: "#e8e6e0", inkDim: "#7b8288" };
+  const pal = canvasPalette();
   const hasDish = bp.instruments.includes("RelayDish");
   const isNuc = bp.powerSource === "RTG" || bp.powerSource === "Fission";
   const isIon = bp.prop === "HallIon";
@@ -53,7 +55,10 @@ export function renderLaunchView(workspace, ctx) {
     instruments: bp.instruments.join(","),
   });
   const canAfford = snap.agency.funds >= ev.finalCost;
-  const ready = ev.fits && canAfford;
+  const designationOk = Boolean(String(bp.name || "").trim());
+  const reqDv = MISSION_DV[bp.targetBody] ?? 0;
+  const dvOk = ev.dv >= reqDv;
+  const ready = ev.fits && canAfford && designationOk;
 
   workspace.className = "sub-workspace split-even";
   workspace.innerHTML = `
@@ -81,7 +86,7 @@ export function renderLaunchView(workspace, ctx) {
         <div class="toolbar">
           <select class="mono-select" id="ln-pwr">${POWERS.map(p => `<option value="${p}" ${bp.powerSource === p ? "selected" : ""}>Power: ${p}</option>`).join("")}</select>
           <select class="mono-select" id="ln-lnch">${LAUNCHERS.map(l => `<option value="${l}" ${bp.launcher === l ? "selected" : ""}>Launcher: ${l}</option>`).join("")}</select>
-          <select class="mono-select" id="ln-tgt">${TARGETS.map(t => `<option value="${t}" ${bp.targetBody === t ? "selected" : ""}>Zone: ${t}</option>`).join("")}</select>
+          <label class="dim" for="ln-tgt">MISSION TARGET (deploys to Earth LEO · transfer via TRAJECT)</label><select class="mono-select" id="ln-tgt">${TARGETS.map(t => `<option value="${t}" ${bp.targetBody === t ? "selected" : ""}>${t} mission</option>`).join("")}</select>
         </div>
 
         <div class="range-row">
@@ -114,7 +119,7 @@ export function renderLaunchView(workspace, ctx) {
         <span class="meta">${ev.fits ? "LAUNCHER FIT ✓" : "OVERWEIGHT !"}</span>
       </div>
       <div class="pane-body">
-        <div class="launch-schematic">
+        <div class="launch-schematic" id="launch-schematic">
           ${spacecraftSvg(bp)}
           <div class="ls-cap">
             MODULAR BLUEPRINT
@@ -123,13 +128,14 @@ export function renderLaunchView(workspace, ctx) {
           </div>
         </div>
 
-        <div class="kv-list">
+        <div class="kv-list" id="launch-eval">
           <div class="kv-row"><span class="k">Dry / Wet Mass</span><span class="v ${ev.fits ? "" : "crit"}">${Math.round(ev.dry).toLocaleString()} / ${Math.round(ev.wet).toLocaleString()} kg (max ${Math.round(ev.maxCap).toLocaleString()} kg)</span></div>
-          <div class="kv-row"><span class="k">${gTerm("Isp")} / ${gTerm("dv", "Delta-v")}</span><span class="v ok">${Math.round(ev.isp)} s · ${Math.round(ev.dv).toLocaleString()} m/s</span></div>
+          <div class="kv-row"><span class="k">${gTerm("Isp")} / ${gTerm("dv", "Delta-v")}</span><span class="v ${dvOk ? "ok" : (ev.dv >= reqDv * 0.75 ? "sig" : "crit")}">${Math.round(ev.isp)} s · ${Math.round(ev.dv).toLocaleString()} m/s available / ${Math.round(reqDv).toLocaleString()} m/s mission requirement</span></div>
           <div class="kv-row"><span class="k">Power @ 1 AU / Thrust</span><span class="v">${Math.round(ev.power1AuW)} W · ${ev.thrustN.toFixed(1)} N</span></div>
           <div class="kv-row"><span class="k">Base Vehicle + Launch</span><span class="v">${fmtMoney(ev.baseCost)}</span></div>
           ${ev.dsnSavings > 0 ? `<div class="kv-row"><span class="k">Relay Discount (${ev.relayPct}% via ${escHtml(ev.relayProv)})</span><span class="v ok">-${fmtMoney(ev.dsnSavings)}</span></div>` : ""}
-          ${ev.firstLaunchGrant > 0 ? `<div class="kv-row"><span class="k">First-Launch Agency Grant</span><span class="v ok">-${fmtMoney(ev.firstLaunchGrant)}</span></div>` : ""}
+          ${ev.firstLaunchGrant > 0 ? `<div class="kv-row"><span class="k">First-Launch Grant credit</span><span class="v ok">-${fmtMoney(ev.firstLaunchGrant)}</span></div>` : ""}
+          <div class="kv-row"><span class="k">$1.00M First-Launch Grant credit applies automatically on your first satellite launch (capped; minimum $450k charge).</span><span class="v"></span></div>
           <div class="kv-row"><span class="k"><b>TOTAL LAUNCH COST</b></span><span class="v ${canAfford ? "ok" : "crit"}"><b>${fmtMoney(ev.finalCost)}</b></span></div>
         </div>
 
@@ -137,21 +143,36 @@ export function renderLaunchView(workspace, ctx) {
           <button class="btn" id="ln-dry-lab" type="button" style="flex:1;">DRY-RUN IN ORBIT LAB ($0) ▸</button>
         </div>
         <button class="btn cta" id="exec-launch" type="button" ${ready ? "" : "disabled"}>
-          ${ready ? `LAUNCH ${escHtml(bp.name)} TO ${escHtml(bp.targetBody.toUpperCase())} (${fmtMoney(ev.finalCost)})` : (!ev.fits ? "REDUCE MASS OR SELECT HEAVIER LAUNCHER" : `NEED ${fmtMoney(ev.finalCost - snap.agency.funds)} MORE FUNDS`)}
+          ${ready ? `LAUNCH ${escHtml(bp.name)} · EARTH LEO → ${escHtml(bp.targetBody.toUpperCase())} MISSION (${fmtMoney(ev.finalCost)})` : (!designationOk ? "ENTER SPACECRAFT DESIGNATION" : (!ev.fits ? "REDUCE MASS OR SELECT HEAVIER LAUNCHER" : (!canAfford ? `NEED ${fmtMoney(ev.finalCost - snap.agency.funds)} MORE FUNDS` : `Δv SHORTFALL: ${Math.round(reqDv - ev.dv)} m/s · CHECK TRAJECT`)))}
         </button>
       </div>
     </section>`;
 
   const re = () => actions.render();
-  workspace.querySelector("#ln-name").oninput = e => { bp.name = e.target.value; };
+  const refreshEvaluation = () => {
+    const temp = document.createElement("div"); renderLaunchView(temp, ctx);
+    const freshS = temp.querySelector("#launch-schematic"), oldS = workspace.querySelector("#launch-schematic");
+    const freshE = temp.querySelector("#launch-eval"), oldE = workspace.querySelector("#launch-eval");
+    if (freshS && oldS) oldS.innerHTML = freshS.innerHTML;
+    if (freshE && oldE) oldE.innerHTML = freshE.innerHTML;
+    const freshC = temp.querySelector("#exec-launch"), oldC = workspace.querySelector("#exec-launch");
+    if (freshC && oldC) { oldC.disabled = freshC.disabled; oldC.textContent = freshC.textContent; }
+  };
+  workspace.querySelector("#ln-name").oninput = e => {
+    bp.name = e.target.value;
+    const cta = workspace.querySelector("#exec-launch");
+    const ok = Boolean(String(bp.name).trim()) && ev.fits && canAfford;
+    cta.disabled = !ok;
+    cta.textContent = ok ? `LAUNCH ${bp.name.trim()} · EARTH LEO → ${bp.targetBody.toUpperCase()} MISSION (${fmtMoney(ev.finalCost)})` : (!String(bp.name).trim() ? "ENTER SPACECRAFT DESIGNATION" : (!ev.fits ? "REDUCE MASS OR SELECT HEAVIER LAUNCHER" : `NEED ${fmtMoney(ev.finalCost - snap.agency.funds)} MORE FUNDS`));
+  };
   workspace.querySelector("#ln-bus").onchange = e => { bp.bus = e.target.value; re(); };
   workspace.querySelector("#ln-prop").onchange = e => { bp.prop = e.target.value; re(); };
   workspace.querySelector("#ln-pwr").onchange = e => { bp.powerSource = e.target.value; re(); };
   workspace.querySelector("#ln-lnch").onchange = e => { bp.launcher = e.target.value; re(); };
   workspace.querySelector("#ln-tgt").onchange = e => { bp.targetBody = e.target.value; re(); };
-  workspace.querySelector("#ln-propkg").oninput = e => { bp.propKg = Number(e.target.value); re(); };
-  workspace.querySelector("#ln-rad").oninput = e => { bp.radHardening = Number(e.target.value) * 0.01; re(); };
-  workspace.querySelector("#ln-tps").oninput = e => { bp.heatShieldKg = Number(e.target.value); re(); };
+  workspace.querySelector("#ln-propkg").oninput = e => { bp.propKg = Number(e.target.value); e.target.previousElementSibling.querySelector("b").textContent = `${Math.round(bp.propKg).toLocaleString()} kg`; refreshEvaluation(); };
+  workspace.querySelector("#ln-rad").oninput = e => { bp.radHardening = Number(e.target.value) * 0.01; e.target.previousElementSibling.querySelector("b").textContent = `${Math.round(bp.radHardening * 100)}%`; refreshEvaluation(); };
+  workspace.querySelector("#ln-tps").oninput = e => { bp.heatShieldKg = Number(e.target.value); e.target.previousElementSibling.querySelector("b").textContent = `${Math.round(bp.heatShieldKg)} kg`; refreshEvaluation(); };
 
   workspace.querySelectorAll("[data-inst]").forEach(b => {
     b.onclick = () => {

@@ -332,6 +332,8 @@ CREATE TABLE IF NOT EXISTS shared_requests (
 );
 CREATE INDEX IF NOT EXISTS idx_shared_tolls_payer_time ON shared_relay_tolls(payer_agency, created_s);
 CREATE INDEX IF NOT EXISTS idx_shared_tolls_owner      ON shared_relay_tolls(owner_agency);
+CREATE INDEX IF NOT EXISTS idx_shared_objects_updated ON shared_objects(updated_s DESC);
+CREATE INDEX IF NOT EXISTS idx_shared_discoveries_order ON shared_discoveries(discovered_at DESC);
 `
     if ok, _ := sql_exec(s.api, s.db, schema); !ok {
         return .Schema_Failed
@@ -742,18 +744,23 @@ shared_universe_apply_action :: proc(
         bonus: i64 = 0
         disc_at := existing_at
         if len(existing_owner) == 0 {
-            if st_i, ok_i := sql_prepare(s.api, s.db,
-                "INSERT OR IGNORE INTO shared_discoveries (object_key, unid_code, true_name, discovered_by, discovered_at, bonus_usd, spectral_class, parent_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"); ok_i {
-                sql_bind_str(s.api, st_i, 1, okey)
-                sql_bind_str(s.api, st_i, 2, uc)
-                sql_bind_str(s.api, st_i, 3, tn)
-                sql_bind_str(s.api, st_i, 4, agency_id)
-                _ = s.api.bind_int64(st_i, 5, now_s)
-                _ = s.api.bind_int64(st_i, 6, SHARED_FIRST_DISCOVERY_BONUS_USD)
-                sql_bind_str(s.api, st_i, 7, sp_cls)
-                sql_bind_str(s.api, st_i, 8, par_b)
-                _ = s.api.step(st_i)
-                _ = s.api.finalize(st_i)
+            st_i, ok_i := sql_prepare(s.api, s.db,
+                "INSERT OR IGNORE INTO shared_discoveries (object_key, unid_code, true_name, discovered_by, discovered_at, bonus_usd, spectral_class, parent_body) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+            if !ok_i { return 500, strings.clone(`{"ok":false,"error":"discovery_write_failed"}`, allocator), .IO_Error }
+            sql_bind_str(s.api, st_i, 1, okey)
+            sql_bind_str(s.api, st_i, 2, uc)
+            sql_bind_str(s.api, st_i, 3, tn)
+            sql_bind_str(s.api, st_i, 4, agency_id)
+            _ = s.api.bind_int64(st_i, 5, now_s)
+            _ = s.api.bind_int64(st_i, 6, SHARED_FIRST_DISCOVERY_BONUS_USD)
+            sql_bind_str(s.api, st_i, 7, sp_cls)
+            sql_bind_str(s.api, st_i, 8, par_b)
+            rc_i := s.api.step(st_i)
+            inserted := s.api.changes(s.db) == 1
+            _ = s.api.finalize(st_i)
+            if rc_i != SQLITE_DONE { return 500, strings.clone(`{"ok":false,"error":"discovery_write_failed"}`, allocator), .IO_Error }
+            if !inserted {
+                return 500, strings.clone(`{"ok":false,"error":"discovery_claim_race"}`, allocator), .IO_Error
             }
             if st_u, ok_u := sql_prepare(s.api, s.db,
                 "UPDATE shared_agencies SET discoveries_count = discoveries_count + 1 WHERE agency_id = ?"); ok_u {
@@ -835,9 +842,11 @@ shared_universe_apply_action :: proc(
 
         // Record toll row + atomically credit owner & debit payer ledger
         toll_id: i64 = 0
-        if st_ins, ok_ins := sql_prepare(s.api, s.db,
+        st_ins, ok_ins := sql_prepare(s.api, s.db,
             `INSERT INTO shared_relay_tolls (request_key, payer_agency, owner_agency, relay_sync_key, relay_designation, op_kind, amount_usd, created_s)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`); ok_ins {
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        if !ok_ins { return 500, strings.clone(`{"ok":false,"error":"toll_write_failed"}`, allocator), .IO_Error }
+        {
             sql_bind_str(s.api, st_ins, 1, request_key)
             sql_bind_str(s.api, st_ins, 2, agency_id)
             sql_bind_str(s.api, st_ins, 3, owner_ag)
@@ -855,27 +864,35 @@ shared_universe_apply_action :: proc(
         }
 
         // Ensure owner agency exists, then credit tolls_earned_usd + pending_tolls_usd
-        if st_own, ok_own := sql_prepare(s.api, s.db,
+        st_own, ok_own := sql_prepare(s.api, s.db,
             `INSERT INTO shared_agencies (agency_id, name, last_seen_s, funds_usd, tolls_earned_usd, pending_tolls_usd)
              VALUES (?, ?, ?, 4500000, ?, ?)
              ON CONFLICT(agency_id) DO UPDATE SET
                 tolls_earned_usd = tolls_earned_usd + excluded.tolls_earned_usd,
-                pending_tolls_usd = pending_tolls_usd + excluded.pending_tolls_usd`); ok_own {
+                pending_tolls_usd = pending_tolls_usd + excluded.pending_tolls_usd`)
+        if !ok_own { return 500, strings.clone(`{"ok":false,"error":"toll_owner_credit_failed"}`, allocator), .IO_Error }
+        {
             sql_bind_str(s.api, st_own, 1, owner_ag)
             sql_bind_str(s.api, st_own, 2, owner_ag)
             _ = s.api.bind_int64(st_own, 3, now_s)
             _ = s.api.bind_int64(st_own, 4, amt)
             _ = s.api.bind_int64(st_own, 5, amt)
-            _ = s.api.step(st_own)
+            rc_own := s.api.step(st_own)
             _ = s.api.finalize(st_own)
+            if rc_own != SQLITE_DONE { return 500, strings.clone(`{"ok":false,"error":"toll_owner_credit_failed"}`, allocator), .IO_Error }
         }
-        if st_pay, ok_pay := sql_prepare(s.api, s.db,
-            "UPDATE shared_agencies SET tolls_paid_usd = tolls_paid_usd + ? WHERE agency_id = ?"); ok_pay {
-            _ = s.api.bind_int64(st_pay, 1, amt)
-            sql_bind_str(s.api, st_pay, 2, agency_id)
-            _ = s.api.step(st_pay)
-            _ = s.api.finalize(st_pay)
-        }
+        st_pay, ok_pay := sql_prepare(s.api, s.db,
+            "UPDATE shared_agencies SET funds_usd = funds_usd - ?, tolls_paid_usd = tolls_paid_usd + ? WHERE agency_id = ? AND funds_usd >= ?")
+        if !ok_pay { return 500, strings.clone(`{"ok":false,"error":"toll_payer_debit_failed"}`, allocator), .IO_Error }
+        _ = s.api.bind_int64(st_pay, 1, amt)
+        _ = s.api.bind_int64(st_pay, 2, amt)
+        sql_bind_str(s.api, st_pay, 3, agency_id)
+        _ = s.api.bind_int64(st_pay, 4, amt)
+        rc_pay := s.api.step(st_pay)
+        debited := s.api.changes(s.db) == 1
+        _ = s.api.finalize(st_pay)
+        if rc_pay != SQLITE_DONE { return 500, strings.clone(`{"ok":false,"error":"toll_payer_debit_failed"}`, allocator), .IO_Error }
+        if !debited { return 409, strings.clone(`{"ok":false,"error":"insufficient_funds","message":"Agency treasury cannot cover this relay toll."}`, allocator), .Invalid_Argument }
 
         shared_insert_event_locked(s, now_s, "TOLL", agency_id,
             fmt.tprintf("@%s routed via @%s's %s (+$%dk toll)", agency_id, owner_ag, relay_des, amt / 1000),

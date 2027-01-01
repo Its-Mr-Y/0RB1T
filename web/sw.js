@@ -40,7 +40,7 @@ self.addEventListener("install", event => {
 self.addEventListener("activate", event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+      .then(keys => Promise.all(keys.filter(k => k.startsWith("0rb1t-") && k !== CACHE_NAME).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -52,15 +52,26 @@ self.addEventListener("fetch", event => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/v1/")) return;
 
-  event.respondWith(
-    fetch(req)
-      .then(res => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(c => c.put(req, copy)).catch(() => {});
-        }
+  const navigation = req.mode === "navigate";
+  event.respondWith((async () => {
+    const cached = navigation ? null : await caches.match(req);
+    if (cached) return cached;
+
+    try {
+      const res = await fetch(req);
+      if (res && res.ok && res.status === 200) {
+        const copy = res.clone();
+        event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.put(req, copy)).catch(() => {}));
         return res;
-      })
-      .catch(() => caches.match(req).then(hit => hit || caches.match("/terminal/index.html")))
-  );
+      }
+      const fallback = await caches.match(req);
+      if (fallback) return fallback;
+      if (navigation) return (await caches.match("/terminal/index.html")) || res;
+      return res;
+    } catch (_) {
+      const fallback = await caches.match(req);
+      if (fallback) return fallback;
+      return (await caches.match("/terminal/index.html")) || Response.error();
+    }
+  })());
 });

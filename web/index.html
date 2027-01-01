@@ -265,6 +265,19 @@
     }
     .btn-secondary:hover { border-color: var(--ivory); color: var(--ivory); }
 
+    .session-loop {
+      flex: 1 1 280px;
+      max-width: 360px;
+      margin: 0;
+      padding: 10px 13px;
+      border-left: 2px solid var(--signal);
+      background: var(--surface);
+      color: var(--ink-mid);
+      font-size: 11px;
+      line-height: 1.65;
+    }
+    .session-loop strong { color: var(--ink); }
+
     /* Compact ORBI Welcome Card */
     .orbi-intro {
       display: flex;
@@ -461,6 +474,13 @@
     @media (max-width: 520px) {
       .hide-xs { display: none; }
     }
+    @media (max-width: 480px) {
+      .topbar { gap: 8px; padding: 10px 12px; }
+      .top-actions { gap: 6px; }
+      .top-actions [data-accent-btn] { display: none; }
+      .cta-top { padding: 6px 9px; font-size: 10px; letter-spacing: 0.06em; }
+      .brand { gap: 7px; }
+    }
   </style>
 </head>
 <body>
@@ -494,6 +514,11 @@
       </p>
       <div class="cta-row">
         <a class="btn-primary" href="./terminal/">PLAY IN BROWSER &nbsp;▸</a>
+      <div class="session-loop" aria-label="Your first session">
+        <strong>YOUR FIRST SESSION</strong><br>
+        1. Observe an Earth-orbit track → 2. Sell calibrated science &amp; claim a contract →
+        3. Launch your earning Relay Sat with a <strong>$1.00M First-Launch Grant credit</strong>.
+      </div>
         <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T/releases" target="_blank" rel="noopener">Desktop / Server Binary</a>
         <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T" target="_blank" rel="noopener">Source</a>
       </div>
@@ -549,7 +574,7 @@
     <div class="step-col">
       <div class="step-num">03 // LAUNCH &amp; EARN</div>
       <h2>Self-Sustaining Relay Fleets</h2>
-      <p>Use your -$1.00M First-Launch Grant to deploy a passive-income Relay Satellite, expand refineries, and push to Jupiter.</p>
+      <p>Use your $1.00M First-Launch Grant credit to deploy a Relay Satellite, expand refineries, and push to Jupiter.</p>
     </div>
   </section>
 

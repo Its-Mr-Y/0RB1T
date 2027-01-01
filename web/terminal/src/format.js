@@ -1,6 +1,6 @@
 // 0RB1T v6 — Display Formatters, In-Place Aerospace Glossary & Dossier Presenter
 
-export const GLOSSARY = {
+const GLOSSARY = {
   UNID:        "Unidentified Object: an orbital track whose true class is unknown until you run Observe + Classify.",
   DER:         "Derelict Spacecraft: a silent orbital hull. Detumble and repurpose it into an active relay probe.",
   PRB:         "Space Probe: an owned spacecraft providing $0 local operations in its planet's zone (or within 0.45 AU in Solar orbit).",
@@ -12,6 +12,18 @@ export const GLOSSARY = {
   LEO:         "Low Earth Orbit (160–2,000 km altitude). Crowded shell where commercial tugs and WREN-01 operate.",
   GEO:         "Geostationary Orbit (42,164 km radius). Ideal altitude for continuous deep-space communication relays.",
   AU:          "Astronomical Unit (~149.6M km): average Earth–Sun distance. Main Asteroid Belt sits at 2.1–3.3 AU.",
+  RAAN:        "Right Ascension of the Ascending Node: angle locating where an orbit crosses its reference plane northbound.",
+  L2:          "L2: the second Sun–Earth Lagrange region, useful for space telescopes with stable observing geometry.",
+  LOS:         "Line of Sight: an unobstructed geometric path between an observer and a target.",
+  Occultation: "Occultation: an object passing behind another body from the observer’s viewpoint.",
+  "Light-Time": "Light-Time: the interval a radio signal takes to travel between two locations.",
+  "Delta-V":   "Delta-v (Δv): the change in velocity a spacecraft can produce, measured in metres per second.",
+  "Spectral Class": "Spectral Class: a classification inferred from an object's reflected or emitted light.",
+  Perigee:     "Perigee: the point in an Earth orbit closest to Earth.",
+  Apogee:      "Apogee: the point in an Earth orbit farthest from Earth.",
+  Eccentricity: "Eccentricity: a unitless measure of how much an orbit differs from a circle.",
+  Inclination: "Inclination: the angle between an orbit plane and its reference plane.",
+  Keplerian:   "Keplerian elements: six parameters describing the size, shape, and orientation of an orbit.",
   dv:          "Delta-v (m/s): total velocity-change budget from onboard propellant via the Tsiolkovsky rocket equation.",
   Isp:         "Specific Impulse (s): propulsion efficiency. Hall Ion drives (2,800s) yield massive deep-space reach.",
   Pt:          "Platinum-Group Metals (ppm): precious-metal concentration in metallic asteroids (>100 ppm is prime).",
@@ -41,7 +53,7 @@ export function escHtml(s) {
 }
 
 export function gTerm(key, display) {
-  return `<span class="gloss" role="button" tabindex="0" data-gloss="${escHtml(key)}">${escHtml(display || key)}</span>`;
+  return `<span class="gloss" data-gloss="${escHtml(key)}" role="button" tabindex="0">${escHtml(display || key)}</span>`;
 }
 
 export function fmtMoney(n) {

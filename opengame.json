@@ -1,8 +1,8 @@
 {
   "$schema": "https://opengame.io/schema/opengame.json",
   "title": "0RB1T",
-  "description": "Command a real-time Solar System tracking network and space agency powered by a unified Odin WebAssembly simulation core across 1,540+ continuously simulated orbits — plus a Live Real-World Sky layer (ISS, Tiangong, Hubble, JWST at Sun-Earth L2, and NASA/JPL NEOs including Apophis and Bennu) and an in-workstation Orbit Lab console for zero-cost orbital mechanics dry-runs (J2 precession, geomagnetic drag, eclipse batteries, radiation belts, and Sutton-Graves aerocapture). Build and launch your own deep-space fleet, broker calibrated Level-4 science, run 3D Lambert transfers, and scale a self-sustaining orbital economy.",
-  "tagline": "Command a real-time Solar System tracking network, Orbit Lab workbench, and persistent space agency — powered by Odin/WebAssembly.",
+  "description": "Track the changing paths of objects across the Solar System, turn your observations into research and contracts, then build and launch satellites for your growing space agency. Start with an Earth-orbit track and work toward an earning fleet.",
+  "tagline": "Track the Solar System, complete research and contracts, and build a space agency that launches its own satellites.",
   "genre": "simulation-management",
   "kind": "game",
   "build": {

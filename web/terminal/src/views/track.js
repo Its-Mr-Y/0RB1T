@@ -35,6 +35,8 @@ export function buildViewportHtml(ui, snap) {
         </div>
       </div>
       <div class="vp-views">${presets}${realJumps}</div>
+      <div class="vp-real-mode" title="Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs"><span>REAL SKY</span>${["OFF", "OVERLAY", "ONLY"].map(mode => `<button class="btn sm ${ui.realSkyMode === mode ? "on" : ""}" data-rsmode="${mode}" type="button">${mode}</button>`).join("")}<span class="dim">Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs</span></div>
+      <div class="vp-gesture-hint">Drag: Orbit · Wheel/Pinch: Zoom · Click: Select</div>
       <div class="vp-quickbar" id="vp-quickbar"></div>
       <div class="vp-zoom-pad">
         <button class="btn" id="vp-zoom-in" type="button" title="Zoom in">+</button>
@@ -57,6 +59,14 @@ export function bindViewportBar(root, ctx) {
     onFocus: id => { actions.playLock(); actions.focusObject(id); },
     onSelectReal: id => { actions.playClick(); actions.selectRealObject(id); },
     onFocusReal: id => { actions.playLock(); actions.focusRealObject(id); },
+  });
+
+  root.querySelectorAll("[data-rsmode]").forEach(btn => {
+    btn.onclick = () => {
+      const mode = btn.dataset.rsmode;
+      if (actions.setRealSkyMode) actions.setRealSkyMode(mode);
+      else { ui.realSkyMode = mode; try { localStorage.setItem("0rb1t_realsky_mode_v5", mode); } catch (_) {} actions.render(); }
+    };
   });
 
   root.querySelectorAll("[data-preset]").forEach(btn => {
@@ -98,7 +108,7 @@ export function bindViewportBar(root, ctx) {
     if (ui.selectedRealId && ui.realSkyMode !== "OFF") {
       const ro = core.getRealSkyById(ui.selectedRealId);
       if (ro) {
-        qb.innerHTML = `<div class="vp-quickbar-inner">
+        qb.innerHTML = `<div class="vp-quickbar-inner compact">
           <span class="qb-name" style="color:#6fd4ff;">REAL · ${escHtml(ro.name)}</span>
           <span class="qb-role">${escHtml(ro.category)} · ${escHtml(ro.parent)}</span>
           <button class="btn sm" id="qb-real-follow" type="button">FOLLOW</button>
@@ -107,20 +117,13 @@ export function bindViewportBar(root, ctx) {
         qb.querySelector("#qb-real-follow").onclick = () => { actions.playLock(); focusRealObject(ui.cam, ro); actions.render(); };
         qb.querySelector("#qb-real-lab").onclick = () => {
           actions.playClick();
-          const bR = bodies[ro.parent]?.r || 6371;
-          actions.openInLab({
-            label: ro.name,
-            parent: ro.parent,
-            altKm: Math.max(180, Math.round(ro.aKm - bR)),
-            ecc: Number(ro.e.toFixed(4)),
-            incDeg: Number(ro.iDeg.toFixed(2)),
-          });
+          actions.openInLab(realSkyLabConfig(ro, bodies, actions));
         };
       }
     } else if (ui.selectedObjId != null && ui.realSkyMode !== "ONLY") {
       const obj = core.getObjectById(ui.selectedObjId);
       if (obj && obj.alive) {
-        qb.innerHTML = `<div class="vp-quickbar-inner">
+        qb.innerHTML = `<div class="vp-quickbar-inner compact">
           <span class="qb-name">${escHtml(obj.vis)}</span>
           <span class="qb-role">${escHtml(obj.kind)} · ${escHtml(obj.parent)}</span>
           <button class="btn sm" id="qb-follow" type="button">${ui.cam.focusObjId === obj.id ? "EXIT FOLLOW" : "FOLLOW 3D"}</button>
@@ -152,7 +155,14 @@ export function bindViewportBar(root, ctx) {
   }
 }
 
-function renderRealSkyInspector(ro, bodies, ctx) {
+function realSkyLabConfig(ro, bodies, actions) {
+  if (ro.parent === "Sun") actions.setPrompt("Heliocentric target: Orbit Lab uses an Earth-orbit proxy; the real solar orbit is not simulated there.");
+  const parent = ro.parent === "Sun" || !bodies[ro.parent] ? "Earth" : ro.parent;
+  const bR = bodies[parent]?.r || 6371;
+  return { label: ro.name, parent, altKm: Math.min(45000, Math.max(180, Math.round(ro.aKm - (ro.parent === "Sun" ? 149597870.7 : bR)))), ecc: Number(ro.e.toFixed(4)), incDeg: Number(ro.iDeg.toFixed(2)) };
+}
+
+function renderRealSkyInspector(ro, bodies) {
   const bR = bodies[ro.parent]?.r || 6371;
   const isEarth = ro.parent === "Earth";
   const periDisp = isEarth ? `${Math.max(0, ro.periKm - bR).toFixed(1)} km alt` : `${(ro.periKm / 149_597_870.7).toFixed(3)} AU`;
@@ -180,7 +190,7 @@ function renderRealSkyInspector(ro, bodies, ctx) {
 }
 
 function renderWatchlist(snap, ctx) {
-  if (ctx.ui.wl.dismissed) return "";
+  if (ctx.ui.wl.dismissed) return `<button class="btn sm" id="wl-restore" type="button">WATCHLIST ▸</button>`;
   const unid = snap.objects.find(o => o.alive && o.kind === "UNID" && o.parent === "Earth");
   const degSat = snap.objects.find(o => o.alive && o.kind === "SAT" && o.hp < 80 && o.parent === "Earth");
   const deb = snap.objects.find(o => o.alive && o.kind === "DEB" && o.parent === "Earth");
@@ -229,7 +239,7 @@ export function renderTrackView(workspace, ctx) {
 
   // Open decisions banner
   const openDecs = (snap.decisions || []).filter(d => !d.resolved);
-  for (const d of openDecs.slice(0, 2)) {
+  for (const d of openDecs) {
     html += `
       <div class="decision-card">
         <div class="dt">▲ ${escHtml(d.title)}</div>
@@ -263,7 +273,7 @@ export function renderTrackView(workspace, ctx) {
 
   // Recent completed op result
   const latestRes = snap.lastOpResults?.[snap.lastOpResults.length - 1];
-  if (latestRes && (snap.nowS - latestRes.completedS) < 3600) {
+  if (latestRes && (snap.nowS - latestRes.completedS) < 15) {
     html += `
       <div class="result-card">
         <div class="rt">✓ ${escHtml(latestRes.headline)}</div>
@@ -274,7 +284,7 @@ export function renderTrackView(workspace, ctx) {
   // Real-World Sky target selected?
   const selReal = ui.realSkyMode !== "OFF" && ui.selectedRealId ? core.getRealSkyById(ui.selectedRealId) : null;
   if (selReal) {
-    html += renderRealSkyInspector(selReal, bodies, ctx);
+    html += renderRealSkyInspector(selReal, bodies);
   }
 
   // Simulated object selected
@@ -311,33 +321,47 @@ export function renderTrackView(workspace, ctx) {
       </div>`;
 
     if (chosen) {
-      const dur = isDeep ? chosen.deepDurS : chosen.durS;
-      const pay = isDeep ? chosen.deepEstPay : chosen.estPay;
-      const opBtns = ops.map(o =>
-        `<button class="btn sm ${o.kind === chosen.kind ? "on" : ""}" data-pick-op="${o.kind}" type="button">${escHtml(o.kind.replace("_", " ").toUpperCase())}</button>`
-      ).join("");
+      const deepDiffers = chosen.deepDurS !== chosen.durS || chosen.deepEstPay !== chosen.estPay;
+      const effectiveDeep = isDeep && deepDiffers;
+      const dur = effectiveDeep ? chosen.deepDurS : chosen.durS;
+      const pay = effectiveDeep ? chosen.deepEstPay : chosen.estPay;
+      const fee = chosen.fee || 0;
+      const title = effectiveDeep ? `DEEP ${chosen.title}` : chosen.title;
+      const opInfo = {
+        observe: ["Observe", "Identify unknown track & unlock dossier"], survey: ["Survey", "Run spectral assay → sellable Level-4 science package"],
+        service: ["Service", "Restore spacecraft health and reliability"], salvage: ["Salvage", "Recover materials and clear orbital debris"],
+        classify: ["Classify", "Improve the track solution and identify the object"], map_moon: ["Map Surface", "Survey lunar surface and locate useful sites"],
+        triangulate: ["Triangulate", "Combine observations for a more precise orbit"], deflect: ["Deflect", "Nudge a hazardous object away from impact"],
+        resupply: ["Resupply", "Deliver supplies to the selected asset"], repurpose: ["Repurpose", "Convert the asset to a useful new role"],
+      };
+      const opBtns = ops.map(o => {
+        const info = opInfo[o.kind] || [o.kind.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()), "Perform the selected orbital operation"];
+        return `<button class="btn sm ${o.kind === chosen.kind ? "on" : ""}" data-pick-op="${o.kind}" title="${escHtml(info[1])}" type="button">${escHtml(info[0])}</button>`;
+      }).join("");
       html += `
         <div class="sec-rule" style="margin-top:0;border-top:none;padding-top:0;">
-          <div class="sec-label"><span>ORBITAL OPERATIONS</span><span class="dim">${det.dispatchInReach ? "OWNED CRAFT ($0)" : (det.dispatchAllowed ? "CISLUNAR TUG" : "DEEP SPACE LOCKED")}</span></div>
+          <div class="sec-label"><span>ORBITAL OPERATIONS</span><span class="dim">${det.dispatchInReach ? "OWNED CRAFT ($0)" : (det.dispatchAllowed ? (obj.parent === "Earth" ? "EARTH GROUND OPS" : "CISLUNAR TUG") : "DEEP SPACE LOCKED")}</span></div>
           <div class="toolbar">${opBtns}</div>
-          <div class="seg-strip">
-            <button type="button" id="mode-std" class="${!isDeep ? "on" : ""}">STANDARD · ${fmtDur(chosen.durS)}</button>
-            <button type="button" id="mode-deep" class="${isDeep ? "on" : ""}">DEEP PASS · ${fmtDur(chosen.deepDurS)}</button>
-          </div>
+          <div class="op-practical">${escHtml((opInfo[chosen.kind] || ["", "Perform the selected orbital operation"])[1])}</div>
+          ${deepDiffers ? `<div class="seg-strip">
+            <button type="button" id="mode-std" class="${!effectiveDeep ? "on" : ""}" title="Baseline duration and return">STANDARD · ${fmtDur(chosen.durS)}</button>
+            <button type="button" id="mode-deep" class="${effectiveDeep ? "on" : ""}" title="Longer/deeper pass; estimates may differ">DEEP PASS · ${fmtDur(chosen.deepDurS)}</button>
+          </div>` : `<div class="dim">Standard pass · no distinct deep-pass benefit for this operation</div>`}
           <div class="readout-lines">
             ${chosen.ok
-              ? `<strong>${escHtml(chosen.title)}</strong><br>${escHtml(chosen.note)}${pay > 0 ? `<br>Est. Return: <span class="ok">+${fmtMoney(pay)}</span>` : ""}${chosen.fee > 0 ? ` · Fee: <span class="sig">-${fmtMoney(chosen.fee)}</span>` : ""}`
+              ? `<strong>${escHtml(title)}</strong><br>${escHtml(chosen.note)}${chosen.ok && !chosen.canAfford ? `<br><span class="sig">Need ${fmtMoney(fee)} · Have ${fmtMoney(snap.agency.funds)}</span>` : ""}${fee > 0 ? `<br>Fee ${fmtMoney(fee)}` : "Fee $0"}${pay > 0 ? ` · Est. Payout ${fmtMoney(pay)} · Net ${pay - fee >= 0 ? "+" : "−"}${fmtMoney(Math.abs(pay - fee))}` : ""}`
               : `<span class="sig">▲ ${escHtml(chosen.err || det.dispatchNote)}</span>`}
           </div>
           <button class="btn cta" id="insp-start-op" type="button" ${chosen.ok && chosen.canAfford ? "" : "disabled"}>
-            ${chosen.ok ? `EXECUTE ${escHtml(chosen.title)} (${fmtDur(dur)})` : (chosen.blocked ? "DEPLOY SPACECRAFT TO UNLOCK ZONE" : "UNAVAILABLE")}
+            ${chosen.ok && !chosen.canAfford ? "INSUFFICIENT FUNDS" : (chosen.ok ? `EXECUTE ${escHtml(title)} (${fmtDur(dur)})` : (chosen.blocked ? "DEPLOY SPACECRAFT TO UNLOCK ZONE" : "UNAVAILABLE"))}
           </button>
           ${chosen.blocked ? `<button class="btn sm signal" id="insp-go-launch" type="button" style="width:100%;margin-top:6px;">OPEN LAUNCH BAY TO BUILD DEEP-SPACE PROBE ▸</button>` : ""}
         </div>`;
     }
 
     html += `
-      <details class="tech-drawer" open>
+      <div class="dossier-box">${formatDossierHtml(dossiers, obj)}</div>
+      <details class="tech-drawer">
         <summary><span>EPHEMERIS, J2 &amp; RF TELEMETRY</span><span>▾</span></summary>
         <div class="tech-inner">
           <div class="kv-list" style="margin-bottom:0;">
@@ -350,8 +374,7 @@ export function renderTrackView(workspace, ctx) {
             ${obj.lvl >= 4 ? `<div class="kv-row"><span class="k">Assay (${escHtml(obj.spec)})</span><span class="v ok">${obj.pt.toFixed(0)} ppm Pt · ${obj.h2o.toFixed(0)}% H₂O</span></div>` : ""}
           </div>
         </div>
-      </details>
-      <div class="dossier-box">${formatDossierHtml(dossiers, obj)}</div>`;
+      </details>`;
   }
 
   html += renderWatchlist(snap, ctx);
@@ -377,14 +400,7 @@ export function renderTrackView(workspace, ctx) {
     const rl = insp.querySelector("#rs-to-lab");
     if (rl) rl.onclick = () => {
       actions.playClick();
-      const bR = bodies[selReal.parent]?.r || 6371;
-      actions.openInLab({
-        label: selReal.name,
-        parent: selReal.parent,
-        altKm: Math.max(180, Math.round(selReal.aKm - bR)),
-        ecc: Number(selReal.e.toFixed(4)),
-        incDeg: Number(selReal.iDeg.toFixed(2)),
-      });
+      actions.openInLab(realSkyLabConfig(selReal, bodies, actions));
     };
     const rc = insp.querySelector("#rs-clear");
     if (rc) rc.onclick = () => { actions.playClick(); ui.selectedRealId = null; actions.render(); };
@@ -449,6 +465,8 @@ export function renderTrackView(workspace, ctx) {
 
   const wd = insp.querySelector("#wl-dismiss");
   if (wd) wd.onclick = () => { actions.playClick(); ui.wl.dismissed = true; actions.saveWatchlist(); actions.render(); };
+  const wr = insp.querySelector("#wl-restore");
+  if (wr) wr.onclick = () => { actions.playClick(); ui.wl.dismissed = false; actions.saveWatchlist(); actions.render(); };
   insp.querySelectorAll("[data-wl-id]").forEach(b => {
     b.onclick = () => { actions.playLock(); actions.focusObject(Number(b.dataset.wlId), b.dataset.wlOp); };
   });

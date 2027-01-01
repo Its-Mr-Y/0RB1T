@@ -18,10 +18,7 @@
   } catch (_) {}
 
   function ensureContext() {
-    if (ctx) {
-      if (ctx.state === "suspended") ctx.resume().catch(() => {});
-      return ctx;
-    }
+    if (ctx) return ctx;
     const AC = global.AudioContext || global.webkitAudioContext;
     if (!AC) return null;
     try {
@@ -55,17 +52,33 @@
   }
 
   function isOn() {
-    return enabled;
+    return Boolean(enabled && (global.AudioContext || global.webkitAudioContext));
+  }
+
+  function syncContextState() {
+    if (!ctx) return;
+    if (enabled && !document.hidden) {
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    } else if (ctx.state === "running") {
+      ctx.suspend().catch(() => {});
+    }
   }
 
   function setEnabled(next) {
-    enabled = Boolean(next);
+    const requested = Boolean(next);
+    if (requested && !ensureContext()) {
+      enabled = false;
+      try { localStorage.setItem(PREF_KEY, "0"); } catch (_) {}
+      return false;
+    }
+    enabled = requested;
     try { localStorage.setItem(PREF_KEY, enabled ? "1" : "0"); } catch (_) {}
     if (enabled) {
-      ensureContext();
-      playLock();
+      syncContextState();
+      if (!document.hidden) playLock();
     } else if (ambGain && ctx) {
       ambGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.08);
+      syncContextState();
     }
     return enabled;
   }
@@ -190,6 +203,30 @@
     ambGain.gain.setTargetAtTime(isDerelictOrUnid ? 0.022 : 0.012, t, 0.3);
   }
 
+
+  // Soft, grounded two-note confirmation for a newly reached ORBI milestone.
+  function playMilestone() {
+    if (!isOn() || document.hidden) return;
+    const ac = ensureContext();
+    if (!ac) return;
+    const t = ac.currentTime;
+    for (const [frequency, offset, level] of [[523.25, 0, 0.042], [659.25, 0.105, 0.036]]) {
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(frequency, t + offset);
+      gain.gain.setValueAtTime(0.0001, t + offset);
+      gain.gain.exponentialRampToValueAtTime(level, t + offset + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + offset + 0.28);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(t + offset);
+      osc.stop(t + offset + 0.3);
+    }
+  }
+
+  document.addEventListener("visibilitychange", syncContextState);
+
   global.OrbitAudio = {
     isOn,
     setEnabled,
@@ -198,6 +235,7 @@
     playLock,
     playSignal,
     playAlert,
+    playMilestone,
     playTapeTick,
     updateAmbient,
   };

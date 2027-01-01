@@ -38,10 +38,10 @@ SQLite_API :: struct {
     column_double:    proc "c" (stmt: ^SQLite_Stmt, col: c.int) -> f64,
     column_text:      proc "c" (stmt: ^SQLite_Stmt, col: c.int) -> [^]u8,
     column_bytes:     proc "c" (stmt: ^SQLite_Stmt, col: c.int) -> c.int,
-    errmsg:           proc "c" (db: ^SQLite_DB) -> cstring,
     busy_timeout:     proc "c" (db: ^SQLite_DB, ms: c.int) -> c.int,
     libversion:       proc "c" () -> cstring,
     last_insert_rowid: proc "c" (db: ^SQLite_DB) -> i64,
+    changes:           proc "c" (db: ^SQLite_DB) -> c.int,
 }
 
 @(private)
@@ -110,9 +110,9 @@ sql_prepare :: proc(api: ^SQLite_API, db: ^SQLite_DB, query: string) -> (^SQLite
     return stmt, true
 }
 
-sql_bind_str :: proc(api: ^SQLite_API, stmt: ^SQLite_Stmt, idx: int, val: string) {
+sql_bind_str :: proc(api: ^SQLite_API, stmt: ^SQLite_Stmt, idx: int, val: string) -> c.int {
     cs := strings.clone_to_cstring(val, context.temp_allocator)
-    _ = api.bind_text(stmt, c.int(idx), cs, c.int(len(val)), SQLITE_TRANSIENT)
+    return api.bind_text(stmt, c.int(idx), cs, c.int(len(val)), SQLITE_TRANSIENT)
 }
 
 sql_col_str :: proc(api: ^SQLite_API, stmt: ^SQLite_Stmt, col: int, allocator := context.temp_allocator) -> string {

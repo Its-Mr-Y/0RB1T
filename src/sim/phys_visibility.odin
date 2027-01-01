@@ -11,11 +11,9 @@ RADAR_DETECTION_THRESH_DB   :: 10.0
 RADAR_CALIBRATION_CONST     :: 1.0e15 // Calibrated to 34m/70m DSN X-band planetary radar physics
 
 @(private="file")
-LN10 :: 2.30258509299404568402
-
 @(private="file")
 log10_safe :: proc(x: f64) -> f64 {
-    return math.ln(max(x, 1e-300)) / LN10
+    return math.ln(max(x, 1e-300)) / LN10_CONST
 }
 
 Visibility_Channel :: enum {

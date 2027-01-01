@@ -3,11 +3,11 @@
 import { escHtml, fmtMoney } from "../format.js";
 
 const STAFF_ROLES = [
-  { id: "flight",   label: "Flight Dynamics",   desc: "Faster orbital ops & lower tug fees" },
-  { id: "comms",    label: "Deep Space Comms",  desc: "Faster scans & sharper tracking sigma" },
-  { id: "spectra",  label: "Spectroscopy",      desc: "+15% calibrated science payouts" },
-  { id: "prop",     label: "Propulsion Eng.",   desc: "+4% launch spacecraft Δv" },
-  { id: "autonomy", label: "Autonomy & Mining", desc: "+10% mining & automated shuttle yield" },
+  { id: "flight",   label: "Flight Dynamics",   desc: "−8% operation time and −6% dispatch fees per added specialist; capped at 6 total." , cap: 6 },
+  { id: "comms",    label: "Deep Space Comms",  desc: "−10% scan time per added specialist; capped at 6 total." , cap: 6 },
+  { id: "spectra",  label: "Spectroscopy",      desc: "+12% science value per specialist (7 total max); after the first, each also improves tracking sigma by 12% (floor 0.45×)." , cap: 7 },
+  { id: "prop",     label: "Propulsion Eng.",   desc: "+5% launch Δv and +10% mining yield per added specialist; capped at 7 total." , cap: 7 },
+  { id: "autonomy", label: "Autonomy & AI",      desc: "+10% shuttle yield per added specialist; push wear also falls to its floor at 6 total." , cap: 6 },
 ];
 
 export function renderAgencyView(workspace, ctx) {
@@ -17,6 +17,10 @@ export function renderAgencyView(workspace, ctx) {
   const cf = snap.cashflow;
   const stations = snap.objects.filter(o => o.alive && o.own === ag.id && o.kind === "STN");
   const contracts = (ag.contracts || []).filter(c => !c.completed);
+  const contractAction = c => ({
+    "Debris Clearance": "CLEAR", "Asteroid Survey": "ASSAY", "Satellite Servicing": "SERVICE",
+    "UNID Classification": "SURVEY", "Comet Sample": "SAMPLE", "Moon Mapping": "MAP"
+  }[c.cat] || "SURVEY");
 
   workspace.className = "workspace split-even";
   workspace.innerHTML = `
@@ -37,7 +41,8 @@ export function renderAgencyView(workspace, ctx) {
                 <span class="h ${c.fulfilled ? "ok" : ""}">#${c.id} [${escHtml(c.cat)} · T${c.tier}] ${escHtml(c.title)}</span>
                 <span class="v ok">+${fmtMoney(c.reward)}</span>
               </div>
-              <div class="d" style="margin-bottom:8px;">${escHtml(c.client)} — ${escHtml(c.brief)}</div>
+              <div class="d" style="margin-bottom:4px;">${escHtml(c.client)} — ${escHtml(c.brief)}</div>
+              ${(() => { const target = snap.objects.find(o => o.id === c.targetId); const local = target && (target.parent === "Earth" || target.parent === "Moon" || target.parent === "Luna"); const action = contractAction(c); return `<div class="d" style="margin-bottom:8px;"><span class="status-pill ${local ? "ok" : "warn"}">${local ? "EARTH/LUNA" : "DEEP SPACE (needs owned craft)"}</span> · Action: Run ${action} on ${escHtml(target?.vis || `target #${c.targetId}`)}.</div>`; })()}
               <div class="toolbar" style="margin-bottom:0;">
                 ${!c.accepted
                   ? `<button class="btn sm signal" data-acc-c="${c.id}" type="button">ACCEPT CONTRACT</button>`
@@ -75,23 +80,23 @@ export function renderAgencyView(workspace, ctx) {
               <span class="h">${escHtml(st.vis)} (${escHtml(st.parent)})</span>
               <span class="v ok">Refineries ${st.ref}/${Math.max(1, st.sol)} · Sup ${Math.round(st.sup)}%</span>
             </div>
-            <div class="d" style="margin:4px 0 8px;">Depot: ${Math.round(st.dep)} kg prop · ${Math.round(st.ice)} kg ice · Each refinery earns +$65k/day when powered by solar arrays.</div>
+            <div class="d" style="margin:4px 0 8px;">Depot: ${Math.round(st.dep)} kg prop · ${Math.round(st.ice)} kg ice · Each refinery earns +$65k/day when powered by solar arrays. Refineries pause at 10% supplies or lower · Resupply $180k (run RESUPPLY in TRACK).</div>
             <div class="toolbar" style="margin-bottom:0;">
-              <button class="btn sm" data-add-sol="${st.id}" type="button">+ SOLAR ARRAY ($450k)</button>
-              <button class="btn sm signal" id="ag-exp-stn" data-add-ref="${st.id}" type="button">+ ORE REFINERY ($900k · +$65k/d)</button>
+              <button class="btn sm" data-add-sol="${st.id}" type="button">+ SOLAR ARRAY ($600k)</button>
+              <button class="btn sm signal" ${stations[0]?.id === st.id ? 'id="ag-exp-stn"' : ""} data-add-ref="${st.id}" type="button">+ ORE REFINERY ($1.5M · +$65k/d)</button>
             </div>
           </div>`).join("") || `<div class="dim">No owned orbital stations.</div>`}
 
         <div class="sec-rule">
-          <div class="sec-label"><span>SPECIALIST PERSONNEL</span><span class="dim">$250k HIRE · +$4k/d</span></div>
-          ${STAFF_ROLES.map(r => `
+          <div class="sec-label"><span>SPECIALIST PERSONNEL</span><span class="dim">$250k HIRE · +$8k/d</span></div>
+          ${STAFF_ROLES.map(r => { const count = ag.staff[r.id] || 0; const capped = count >= r.cap; return `
             <div class="wl-item">
               <div>
-                <div class="wt">${r.label} <span class="ok">×${ag.staff[r.id] || 0}</span></div>
-                <div class="ws">${r.desc}</div>
+                <div class="wt">${r.label} <span class="ok">×${count}/${r.cap}</span></div>
+                <div class="ws">${r.desc}${capped ? " · CAP REACHED" : ""}</div>
               </div>
-              <button class="btn sm" data-hire="${r.id}" type="button">HIRE ($250k)</button>
-            </div>`).join("")}
+              <button class="btn sm" data-hire="${r.id}" type="button" ${capped ? "disabled" : ""}>${capped ? "CAP REACHED" : "HIRE ($250k)"}</button>
+            </div>`; }).join("")}
         </div>
       </div>
     </section>`;

@@ -2,12 +2,12 @@
 // Zero duplicated physics or agency math in JS — all simulation executes inside `0rb1t-core.wasm`.
 
 import { DAY_S, OrbitCore } from "./src/wasm_core.js";
-import { closeGlossary, fmtClock, fmtDur, openGlossary } from "./src/format.js";
+import { closeGlossary, escHtml, fmtClock, fmtDur, openGlossary } from "./src/format.js";
 import { createCamera, exitFocus, focusObject, focusRealObject, renderViewport3D } from "./src/viewport3d.js";
 import { createCompanion } from "./src/companion.js";
 import { createAccountClient } from "./src/account.js";
 import { createSharedSkyClient, loadMpConfig, saveMpConfig } from "./src/shared_sky.js";
-import { showGuideModal, showHandoverModal, showReturnDigestModal, showSettingsModal } from "./src/modals.js";
+import { showGuideModal, showHandoverModal, showReturnDigestModal, showSettingsModal, hasActiveModal, closeActiveModal } from "./src/modals.js";
 
 import { renderTrackView } from "./src/views/track.js";
 import { renderLabView } from "./src/views/lab.js";
@@ -26,6 +26,10 @@ const ONBOARD_KEY = "0rb1t_onboarded_v2";
 const WATCHLIST_KEY = "0rb1t_watchlist_v2";
 const SURFACE_KEY = "0rb1t_surface_v2";
 const REALSKY_MODE_KEY = "0rb1t_realsky_mode_v5";
+const CAM_PRESET_KEY = "0rb1t_cam_preset_v6";
+const CORRUPT_KEY = "0rb1t_corrupt_save_backup";
+const TUCK_KEY = "0rb1t_orbi_tucked_v4";
+const SEEN_MILESTONE_KEY = "0rb1t_orbi_seen_ms_v4";
 
 const OPS_TABS = [
   { id: "flight",  label: "FLEET & OPS",   hint: "Owned probes, shuttles & RF command queue" },
@@ -43,7 +47,7 @@ const REC_TABS = [
 const ALL_APPS = [
   { id: "track",   label: "TRACK" },
   { id: "lab",     label: "LAB" },
-  { id: "catlog",  label: "CATLOG" },
+  { id: "catlog",  label: "CATALOG" },
   { id: "flight",  label: "FLIGHT" },
   { id: "traject", label: "TRAJECT" },
   { id: "spectra", label: "SPECTRA" },
@@ -57,8 +61,16 @@ const AUDIO = globalThis.OrbitAudio || {
   playClick() {}, playLock() {}, playSignal() {}, playAlert() {}, playTapeTick() {}, updateAmbient() {},
 };
 
+function readStore(key, fallback = null) {
+  try { const v = localStorage.getItem(key); return v == null ? fallback : v; }
+  catch (_) { return fallback; }
+}
+function writeStore(key, val) {
+  try { localStorage.setItem(key, String(val)); return true; }
+  catch (_) { return false; }
+}
 function loadJson(key, fallback) {
-  try { const v = JSON.parse(localStorage.getItem(key) || "null"); return v ?? fallback; }
+  try { const v = JSON.parse(readStore(key, "null") || "null"); return v ?? fallback; }
   catch (_) { return fallback; }
 }
 
@@ -70,32 +82,44 @@ async function boot() {
 
   // Restore saved session or seed fresh Solar System
   let offlineDigest = null;
-  const saved = loadJson(SAVE_KEY, null);
+  const rawSaved = readStore(SAVE_KEY, null);
+  let saved = null, corruptSave = false, saveSeq = 0;
+  try { saved = rawSaved == null ? null : JSON.parse(rawSaved); } catch (_) {}
   if (saved && saved.schema === 6 && saved.seed && saved.nowS) {
+    saveSeq = Number(saved.saveSeq) || 0;
     core.init(saved.seed, 0, saved.nowS);
     const imp = core.dispatch({ cmd: "import_save", ...saved });
     if (imp?.ok) {
       const elapsedS = Math.floor((Date.now() - (saved.lastWallMs || Date.now())) / 1000);
       if (elapsedS > 10) {
+        if (elapsedS > 90 * DAY_S) offlineDigest = { elapsedS: 90 * DAY_S, capped: true };
         const snap = core.refreshSnapshot(true);
         const dig = core.dispatch({ cmd: "advance", targetS: snap.nowS + Math.min(elapsedS, 90 * DAY_S) });
-        if (dig?.ok && elapsedS >= 600) offlineDigest = dig;
+        if (dig?.ok && elapsedS >= 600) offlineDigest = { ...dig, capped: elapsedS > 90 * DAY_S };
       }
+    } else {
+      corruptSave = true;
+      if (rawSaved != null) writeStore(CORRUPT_KEY, rawSaved);
+      core.init(2026, 7, Math.floor(Date.now() / 1000));
     }
   } else {
+    if (rawSaved != null) {
+      corruptSave = true;
+      writeStore(CORRUPT_KEY, rawSaved);
+    }
     core.init(2026, 7, Math.floor(Date.now() / 1000));
   }
 
   const initSnap = core.refreshSnapshot(true);
   const wren = initSnap.objects.find(o => o.des === "WREN-01") || initSnap.objects[0];
+  const starterTarget = initSnap.objects.find(o => o.alive && o.kind === "UNID" && o.parent === "Earth");
+  const restoredCamPreset = readStore(CAM_PRESET_KEY, "Earth_LEO");
 
   const savedSurface = (() => {
-    try { const v = localStorage.getItem(SURFACE_KEY); return (v === "full" || v === "guided" || v === "mission") ? v : "guided"; }
-    catch (_) { return "guided"; }
+    const v = readStore(SURFACE_KEY); return (v === "full" || v === "guided" || v === "mission") ? v : "guided";
   })();
   const savedRsMode = (() => {
-    try { const v = localStorage.getItem(REALSKY_MODE_KEY); return (v === "OFF" || v === "OVERLAY" || v === "ONLY") ? v : "OFF"; }
-    catch (_) { return "OFF"; }
+    const v = readStore(REALSKY_MODE_KEY); return (v === "OFF" || v === "OVERLAY" || v === "ONLY") ? v : "OFF";
   })();
 
   const ui = {
@@ -104,8 +128,8 @@ async function boot() {
     realSkyMode: savedRsMode,
     speed: 1,
     previewOffsetS: 0,
-    cam: createCamera("Earth_LEO"),
-    selectedObjId: wren?.id ?? null,
+    cam: createCamera(restoredCamPreset || "Earth_LEO"),
+    selectedObjId: !initSnap.progress?.milestones?.observe ? (starterTarget?.id ?? wren?.id ?? null) : (wren?.id ?? null),
     selectedFleetId: wren?.id ?? null,
     selectedRealId: null,
     selectedOp: "observe",
@@ -150,21 +174,49 @@ async function boot() {
   };
 
   let saveTimer = null;
+  let lastSavedRev = core.getSnapshot().rev;
+  let staleSave = false;
   function exportSaveObj() {
     const obj = core.dispatch({ cmd: "export_save" });
     obj.lastWallMs = Date.now();
+    obj.saveSeq = ++saveSeq;
     return obj;
   }
 
   function saveNow(syncImmediate = false) {
+    if (corruptSave && !syncImmediate) return;
+    if (staleSave) { setPrompt("A newer save exists in another tab. This tab will not overwrite it."); return; }
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(exportSaveObj())); } catch (_) {}
+    const rev = core.getSnapshot().rev;
+    if (rev === lastSavedRev && !syncImmediate) return;
+    writeStore(SAVE_KEY, JSON.stringify(exportSaveObj()));
+    lastSavedRev = rev;
     account.onLocalSave(syncImmediate);
   }
   function scheduleSave(syncImmediate = false) {
     if (syncImmediate) { saveNow(true); return; }
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => saveNow(false), 350);
+  }
+
+  window.addEventListener("storage", ev => {
+    if (ev.key !== SAVE_KEY || !ev.newValue) return;
+    try {
+      const incoming = JSON.parse(ev.newValue);
+      if (Number(incoming.saveSeq) > saveSeq) {
+        staleSave = true;
+        setPrompt("A newer save exists in another tab. Reload this tab before saving more progress.");
+      }
+    } catch (_) {}
+  });
+
+  function validateSelections() {
+    const snap = core.getSnapshot();
+    if (!snap.objects.some(o => o.alive && o.id === ui.selectedObjId)) {
+      ui.selectedObjId = snap.objects.find(o => o.alive && o.kind === "UNID" && o.parent === "Earth")?.id ?? snap.objects.find(o => o.alive)?.id ?? null;
+    }
+    if (!snap.objects.some(o => o.alive && o.id === ui.selectedFleetId)) ui.selectedFleetId = snap.objects.find(o => o.alive)?.id ?? null;
+    if (ui.selectedRealId && !core.getRealSkyById(ui.selectedRealId)) ui.selectedRealId = null;
   }
 
   function setPrompt(msg) {
@@ -185,7 +237,10 @@ async function boot() {
       if (saveObj && saveObj.seed && saveObj.nowS) {
         core.dispatch({ cmd: "import_save", ...saveObj });
         core.refreshSnapshot(true);
-        saveNow(false);
+        validateSelections();
+        corruptSave = false; staleSave = false;
+        writeStore(CORRUPT_KEY, "");
+        saveNow(true);
         renderWorkspace();
         refreshMeta();
       }
@@ -209,23 +264,22 @@ async function boot() {
     isSignedIn: () => Boolean(account.getSession()),
     openAccountModal: () => account.openModal(),
     playClick: () => AUDIO.playClick(),
+    playMilestone: () => AUDIO.playMilestone?.(),
   });
 
   const actions = {
     render: () => { renderWorkspace(); refreshMeta(); },
-    refreshMeta: () => refreshMeta(),
     setPrompt,
     playClick: () => AUDIO.playClick(),
     playLock: () => AUDIO.playLock(),
     playSignal: () => AUDIO.playSignal(),
     playAlert: () => AUDIO.playAlert(),
-    saveWatchlist: () => { try { localStorage.setItem(WATCHLIST_KEY, JSON.stringify(ui.wl)); } catch (_) {} },
-    saveNow,
+    saveWatchlist: () => { writeStore(WATCHLIST_KEY, JSON.stringify(ui.wl)) },
 
     navigateTo(appId) {
       if (ui.surfaceMode === "mission") {
         ui.surfaceMode = "guided";
-        try { localStorage.setItem(SURFACE_KEY, ui.surfaceMode); } catch (_) {}
+        writeStore(SURFACE_KEY, ui.surfaceMode);
       }
       ui.app = appId;
       renderWorkspace();
@@ -260,9 +314,25 @@ async function boot() {
       renderWorkspace();
     },
 
+    setRealSkyMode(mode) {
+      ui.realSkyMode = mode;
+      writeStore(REALSKY_MODE_KEY, mode);
+      if (mode === "OFF") { ui.selectedRealId = null; exitFocus(ui.cam); }
+      else shared.refreshLiveRealSky(core);
+      markViewportDirty();
+      renderWorkspace(); refreshMeta();
+    },
+    restoreWatchlist() { ui.wl = loadJson(WATCHLIST_KEY, { dismissed: false }); renderWorkspace(); },
+
     dispatchAndRefresh(payload) {
+      if (payload?.cmd === "start_op" && ui.previewOffsetS !== 0) {
+        ui.previewOffsetS = 0; updatePreviewUi(); markViewportDirty();
+        setPrompt("Returned to live time to start operation");
+      }
       const res = core.dispatch(payload);
       core.refreshSnapshot(true);
+      validateSelections();
+      markViewportDirty();
       scheduleSave(false);
       renderWorkspace();
       refreshMeta();
@@ -313,6 +383,8 @@ async function boot() {
       const r = core.dispatch({ cmd: "import_save", ...parsed });
       if (r?.ok) {
         core.refreshSnapshot(true);
+        validateSelections();
+        corruptSave = false; staleSave = false;
         saveNow(true);
         AUDIO.playSignal();
         setPrompt("Imported save JSON successfully.");
@@ -326,9 +398,15 @@ async function boot() {
 
     factoryReset() {
       core.dispatch({ cmd: "reset", seed: 2026, nowS: Math.floor(Date.now() / 1000) });
+      [WATCHLIST_KEY, TUCK_KEY, SEEN_MILESTONE_KEY, CORRUPT_KEY].forEach(k => writeStore(k, ""));
+      ui.wl = { dismissed: false };
+      corruptSave = false; staleSave = false;
+      exitFocus(ui.cam);
       const snap = core.refreshSnapshot(true);
       const w = snap.objects.find(o => o.des === "WREN-01") || snap.objects[0];
       ui.selectedObjId = w?.id ?? null;
+      ui.selectedFleetId = w?.id ?? null;
+      markViewportDirty();
       ui.selectedRealId = null;
       companion.resetSeen();
       saveNow(true);
@@ -366,7 +444,7 @@ async function boot() {
     } else {
       html += ALL_APPS.map(a => `<button class="${ui.app === a.id ? "active" : ""}" data-nav="${a.id}" type="button">${a.label}</button>`).join("");
       html += `<button class="mode-btn" data-surface="mission" type="button">MISSION CTRL</button>`;
-      html += `<button class="mode-btn" data-surface="guided" type="button">COMPACT</button>`;
+      html += `<button class="mode-btn" data-surface="guided" type="button">GUIDED</button>`;
     }
     dock.innerHTML = html;
 
@@ -377,7 +455,7 @@ async function boot() {
       b.onclick = () => {
         AUDIO.playClick();
         ui.surfaceMode = b.dataset.surface;
-        try { localStorage.setItem(SURFACE_KEY, ui.surfaceMode); } catch (_) {}
+        writeStore(SURFACE_KEY, ui.surfaceMode);
         renderWorkspace();
         refreshMeta();
       };
@@ -385,6 +463,7 @@ async function boot() {
   }
 
   function renderWorkspace() {
+    markViewportDirty();
     if (ui.surfaceMode === "mission") {
       renderMissionCtrlView(ws, ctx);
       return;
@@ -430,6 +509,7 @@ async function boot() {
     }
   }
 
+  let lastDockSig = "", lastCompanionSig = "";
   function refreshMeta() {
     const snap = core.getSnapshot();
     const alive = snap.objects.filter(o => o.alive).length;
@@ -465,8 +545,10 @@ async function boot() {
       if (b) b.classList.toggle("on", ui.speed === sp);
     }
 
-    renderDock();
-    companion.render();
+    const dockSig = `${ui.surfaceMode}|${ui.app}|${sciCnt}|${readyCtr}|${activeOps}`;
+    if (dockSig !== lastDockSig) { lastDockSig = dockSig; renderDock(); }
+    const companionSig = `${ui.app}|${ui.selectedObjId}|${JSON.stringify(snap.progress?.milestones || {})}|${(snap.scienceQueue || []).length}|${(snap.operations || []).filter(o => !o.completed).length}`;
+    if (companionSig !== lastCompanionSig) { lastCompanionSig = companionSig; companion.render(); }
   }
 
   // Bind top bar controls
@@ -484,7 +566,7 @@ async function boot() {
       AUDIO.playClick();
       const order = ["OFF", "OVERLAY", "ONLY"];
       ui.realSkyMode = order[(order.indexOf(ui.realSkyMode) + 1) % order.length];
-      try { localStorage.setItem(REALSKY_MODE_KEY, ui.realSkyMode); } catch (_) {}
+      writeStore(REALSKY_MODE_KEY, ui.realSkyMode);
       if (ui.realSkyMode !== "OFF") shared.refreshLiveRealSky(core);
       renderWorkspace();
       refreshMeta();
@@ -527,6 +609,10 @@ async function boot() {
     AUDIO.playClick();
     advPop.classList.toggle("open");
   };
+  document.addEventListener("keydown", ev => {
+    const gl = ev.target.closest?.("[data-gloss]");
+    if (gl && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); openGlossary(gl.dataset.gloss, gl); }
+  });
   document.addEventListener("click", ev => {
     if (!advPop.contains(ev.target) && ev.target.id !== "btn-adv-toggle") advPop.classList.remove("open");
     const gl = ev.target.closest?.("[data-gloss]");
@@ -566,24 +652,44 @@ async function boot() {
     const pct = 50 + (ui.previewOffsetS / (3 * 3600)) * 50;
     playheadEl.style.left = `${Math.max(0, Math.min(100, pct))}%`;
     liveBtn.style.display = Math.abs(ui.previewOffsetS) > 30 ? "" : "none";
+    trackEl.setAttribute("aria-valuenow", String(ui.previewOffsetS));
   }
   let scrubbing = false;
+  let viewportDirty = true;
+  function markViewportDirty() { viewportDirty = true; }
   function applyScrub(clientX) {
     const r = trackEl.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
     ui.previewOffsetS = Math.round((frac - 0.5) * 6 * 3600);
-    updatePreviewUi();
+    updatePreviewUi(); markViewportDirty();
   }
+  trackEl.setAttribute("role", "slider");
+  trackEl.setAttribute("tabindex", "0");
+  trackEl.setAttribute("aria-label", "Orbit preview time offset");
+  trackEl.setAttribute("aria-valuemin", "-10800");
+  trackEl.setAttribute("aria-valuemax", "10800");
   trackEl.addEventListener("pointerdown", ev => { scrubbing = true; trackEl.setPointerCapture?.(ev.pointerId); applyScrub(ev.clientX); });
   trackEl.addEventListener("pointermove", ev => { if (scrubbing) applyScrub(ev.clientX); });
-  trackEl.addEventListener("pointerup", () => { scrubbing = false; });
-  liveBtn.onclick = () => { AUDIO.playClick(); ui.previewOffsetS = 0; updatePreviewUi(); };
+  const endScrub = () => { scrubbing = false; };
+  trackEl.addEventListener("pointerup", endScrub);
+  trackEl.addEventListener("pointercancel", endScrub);
+  trackEl.addEventListener("keydown", ev => {
+    const step = ev.shiftKey ? 600 : 60;
+    if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") ui.previewOffsetS += (ev.key === "ArrowLeft" ? -step : step);
+    else if (ev.key === "Home") ui.previewOffsetS = -10800;
+    else if (ev.key === "End") ui.previewOffsetS = 10800;
+    else if (ev.key === "PageUp" || ev.key === "PageDown") ui.previewOffsetS += ev.key === "PageUp" ? 1800 : -1800;
+    else return;
+    ev.preventDefault(); ui.previewOffsetS = Math.max(-10800, Math.min(10800, ui.previewOffsetS)); updatePreviewUi(); markViewportDirty();
+  });
+  liveBtn.onclick = () => { AUDIO.playClick(); ui.previewOffsetS = 0; updatePreviewUi(); markViewportDirty(); };
 
   // Keyboard shortcuts
   window.addEventListener("keydown", ev => {
-    if (ev.target && /INPUT|TEXTAREA|SELECT/.test(ev.target.tagName)) return;
+    if (hasActiveModal()) { if (ev.key === "Escape") closeActiveModal(); return; }
+    if (ev.target && ( /INPUT|TEXTAREA|SELECT|BUTTON|A|SUMMARY/.test(ev.target.tagName) || ev.target.closest?.('[role="button"], [role="slider"]'))) return;
     if (ev.key === " ") { ev.preventDefault(); setSpeed(ui.speed > 0 ? 0 : 1); }
-    else if (ev.key === "Escape") { closeGlossary(); exitFocus(ui.cam); renderWorkspace(); }
+    else if (ev.key === "Escape") { closeGlossary(); exitFocus(ui.cam); renderWorkspace(); markViewportDirty(); }
     else if (ev.key.toLowerCase() === "f" && ui.selectedObjId != null) { actions.focusObject(ui.selectedObjId); }
     else if (ev.key === "0") { ui.surfaceMode = ui.surfaceMode === "mission" ? "guided" : "mission"; renderWorkspace(); refreshMeta(); }
     else if (ev.key >= "1" && ev.key <= "9") {
@@ -607,10 +713,14 @@ async function boot() {
   if (ui.mp.connected) shared.startPolling();
   if (ui.realSkyMode !== "OFF") shared.refreshLiveRealSky(core);
 
-  if (!localStorage.getItem(ONBOARD_KEY)) {
-    showHandoverModal(() => {
-      try { localStorage.setItem(ONBOARD_KEY, "1"); } catch (_) {}
+  if (corruptSave) setPrompt("A local save is corrupt or uses an unsupported schema. It was preserved for recovery; import a valid JSON save or Factory Reset to replace it.");
+  if (offlineDigest?.capped) setPrompt("Offline catch-up was capped at 90 days; elapsed time beyond the cap was not simulated.");
+  if (!readStore(ONBOARD_KEY)) {
+    showHandoverModal(choice => {
+      writeStore(ONBOARD_KEY, "1");
+      if (choice && typeof choice.audio === "boolean") AUDIO.setEnabled?.(choice.audio);
       AUDIO.playSignal();
+      if (offlineDigest) setTimeout(() => showReturnDigestModal(offlineDigest), 220);
     });
   } else if (offlineDigest) {
     showReturnDigestModal(offlineDigest);
@@ -635,12 +745,14 @@ async function boot() {
         if (adv?.ok) {
           if (adv.opsCompleted > 0 || adv.newEvents > 0 || adv.netFunds !== 0) {
             core.refreshSnapshot(true);
+            markViewportDirty();
             if (adv.opsCompleted > 0) AUDIO.playSignal();
             renderWorkspace();
             refreshMeta();
             scheduleSave(false);
           } else {
             core.syncClock(adv.nowS, adv.rev);
+            markViewportDirty();
           }
         }
       }
@@ -664,28 +776,39 @@ async function boot() {
 
     if (nowMs - lastSaveMs > 20_000) {
       lastSaveMs = nowMs;
-      scheduleSave(false);
+      if (core.getSnapshot().rev !== lastSavedRev) scheduleSave(false);
     }
 
     const canvas = document.getElementById("track-canvas");
-    if (canvas) {
+    if (canvas && !canvas.dataset.dirtyBound) {
+      canvas.dataset.dirtyBound = "1";
+      ["pointerdown", "pointermove", "wheel", "dblclick"].forEach(type => canvas.addEventListener(type, markViewportDirty, { passive: true }));
+    }
+    if (canvas && !document.hidden && (ui.speed > 0 || viewportDirty)) {
       renderViewport3D(canvas, core, ui.cam, {
         selectedObjId: ui.selectedObjId,
         selectedRealId: ui.selectedRealId,
         previewOffsetS: ui.previewOffsetS,
         realSkyMode: ui.realSkyMode,
       });
+      if (ui.cam.preset) writeStore(CAM_PRESET_KEY, ui.cam.preset);
+      viewportDirty = false;
     }
 
-    requestAnimationFrame(tick);
+    if (!document.hidden) requestAnimationFrame(tick);
   }
   requestAnimationFrame(tick);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { lastFrameMs = performance.now(); markViewportDirty(); requestAnimationFrame(tick); }
+  });
+  window.addEventListener("resize", markViewportDirty);
 }
 
 boot().catch(err => {
   console.error("[0rb1t] Boot failed:", err);
   const ws = document.getElementById("workspace");
   if (ws) {
-    ws.innerHTML = `<div style="padding:24px;color:var(--alert);"><b>0RB1T WASM BOOT ERROR</b><br>${String(err?.message || err)}</div>`;
+    ws.innerHTML = `<div style="padding:24px;color:var(--alert);"><b>0RB1T WASM BOOT ERROR</b><br>${escHtml(String(err?.message || err))}<br><button type="button" id="boot-retry">RETRY INITIALIZATION</button></div>`;
+    ws.querySelector("#boot-retry")?.addEventListener("click", () => location.reload());
   }
 });

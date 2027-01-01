@@ -151,7 +151,7 @@ orbit_avg_shielded_krad_day :: proc(orbit: Kepler_Elements, rad_hardening: f64, 
 
 // Accumulates radiation dose over `dt_s` and enforces recoverable-first fault policy.
 apply_radiation_exposure :: proc(obj: ^Space_Object, dt_s: f64, now_s: i64) -> (dose_added_krad: f64, triggered_fault: bool) {
-    if obj == nil || !obj.alive || dt_s <= 0.0 {
+    if obj == nil || !obj.alive || dt_s <= 0.0 || math.is_nan(dt_s) || math.is_inf(dt_s, 0) {
         return 0.0, false
     }
 
@@ -178,7 +178,7 @@ apply_radiation_exposure :: proc(obj: ^Space_Object, dt_s: f64, now_s: i64) -> (
 
 // Applies solar-flux-scaled cryogenic propellant boil-off and updates remaining delta-v.
 apply_cryo_boiloff :: proc(obj: ^Space_Object, dt_s: f64, now_s: i64) -> Boiloff_Result {
-    if obj == nil || !obj.alive || dt_s <= 0.0 {
+    if obj == nil || !obj.alive || dt_s <= 0.0 || math.is_nan(dt_s) || math.is_inf(dt_s, 0) {
         return Boiloff_Result{empty = (obj != nil && obj.propellant_kg <= 0.0)}
     }
     if obj.propellant_kg <= 0.0 {
@@ -192,7 +192,7 @@ apply_cryo_boiloff :: proc(obj: ^Space_Object, dt_s: f64, now_s: i64) -> Boiloff
     helio_pos, _ := kepler_heliocentric_state(obj.orbit, now_s)
     r_sun_km := v3_len(helio_pos)
     if r_sun_km < SOLAR_BODIES[.Sun].radius_km {
-        r_sun_km = AU_KM
+        r_sun_km = SOLAR_BODIES[.Sun].radius_km
     }
     r_au := r_sun_km / AU_KM
     flux := SOLAR_FLUX_1AU_W_M2 / (r_au * r_au)

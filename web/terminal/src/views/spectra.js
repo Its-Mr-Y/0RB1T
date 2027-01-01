@@ -41,7 +41,7 @@ export function renderSpectraView(workspace, ctx) {
             <span class="lead-name">${fmtMoney(totalQ)}</span>
             <span class="status-pill ${queue.length ? "ok" : ""}">${queue.length} PACKAGES</span>
           </div>
-          <div class="lead-role">Run Spectral Assays (LVL 4) on UNIDs, asteroids, or comets to generate calibrated data packages for consortia brokering.</div>
+          <div class="lead-role">Run a Spectral Assay in TRACK; completion raises knowledge to Level 4 and queues one calibrated package. One brokerable package per body; repeat assays refine covariance only.</div>
           <button class="btn cta" id="sp-sell" type="button" ${queue.length ? "" : "disabled"}>
             ${queue.length ? `BROKER ALL SCIENCE (+${fmtMoney(totalQ)})` : "NO PACKAGES QUEUED"}
           </button>
@@ -54,11 +54,12 @@ export function renderSpectraView(workspace, ctx) {
 
         <div class="sec-rule">
           <div class="sec-label"><span>READY TO SELL</span></div>
+          <div class="dim" style="font-size:11px;margin:8px 0;"><b>Spectral classes:</b> C Carbonaceous/Water · S Silicate · M Metallic/Platinum · D/P Primitive Organic · V Basaltic</div>
           ${queue.map(p => `
             <div class="ev-row">
               <div class="h ok">${escHtml(p.name)} · +${fmtMoney(p.amount)}</div>
               <div class="d">Class ${escHtml(p.spectral)} · Calibrated Level-4 Assay</div>
-            </div>`).join("") || `<div class="dim">Select an unassayed contact in TRACK and execute a Spectral Assay.</div>`}
+            </div>`).join("") || `<div class="dim">Queue empty: run a Spectral Assay on an unbrokered track in TRACK to create a sellable Level-4 package.</div>`}
         </div>
       </div>
     </aside>`;
@@ -76,7 +77,22 @@ export function renderSpectraView(workspace, ctx) {
 
     const pad = 34;
     g.strokeStyle = "rgba(140,146,150,0.28)";
-    g.strokeRect(pad, 20, w - pad - 16, h - 52);
+    const plotW = w - pad - 16, plotH = h - 52, plotTop = 20;
+    g.strokeRect(pad, plotTop, plotW, plotH);
+    g.fillStyle = pal.inkDim;
+    g.font = '10px ui-monospace, Consolas, monospace';
+    [0, 25, 50, 75, 100].forEach(value => {
+      const y = plotTop + (1 - value / 100) * plotH;
+      g.beginPath(); g.moveTo(pad - 3, y); g.lineTo(pad, y); g.strokeStyle = "rgba(140,146,150,0.55)"; g.stroke();
+      g.fillText(`${value}%`, 2, y + 3);
+    });
+    [0.4, 0.8, 1.2, 1.6, 2.0, 2.5].forEach(wl => {
+      const x = pad + ((wl - 0.4) / 2.1) * plotW;
+      g.beginPath(); g.moveTo(x, plotTop + plotH); g.lineTo(x, plotTop + plotH + 3); g.stroke();
+      g.fillText(wl.toFixed(1), x - 8, plotTop + plotH + 14);
+    });
+    g.fillText("Reflectance", 3, 12);
+    g.fillText("Wavelength (µm): 0.4–2.5", Math.max(pad, w - 190), 12);
 
     const ptNorm = Math.min(1, obj.pt / 240);
     const h2oNorm = Math.min(1, obj.h2o / 55);
@@ -102,9 +118,7 @@ export function renderSpectraView(workspace, ctx) {
 
     g.fillStyle = pal.inkDim;
     g.font = '10px ui-monospace, Consolas, monospace';
-    g.fillText("0.4 µm (VIS)", pad, h - 14);
-    g.fillText("1.0 µm (Fe/Si)", pad + (w - pad - 16) * 0.28, h - 14);
-    g.fillText("1.9 µm (H₂O ICE)", pad + (w - pad - 16) * 0.68, h - 14);
+
   }
 
   const sellBtn = workspace.querySelector("#sp-sell");

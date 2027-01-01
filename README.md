@@ -28,7 +28,7 @@ Also includes a one-click zero-tab **`MISSION CTRL`** 3-column cockpit and the *
 Every platform — **Web (`0rb1t.mr-y.dev`)**, **Local Desktop (`0rb1t desk`)**, **Android WebView (`0RB1T.apk`)**, **OpenGame**, and the **Proxmox Shared Sky host (`0rb1t serve`)** — runs **one single pure-Odin orbital simulation (`src/sim/`)**:
 
 - `src/sim/` — Zero-OS pure Odin orbital mechanics, 3D Lambert solver, J2/drag/radiation/aerocapture, Real-World Sky propagator, agency economy, and unified `Session` dispatcher (compiles identically to native x64 AND `js_wasm32`).
-- `src/wasm/` — Zero-dependency `0rb1t-core.wasm` (~707 KB) exposing zero-copy `Float64Array` linear-memory frame buffers (<0.5 ms/frame for 1,600+ objects) and JSON command dispatch.
+- `src/wasm/` — Zero-dependency `0rb1t-core.wasm` exposing zero-copy `Float64Array` linear-memory frame buffers (<0.5 ms/frame for 1,600+ objects) and JSON command dispatch.
 - `src/host/` — Native SQLite3 WAL persistence, accounts/cloud saves, Shared Sky HTTP/1.1 API, live `/api/v1/realsky` feed, and static web/WASM host.
 - `web/terminal/` — Clean, zero-bundler ES modules (`app.js`, `src/*.js`, `src/views/*.js`) for UI and Canvas 2D software 3D projection — zero duplicated physics math.
 
@@ -54,7 +54,7 @@ Tested on Linux and Windows with Odin `dev-2026-12` + `lld` (`wasm-ld`). Zero ex
 
 ## Versioning (`v1` → `v2` → `v3` ...)
 
-0RB1T uses a monotonic integer version scheme tracked in [`VERSION`](VERSION). Run `node tools/bump-version.mjs` to advance all Odin, Web, PWA Service Worker, OpenGame, and Android surfaces to the next release, then rebuild `web/terminal/0rb1t-core.wasm`.
+0RB1T uses a monotonic integer version scheme tracked in [`VERSION`](VERSION). Run `node tools/bump-version.mjs` to advance the version source and Odin, Web, PWA Service Worker, OpenGame, and Android version inputs. This does not build an Android package: run the appropriate Android build script separately (`tools/app-local.sh` or `tools/app-linux.sh`). Rebuild `web/terminal/0rb1t-core.wasm` separately as well.
 
 ## Development
 

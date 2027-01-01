@@ -2,6 +2,8 @@
 
 import { escHtml, fmtDur, gTerm } from "../format.js";
 
+const canvasPalette = () => globalThis.OrbitTheme?.getPalette?.() || { bg: "#0a0c0d", ink: "#e8e6e0", inkDim: "#7b8288", signal: "#e27d4c", ok: "#88b594" };
+
 const DESTS = [
   { id: "Moon",      label: "LUNA" },
   { id: "Mars",      label: "MARS" },
@@ -15,9 +17,9 @@ const DESTS = [
 export function renderTrajectView(workspace, ctx) {
   const { core, ui, actions } = ctx;
   const snap = core.getSnapshot();
-  const probes = snap.objects.filter(o => o.alive && o.own === snap.agency.id && o.kind !== "STN");
+  const probes = snap.objects.filter(o => o.alive && o.own === snap.agency.id && o.kind !== "STN" && o.dv > 0);
   if (!probes.some(p => p.id === ui.trajectProbeId) && probes.length) {
-    ui.trajectProbeId = probes[0].id;
+    ui.trajectProbeId = probes.slice().sort((a, b) => b.dv - a.dv)[0].id;
   }
   const probe = probes.find(p => p.id === ui.trajectProbeId) || null;
   const plan = core.dispatch({ cmd: "traject_plan", dest: ui.trajectDest, probeId: probe?.id || 0 });
@@ -59,19 +61,19 @@ export function renderTrajectView(workspace, ctx) {
 
         <div class="kv-list">
           <div class="kv-row"><span class="k">Solver</span><span class="v ok">${plan.isLambert ? gTerm("Lambert", "3D Lambert Porkchop") : (plan.mode === "SLINGSHOT" ? "Earth→Mars→Jupiter Slingshot" : gTerm("Hohmann", "Hohmann Two-Burn"))}</span></div>
-          <div class="kv-row"><span class="k">Departure Burn (Δv₁)</span><span class="v">${Math.round(plan.dv1).toLocaleString()} m/s</span></div>
-          <div class="kv-row"><span class="k">Capture Burn (Δv₂)</span><span class="v ${useAero ? "ok" : ""}">${useAero ? "0 m/s (AEROCAPTURE)" : `${Math.round(plan.dv2).toLocaleString()} m/s`}</span></div>
+          ${plan.mode === "SLINGSHOT" ? `<div class="kv-row"><span class="k">Route Total Δv</span><span class="v">${Math.round(plan.totalDv).toLocaleString()} m/s</span></div>` : `<div class="kv-row"><span class="k">Departure Burn (Δv₁)</span><span class="v">${Math.round(plan.dv1).toLocaleString()} m/s</span></div><div class="kv-row"><span class="k">Capture Burn (Δv₂)</span><span class="v ${useAero ? "ok" : ""}">${useAero ? "0 m/s (AEROCAPTURE)" : `${Math.round(plan.dv2).toLocaleString()} m/s`}</span></div>`}
           <div class="kv-row"><span class="k">Required ${gTerm("dv", "Δv")}</span><span class="v ${hasDv ? "ok" : "crit"}">${Math.round(reqDv).toLocaleString()} m/s</span></div>
           <div class="kv-row"><span class="k">Flight Duration (TOF)</span><span class="v">${fmtDur(plan.tofS)}</span></div>
+          ${Number.isFinite(plan.departS) && Number.isFinite(plan.arriveS) ? `<div class="kv-row"><span class="k">Lambert launch window</span><span class="v">Depart ${new Date(plan.departS * 1000).toISOString().slice(0, 10)} UTC (in ${fmtDur(Math.max(0, plan.departS - snap.nowS))}) · Arrive ${new Date(plan.arriveS * 1000).toISOString().slice(0, 10)} UTC (in ${fmtDur(Math.max(0, plan.arriveS - snap.nowS))})</span></div>` : ""}
           ${plan.savedDv > 0 ? `<div class="kv-row"><span class="k">Slingshot Savings</span><span class="v ok">-${Math.round(plan.savedDv)} m/s</span></div>` : ""}
         </div>
 
         ${plan.supportsAero ? `
           <div class="dossier-box">
             <b>${gTerm("Aerocapture")} CORRIDOR:</b>
-            ${plan.aeroViable
+            ${plan.aeroViable === true
               ? `<span class="ok">Viable (${plan.aeroMinAlt.toFixed(0)}–${plan.aeroMaxAlt.toFixed(0)} km periapsis). Saves ${Math.round(plan.dv2)} m/s capture Δv!</span>`
-              : `<span class="sig">Probe heat shield (${probe ? Math.round(probe.tps) : 0} kg TPS) too light for safe atmospheric braking — test in LAB or add TPS in LAUNCH.</span>`}
+              : `<span class="sig">${plan.aeroViable === false ? `Probe heat shield (${probe ? Math.round(probe.tps) : 0} kg TPS) too light for safe atmospheric braking — test in LAB or add TPS in LAUNCH.` : "Arrival aerocapture viability was not evaluated by the route solver; conventional capture remains the supported plan."}</span>`}
             <div style="margin-top:8px;">
               <button class="btn sm ${useAero ? "on" : ""}" id="trj-aero-btn" type="button" ${plan.aeroViable ? "" : "disabled"}>${useAero ? "✓ AEROCAPTURE ENABLED" : "USE AEROCAPTURE"}</button>
             </div>
@@ -80,7 +82,7 @@ export function renderTrajectView(workspace, ctx) {
         <button class="btn cta" id="trj-exec" type="button" ${hasDv ? "" : "disabled"}>
           ${!probe ? "LAUNCH A PROBE FIRST" : (hasDv ? `DISPATCH ${escHtml(probe.vis)} TO ${escHtml(plan.dest.toUpperCase())}` : `NEED ${Math.round(reqDv - probe.dv)} MORE m/s Δv`)}
         </button>
-        ${!hasDv ? `<button class="btn sm signal" id="trj-to-launch" type="button" style="width:100%;margin-top:6px;">DESIGN HIGHER-Δv PROBE IN LAUNCH BAY ▸</button>` : ""}
+        ${!hasDv ? `<div class="dim" style="margin:6px 0;">${probe ? `${escHtml(probe.vis)} is short by ${Math.round(Math.max(0, reqDv - probe.dv))} m/s; select a higher-Δv craft or add propellant in LAUNCH.` : "No alive owned craft with remaining propellant. Build or refuel a probe in LAUNCH."}</div><button class="btn sm signal" id="trj-to-launch" type="button" style="width:100%;margin-top:6px;">DESIGN HIGHER-Δv PROBE IN LAUNCH BAY ▸</button>` : ""}
       </div>
     </aside>`;
 
@@ -91,7 +93,7 @@ export function renderTrajectView(workspace, ctx) {
     const h = cv.clientHeight || 340;
     cv.width = w; cv.height = h;
     const g = cv.getContext("2d");
-    const pal = globalThis.OrbitTheme?.getPalette?.() || { bg: "#0a0c0d", ink: "#e8e6e0", inkDim: "#7b8288", signal: "#e27d4c", ok: "#88b594" };
+    const pal = canvasPalette();
     g.fillStyle = pal.bg;
     g.fillRect(0, 0, w, h);
 

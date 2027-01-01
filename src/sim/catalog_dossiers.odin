@@ -23,10 +23,6 @@ Small_Body_Dossier :: struct {
 	nickname, kind, survey_note, hazard_note: string,
 }
 
-Contract_Template :: struct {
-	category, client, title, brief: string,
-	reward_usd:                     i64,
-}
 
 Rival_Agency_Profile :: struct {
 	callsign, full_name, specialty, relay_policy: string,
@@ -168,24 +164,7 @@ SMALL_BODY_DOSSIERS := []Small_Body_Dossier{
 		"Narrow intercept window before solar escape; high departure delta-v required."},
 }
 
-CONTRACT_TEMPLATES := []Contract_Template{
-	{"debris_clearance", "Orbital Traffic Authority", "POLAR UPPER STAGE DISPOSAL",
-		"Intercept spent stage in crowded 780 km sun-synchronous shell and clear the collision hazard.", 2_450_000},
-	{"asteroid_survey", "Helios Metals Consortium", "METALLIC CORE SPECTRAL ASSAY",
-		"Deliver calibrated Level-4 mass-spectrometry valuation for a platinum-bearing M-type target.", 1_850_000},
-	{"satellite_servicing", "Aether SatCom Corp", "STATIONKEEPING THRUSTER OVERHAUL",
-		"Rendezvous with degraded commercial relay, restore bus health to 100%, and clear attitude faults.", 920_000},
-	{"unid_classification", "Deep Space Surveillance Desk", "ANOMALOUS TRACK IDENTIFICATION",
-		"Establish multi-epoch orbital solution and spectral identity for an unclassified deep-space contact.", 780_000},
-	{"comet_sample", "Planetary Science Directorate", "VOLATILE COMA SAMPLE RETURN",
-		"Fly through active cometary coma and return pristine volatile-ice telemetry before perihelion exit.", 1_950_000},
-	{"moon_mapping", "Jovian Exploration Office", "ORBITAL RADAR SURFACE MAPPING",
-		"Expand high-resolution radar altimetry and deploy surface beacon coverage on target moon.", 2_100_000},
-	{"planetary_defense", "IAD Planetary Defense Office", "KINETIC DEFLECTION VERIFICATION",
-		"Execute momentum-transfer strike on flagged Earth-crossing asteroid and verify orbital shift.", 3_600_000},
-	{"isru_delivery", "Cislunar Propellant Guild", "ORBITAL DEPOT ICE ELECTROLYSIS",
-		"Establish automated volatile-ice haul from C-type asteroid to station propellant depot.", 2_250_000},
-}
+
 
 RIVAL_AGENCIES := []Rival_Agency_Profile{
 	{"MERIDIAN", "Meridian Orbital Resources", "Near-Earth asteroid prospecting & ISRU depots", "Public relays open at standard toll"},

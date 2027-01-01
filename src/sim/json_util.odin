@@ -4,6 +4,20 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 
+json_write_escaped :: proc(b: ^strings.Builder, s: string) {
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		switch ch {
+		case '"': strings.write_string(b, `\"`)
+		case '\\': strings.write_string(b, `\\`)
+		case '\n': strings.write_string(b, `\n`)
+		case '\r': strings.write_string(b, `\r`)
+		case '\t': strings.write_string(b, `\t`)
+		case: if ch >= 0x20 { strings.write_byte(b, ch) }
+		}
+	}
+}
+
 // =========================================================================
 // ZERO-DEPENDENCY JSON HELPERS (Pure Odin — shared by WASM core & native host)
 // =========================================================================
@@ -140,34 +154,23 @@ json_extract_raw_object :: proc(body, key: string, allocator := context.temp_all
 	if !ok || pos >= len(body) { return "", false }
 	if body[pos] != '{' && body[pos] != '[' { return "", false }
 
-	open_ch  := body[pos]
-	close_ch := open_ch == '{' ? byte('}') : byte(']')
-	depth    := 0
-	in_str   := false
-	escaped  := false
-	start    := pos
-
+	depth := 0
+	in_str := false
+	escaped := false
+	start := pos
 	for i := start; i < len(body); i += 1 {
 		ch := body[i]
 		if in_str {
-			if escaped {
-				escaped = false
-			} else if ch == '\\' {
-				escaped = true
-			} else if ch == '"' {
-				in_str = false
-			}
+			if escaped { escaped = false }
+			else if ch == '\\' { escaped = true }
+			else if ch == '"' { in_str = false }
 			continue
 		}
-		if ch == '"' {
-			in_str = true
-		} else if ch == open_ch {
-			depth += 1
-		} else if ch == close_ch {
+		if ch == '"' { in_str = true }
+		else if ch == '{' || ch == '[' { depth += 1 }
+		else if ch == '}' || ch == ']' {
 			depth -= 1
-			if depth == 0 {
-				return strings.clone(body[start:i + 1], allocator), true
-			}
+			if depth == 0 { return strings.clone(body[start:i + 1], allocator), true }
 		}
 	}
 	return "", false

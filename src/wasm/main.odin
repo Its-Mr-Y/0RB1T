@@ -20,7 +20,9 @@ import sim "../sim"
 
 MAX_BODIES      :: len(sim.Body_ID)
 MAX_RENDER_OBJS :: 4096
-MAX_REAL_OBJS   :: 512
+MAX_REAL_OBJS   :: 1024
+MAX_DISPATCH_BYTES :: 16 * 1024 * 1024
+MAX_WARMUP_DAYS :: 365
 MAX_CURVE_PTS   :: 192
 
 @(private="file") g_initialized: bool
@@ -43,7 +45,7 @@ MAX_CURVE_PTS   :: 192
 @(private="file")
 ensure_init :: proc() {
 	if !g_initialized {
-		g_session = sim.session_init(2026, 365, 0)
+		g_session = sim.session_init(2026, 0, 0)
 		g_initialized = true
 	}
 }
@@ -57,7 +59,8 @@ wasm_init :: proc "c" (seed: i64, warmup_days: i32, now_unix_s: i64) -> i32 {
 		sim.session_destroy(&g_session)
 	}
 	eff_seed := seed > 0 ? u64(seed) : u64(2026)
-	g_session = sim.session_init(eff_seed, int(max(i32(0), warmup_days)), now_unix_s)
+	safe_warmup := clamp(int(warmup_days), 0, MAX_WARMUP_DAYS)
+	g_session = sim.session_init(eff_seed, safe_warmup, now_unix_s)
 	g_initialized = true
 	return i32(len(g_session.u.objects))
 }
@@ -71,6 +74,7 @@ wasm_state_rev :: proc "c" () -> i32 {
 @(export)
 wasm_in_buf_ptr :: proc "c" (need_bytes: i32) -> rawptr {
 	context = runtime.default_context()
+	if need_bytes < 0 || need_bytes > MAX_DISPATCH_BYTES { return nil }
 	want := max(1024, int(need_bytes))
 	if len(g_in_buf) < want {
 		resize(&g_in_buf, want)
@@ -90,7 +94,12 @@ wasm_dispatch :: proc "c" (in_len: i32) -> i32 {
 	defer free_all(context.temp_allocator)
 	ensure_init()
 
-	n := clamp(int(in_len), 0, len(g_in_buf))
+	if in_len <= 0 || int(in_len) > len(g_in_buf) || int(in_len) > MAX_DISPATCH_BYTES {
+		clear(&g_out_buf)
+		append(&g_out_buf, ..transmute([]byte)`{"ok":false,"error":"invalid input length"}`)
+		return i32(len(g_out_buf))
+	}
+	n := int(in_len)
 	cmd_str := string(g_in_buf[:n])
 	resp := sim.session_dispatch_json(&g_session, cmd_str, context.temp_allocator)
 
@@ -133,7 +142,7 @@ wasm_compute_frame :: proc "c" (sim_now_f64: f64, utc_now_f64: f64, include_real
 	}
 
 	// 2. All simulated Solar System objects (1,540–1,900+ bodies)
-	n_objs := min(len(g_session.u.objects), MAX_RENDER_OBJS)
+	n_objs := clamp(len(g_session.u.objects), 0, MAX_RENDER_OBJS)
 	g_obj_count = i32(n_objs)
 	for i in 0 ..< n_objs {
 		o := g_session.u.objects[i]
@@ -162,7 +171,7 @@ wasm_compute_frame :: proc "c" (sim_now_f64: f64, utc_now_f64: f64, include_real
 
 	// 3. Real-World Sky ephemerides (CelesTrak GP J2 + JWST SE-L2 + NASA/JPL NEOs)
 	if include_realsky != 0 {
-		n_real := min(len(g_session.realsky.objects), MAX_REAL_OBJS)
+		n_real := clamp(len(g_session.realsky.objects), 0, MAX_REAL_OBJS)
 		g_real_count = i32(n_real)
 		for i in 0 ..< n_real {
 			ro := g_session.realsky.objects[i]
@@ -172,6 +181,7 @@ wasm_compute_frame :: proc "c" (sim_now_f64: f64, utc_now_f64: f64, include_real
 				hp = sim.v3_add(body_cache[.Earth], rp)
 			} else if ro.lagrange == "SE-L2" {
 				hp, _, _ = sim.realsky_propagate_state(ro, sim_t)
+				rp = sim.v3_sub(hp, body_cache[.Earth])
 			}
 			ri := i * 6
 			g_real_pos[ri + 0] = hp.x

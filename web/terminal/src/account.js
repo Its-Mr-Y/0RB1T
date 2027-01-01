@@ -72,6 +72,8 @@ function errorText(code) {
 
 export function createAccountClient(hooks) {
   if (window.ORBIT_STANDALONE) {
+    const btn = document.getElementById("btn-account");
+    if (btn) btn.hidden = true;
     return {
       getSession: () => null,
       onLocalSave: () => {},
@@ -85,6 +87,10 @@ export function createAccountClient(hooks) {
   let conflictInfo = null;
   let pendingRecoveryKey = "";
   let syncDebounceTimer = null;
+  let uploadInFlight = null;
+  let pendingUpload = false;
+  let pendingForceUpload = false;
+  let pendingCloudDecision = false;
   let lastAutoSyncMs = 0;
   let activeModalEl = null;
 
@@ -125,7 +131,7 @@ export function createAccountClient(hooks) {
     return { ok: res.ok, status: res.status, data };
   }
 
-  async function uploadSave(forceOverwrite = false) {
+  async function performUploadSave(forceOverwrite = false) {
     if (!session) return { ok: false, error: "not_signed_in" };
     const snap = hooks.getSnapshot();
     const saveObj = hooks.exportSave();
@@ -183,12 +189,42 @@ export function createAccountClient(hooks) {
       }
       syncState = "offline";
       updatePill();
-      return { ok: false, error: res.data?.error || `http_${res.status}` };
+      return { ok: false, error: res.data?.error || `http_${res.status}`, message: apiFailure(res) };
     } catch (_) {
       syncState = "offline";
       updatePill();
       return { ok: false, error: "network_error" };
     }
+  }
+
+  async function uploadSave(forceOverwrite = false) {
+    if (uploadInFlight) {
+      pendingUpload = true;
+      pendingForceUpload = pendingForceUpload || forceOverwrite;
+      return uploadInFlight;
+    }
+    uploadInFlight = (async () => {
+      let result;
+      let force = forceOverwrite;
+      do {
+        pendingUpload = false;
+        pendingForceUpload = false;
+        result = await performUploadSave(force);
+        force = pendingForceUpload;
+      } while (pendingUpload && session);
+      return result;
+    })();
+    try { return await uploadInFlight; }
+    finally { uploadInFlight = null; }
+  }
+
+  function apiFailure(res) {
+    return (typeof res.data?.message === "string" && res.data.message.trim()) || errorText(res.data?.error) || `Request failed (HTTP ${res.status}).`;
+  }
+
+  function hasGuestProgress() {
+    const stats = hooks.getSnapshot()?.progress?.stats || {};
+    return Number(stats.opsDone || 0) > 0 || Number(stats.satsLaunched || 0) > 0 || Number(stats.contractsClaimed || 0) > 0;
   }
 
   async function downloadSave() {
@@ -220,7 +256,7 @@ export function createAccountClient(hooks) {
       }
       if (res.status === 401) { saveSession(null); syncState = "guest"; updatePill(); return { ok: false, error: "unauthorized" }; }
       syncState = "offline"; updatePill();
-      return { ok: false, error: res.data?.error || `http_${res.status}` };
+      return { ok: false, error: res.data?.error || `http_${res.status}`, message: apiFailure(res) };
     } catch (_) {
       syncState = "offline"; updatePill();
       return { ok: false, error: "network_error" };
@@ -314,6 +350,15 @@ export function createAccountClient(hooks) {
         bodyHtml = `
           <div class="hk">0RB1T SELF-HOSTED ACCOUNT // CLOUD SYNC</div>
           <div class="ht">@${escHtml(session.handle.toUpperCase())}</div>
+          ${pendingCloudDecision ? `
+            <div class="decision-card" style="margin-bottom:12px;">
+              <div class="dt">CLOUD SAVE AVAILABLE · LOCAL GUEST PROGRESS DETECTED</div>
+              <div class="dd">Choose which agency state to keep. Your local progress will not be replaced unless you choose the cloud save.</div>
+              <div class="toolbar" style="margin-bottom:0;">
+                <button class="btn sm on" id="acct-onboard-cloud" type="button" ${busy ? "disabled" : ""}>LOAD CLOUD SAVE</button>
+                <button class="btn sm signal" id="acct-onboard-local" type="button" ${busy ? "disabled" : ""}>KEEP LOCAL &amp; UPLOAD</button>
+              </div>
+            </div>` : ""}
           ${conflictInfo ? `
             <div class="decision-card" style="margin-bottom:12px;">
               <div class="dt">▲ CLOUD SAVE CONFLICT (SERVER REV #${conflictInfo.serverRevision} vs LOCAL REV #${session.revision})</div>
@@ -401,18 +446,36 @@ export function createAccountClient(hooks) {
       }
 
       if (session) {
+        const onboardingCloud = ov.querySelector("#acct-onboard-cloud");
+        if (onboardingCloud) onboardingCloud.onclick = async () => {
+          busy = true; render();
+          const r = await downloadSave();
+          if (r.ok) pendingCloudDecision = false;
+          busy = false;
+          feedback = r.ok ? { kind: "ok", text: "Loaded cloud save." } : { kind: "crit", text: r.message || errorText(r.error) };
+          render();
+        };
+        const onboardingLocal = ov.querySelector("#acct-onboard-local");
+        if (onboardingLocal) onboardingLocal.onclick = async () => {
+          busy = true; render();
+          const r = await uploadSave(true);
+          if (r.ok) pendingCloudDecision = false;
+          busy = false;
+          feedback = r.ok ? { kind: "ok", text: `Local save uploaded (Rev #${r.revision}).` } : { kind: "crit", text: r.message || errorText(r.error) };
+          render();
+        };
         ov.querySelector("#acct-sync-now").onclick = async () => {
           busy = true; render();
           const r = await uploadSave(false);
           busy = false;
-          feedback = r.ok ? { kind: "ok", text: `Synced to cloud (Rev #${r.revision}).` } : { kind: "warn", text: r.conflict ? "Conflict detected above." : errorText(r.error) };
+          feedback = r.ok ? { kind: "ok", text: `Synced to cloud (Rev #${r.revision}).` } : { kind: "warn", text: r.conflict ? "Conflict detected above." : (r.message || errorText(r.error)) };
           render();
         };
         ov.querySelector("#acct-pull-cloud").onclick = async () => {
           busy = true; render();
           const r = await downloadSave();
           busy = false;
-          feedback = r.ok ? { kind: "ok", text: r.empty ? "No cloud save yet." : "Loaded cloud save." } : { kind: "crit", text: errorText(r.error) };
+          feedback = r.ok ? { kind: "ok", text: r.empty ? "No cloud save yet." : "Loaded cloud save." } : { kind: "crit", text: r.message || errorText(r.error) };
           render();
         };
         const useCloud = ov.querySelector("#acct-use-cloud");
@@ -456,7 +519,7 @@ export function createAccountClient(hooks) {
 
         busy = false;
         if (!res.ok || !res.data?.ok) {
-          feedback = { kind: "crit", text: errorText(res.data?.error) };
+          feedback = { kind: "crit", text: apiFailure(res) };
           render();
           return;
         }
@@ -474,9 +537,13 @@ export function createAccountClient(hooks) {
         if (tab === "register" || tab === "recover") {
           pendingRecoveryKey = res.data.recovery_key || "";
           if (tab === "register") await uploadSave(true);
-          else if (res.data.has_save) await downloadSave();
-        } else if (res.data.has_save) {
-          await downloadSave();
+          else if (res.data.has_save || Number(cloud.revision || 0) > 0) {
+            if (hasGuestProgress()) pendingCloudDecision = true;
+            else await downloadSave();
+          }
+        } else if (res.data.has_save || Number(cloud.revision || 0) > 0) {
+          if (hasGuestProgress()) pendingCloudDecision = true;
+          else await downloadSave();
         } else {
           await uploadSave(true);
         }

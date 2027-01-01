@@ -40,8 +40,14 @@ export function createSharedSkyClient(hooks) {
     status: "offline", // offline | connecting | live | error
     lastSyncMs: 0,
     error: "",
+    lastError: "",
     etag: "",
+    etagBase: "",
     timer: null,
+    pollInFlight: false,
+    polling: false,
+    failures: 0,
+    visibilityHandler: null,
   };
 
   function apiBase() {
@@ -71,11 +77,11 @@ export function createSharedSkyClient(hooks) {
   }
 
   async function pollOnce() {
-    if (window.ORBIT_STANDALONE) return false;
+    if (window.ORBIT_STANDALONE || document.hidden || state.pollInFlight) return false;
     const cfg = hooks.getMpConfig();
     const base = apiBase();
     if (!cfg.connected || !base) return false;
-
+    state.pollInFlight = true;
     state.status = state.data ? "live" : "connecting";
     try {
       const qs = cfg.callsign ? `?agency_id=${encodeURIComponent(cfg.callsign)}` : "";
@@ -85,14 +91,20 @@ export function createSharedSkyClient(hooks) {
       state.data = payload;
       state.status = "live";
       state.error = "";
+      state.lastError = "";
+      state.failures = 0;
       state.lastSyncMs = Date.now();
       hooks.onSharedSync?.(payload);
       return true;
     } catch (err) {
       state.status = "error";
       state.error = err?.message || "Unreachable";
+      state.lastError = state.error;
+      state.failures++;
       hooks.onSharedSync?.(null);
       return false;
+    } finally {
+      state.pollInFlight = false;
     }
   }
 
@@ -155,6 +167,7 @@ export function createSharedSkyClient(hooks) {
     const base = apiBase() || detectDefaultApi();
     if (!base) return false;
     try {
+      if (state.etagBase !== base) { state.etag = ""; state.etagBase = base; }
       const headers = {};
       if (state.etag) headers["If-None-Match"] = state.etag;
       const res = await fetch(`${base}/api/v1/realsky`, { headers, cache: "no-store" });
@@ -167,6 +180,7 @@ export function createSharedSkyClient(hooks) {
         const r = core.dispatch({ cmd: "load_realsky", ...parsed });
         if (r?.ok) {
           state.etag = etag;
+          state.etagBase = base;
           core.getRealSkyCatalog(true);
           hooks.onRealSkyUpdated?.(r.count);
           return true;
@@ -176,16 +190,42 @@ export function createSharedSkyClient(hooks) {
     return false;
   }
 
+  function schedulePoll(delayMs) {
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = setTimeout(async () => {
+      state.timer = null;
+      if (!state.polling || document.hidden) return;
+      if (hooks.getMpConfig().connected) await pollOnce();
+      if (!state.polling) return;
+      const delay = state.failures ? Math.min(15_000 * (2 ** Math.min(state.failures, 5)), 300_000) : 15_000;
+      schedulePoll(delay);
+    }, delayMs);
+  }
+
   function startPolling() {
     stopPolling();
-    registerAgency().finally(() => pollOnce());
-    state.timer = setInterval(() => {
-      if (hooks.getMpConfig().connected) pollOnce();
-    }, 15_000);
+    state.polling = true;
+    state.visibilityHandler = () => {
+      if (document.hidden) {
+        if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+        return;
+      }
+      if (hooks.getMpConfig().connected) {
+        if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+        pollOnce().finally(() => { if (state.polling) schedulePoll(state.failures ? Math.min(15_000 * (2 ** Math.min(state.failures, 5)), 300_000) : 15_000); });
+      }
+    };
+    document.addEventListener("visibilitychange", state.visibilityHandler);
+    if (!document.hidden) registerAgency().finally(() => {
+      if (state.polling) pollOnce().finally(() => { if (state.polling) schedulePoll(state.failures ? Math.min(15_000 * (2 ** Math.min(state.failures, 5)), 300_000) : 15_000); });
+    });
+    // Hidden tabs remain idle until visibilitychange resumes polling.
   }
 
   function stopPolling() {
-    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    state.polling = false;
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    if (state.visibilityHandler) { document.removeEventListener("visibilitychange", state.visibilityHandler); state.visibilityHandler = null; }
   }
 
   return {

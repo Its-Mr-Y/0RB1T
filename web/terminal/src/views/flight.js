@@ -6,14 +6,14 @@ export function renderFlightView(workspace, ctx) {
   const { core, ui, actions } = ctx;
   const snap = core.getSnapshot();
   const fleet = snap.objects.filter(o => o.alive && o.own === snap.agency.id);
+  const activeShuttles = (snap.shuttleLoops || []).filter(x => x.active);
   const stations = fleet.filter(o => o.kind === "STN");
   const probes = fleet.filter(o => o.kind !== "STN");
   const richAsts = snap.objects.filter(o => o.alive && o.kind === "AST" && o.ore > 1000).sort((a, b) => b.pt - a.pt).slice(0, 12);
 
-  if (!fleet.some(o => o.id === ui.selectedFleetId) && fleet.length) {
-    ui.selectedFleetId = fleet[0].id;
-  }
-  const craft = fleet.find(o => o.id === ui.selectedFleetId) || fleet[0] || null;
+  const selected = fleet.find(o => o.id === ui.selectedFleetId);
+  const craft = selected || fleet[0] || null;
+  if (!selected && craft) ui.selectedFleetId = craft.id;
 
   workspace.className = "sub-workspace split-flt";
   workspace.innerHTML = `
@@ -27,7 +27,7 @@ export function renderFlightView(workspace, ctx) {
               <div class="dim">${escHtml(o.kind)} · ${escHtml(o.parent)} · ${Math.round(o.dv)} m/s Δv</div>
             </div>
             <div style="text-align:right;">
-              <div class="${o.safe || o.radF ? "crit" : "ok"}">${o.safe ? "SAFE MODE" : (o.rel ? "RELAY ON" : `${Math.round(o.hp)}% HP`)}</div>
+              <div class="${o.safe || o.radF || o.hp < 70 ? "crit" : (o.hp < 90 ? "sig" : "ok")}">${o.safe ? "SAFE MODE" : (o.radF ? "RAD FAULT" : `${Math.round(o.hp)}% HP${o.hp < 90 ? " · DEGRADED" : " · NOMINAL"}`)}</div>
             </div>
           </div>`).join("")}
         <button class="btn cta" id="flt-new-launch" type="button" style="margin-top:12px;">+ BUILD NEW SPACECRAFT ▸</button>
@@ -39,9 +39,10 @@ export function renderFlightView(workspace, ctx) {
       <div class="pane-body">
         ${craft ? `
           <div class="lead-card">
+            ${craft.vis === "WREN-01" ? `<div class="dim">Starter general-purpose probe: optical imaging, radar, and servicing capability; useful for observation, transfer planning, or servicing missions.</div>` : ""}
             <div class="lead-top">
               <span class="lead-name">${escHtml(craft.vis)}</span>
-              <span class="status-pill ${craft.safe ? "crit" : "ok"}">${craft.safe ? "SAFE MODE" : "NOMINAL"}</span>
+              <span class="status-pill ${craft.safe || craft.hp < 70 || craft.radF ? "crit" : (craft.hp < 90 ? "sig" : "ok")}">${craft.safe ? "SAFE MODE" : (craft.radF ? "RAD FAULT" : (craft.hp < 90 ? `DEGRADED · ${Math.round(craft.hp)}% HP` : "NOMINAL"))}</span>
             </div>
             <div class="kv-list">
               <div class="kv-row"><span class="k">Zone / Propulsion</span><span class="v">${escHtml(craft.parent)} · ${escHtml(craft.prop)} · ${Math.round(craft.dv)} m/s Δv</span></div>
@@ -60,8 +61,8 @@ export function renderFlightView(workspace, ctx) {
           </div>` : ""}
 
         <div class="sec-rule">
-          <div class="sec-label"><span>AUTOMATED MINING SHUTTLE LOOPS</span><span class="dim">${(snap.shuttleLoops || []).filter(x => x.active).length} ACTIVE</span></div>
-          ${(snap.shuttleLoops || []).filter(x => x.active).map(sh => `
+          <div class="sec-label"><span>AUTOMATED MINING SHUTTLE LOOPS</span><span class="dim">${activeShuttles.length} ACTIVE</span></div>
+          ${activeShuttles.map(sh => `
             <div class="ev-row" style="display:flex;justify-content:space-between;align-items:center;">
               <div>
                 <div class="h">Loop #${sh.id} · Probe #${sh.probeId} ⇄ Ast #${sh.asteroidId}</div>
@@ -90,7 +91,7 @@ export function renderFlightView(workspace, ctx) {
 
           ${(snap.cmdQueue || []).filter(c => !c.executed).map(c => `
             <div class="ev-row">
-              <div class="h">${escHtml(c.kind)} → Probe #${c.probeId}</div>
+              <div class="h">${escHtml(c.kind)} → Probe #${c.probeId}${c.kind === "TOGGLE_RELAY" ? ` <span class="sig">· PENDING</span>` : ""}</div>
               <div class="d">In RF transit (${c.lt.toFixed(1)}s light-time) · Delivers in ${fmtDur(Math.max(0, c.deliverAtS - snap.nowS))}</div>
             </div>`).join("")}
         </div>
@@ -108,6 +109,7 @@ export function renderFlightView(workspace, ctx) {
     workspace.querySelector("#flt-relay").onclick = () => {
       const r = actions.dispatchAndRefresh({ cmd: "queue_command", probeId: craft.id, kind: "TOGGLE_RELAY" });
       if (r?.msg) actions.setPrompt(r.msg);
+      if (r && !r.ok) actions.setPrompt(r.msg || "Relay command rejected.");
     };
     workspace.querySelector("#flt-evade").onclick = () => {
       const r = actions.dispatchAndRefresh({ cmd: "queue_command", probeId: craft.id, kind: "EVADE", dv1: 12 });
@@ -117,6 +119,7 @@ export function renderFlightView(workspace, ctx) {
     if (rb) rb.onclick = () => {
       const r = actions.dispatchAndRefresh({ cmd: "queue_command", probeId: craft.id, kind: "SAFE_RECOVER" });
       if (r?.msg) actions.setPrompt(r.msg);
+      if (r && !r.ok) actions.setPrompt(r.msg || "Safe-mode reboot rejected.");
     };
     const rf = workspace.querySelector("#flt-refuel");
     if (rf) rf.onclick = () => {

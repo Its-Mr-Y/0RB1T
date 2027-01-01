@@ -10,8 +10,13 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const verFile = path.join(root, "VERSION");
 const curRaw = fs.existsSync(verFile) ? fs.readFileSync(verFile, "utf8").trim() : "v1";
 const curNum = parseInt(curRaw.replace(/^v/i, ""), 10) || 1;
-const argTo = process.argv[2] ? parseInt(process.argv[2].replace(/^v/i, ""), 10) : 0;
-const nextNum = argTo > 0 ? argTo : curNum + 1;
+const targetArg = process.argv[2];
+const argTo = targetArg ? parseInt(targetArg.replace(/^v/i, ""), 10) : 0;
+if (targetArg && (!/^v?\d+$/i.test(targetArg) || !Number.isInteger(argTo) || argTo <= curNum)) {
+  console.error(`Target version must be an integer greater than the current version (${curNum}).`);
+  process.exit(1);
+}
+const nextNum = targetArg ? argTo : curNum + 1;
 const curTag = `v${curNum}`;
 const nextTag = `v${nextNum}`;
 

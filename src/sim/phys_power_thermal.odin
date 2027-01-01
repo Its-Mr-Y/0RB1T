@@ -175,7 +175,7 @@ evaluate_power_thermal :: proc(obj: Space_Object, now_s: i64) -> Power_Thermal_S
 // when `dt_s > 600` s so long offline jumps do not falsely sample a single eclipse instant.
 // Enforces recoverable-first low-power safe mode and dormant depletion without deletion.
 step_spacecraft_battery :: proc(obj: ^Space_Object, dt_s: f64, now_s: i64) -> (entered_safe_mode: bool, depleted: bool) {
-    if obj == nil || !obj.alive || dt_s <= 0.0 { return false, false }
+    if obj == nil || !obj.alive || dt_s <= 0.0 || math.is_nan(dt_s) || math.is_inf(dt_s, 0) { return false, false }
     if !is_powered_craft(obj^) { return false, false }
     if obj.battery_cap_wh <= 0.0 && obj.battery_wh <= 0.0 { return false, false }
 

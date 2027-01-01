@@ -36,6 +36,7 @@ html = html.replace(/\s*<link rel="manifest" href="\.\.\/manifest\.json">\r?\n?/
 html = html.replace(/href="\.\.\/icon\.svg"/g, 'href="./icon.svg"');
 html = html.replace(/<script src="\.\/theme\.js"><\/script>/, '<script>window.ORBIT_STANDALONE = true;</script>\n  <script src="./theme.js"></script>');
 html = html.replace(/\s*<button class="meta-btn" id="btn-sky-mode"[^>]*>[\s\S]*?<\/button>\r?\n?/g, "\n");
+html = html.replace(/\s*<button class="btn sm" id="btn-clock-policy"[^>]*>[\s\S]*?<\/button>\r?\n?/g, "\n");
 html = html.replace(/\s*<button class="meta-btn" id="btn-account"[^>]*>[\s\S]*?<\/button>\r?\n?/g, "\n");
 html = html.replace(/<a class="brand" href="\.\.\/"[^>]*>/g, '<div class="brand">');
 html = html.replace(/(<span class="brand-name">0RB1T<\/span>\s*)<\/a>/g, "$1</div>");

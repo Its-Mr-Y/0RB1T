@@ -13,6 +13,8 @@ const LAB_PRESETS = [
   { id: "titan",   label: "TITAN AEROBRAKE",      parent: "Titan",   altKm: 900,     ecc: 0.15,   incDeg: 65.0,  massKg: 1900,   areaM2: 22,   powerSource: "RTG",     powerW: 520,    batteryWh: 2400,  radHardening: 0.45, heatShieldKg: 320, kp: 2.0, days: 60 },
 ];
 
+const canvasPalette = () => globalThis.OrbitTheme?.getPalette?.() || { bg: "#0a0c0d", ink: "#e8e6e0", inkDim: "#7b8288", signal: "#e27d4c", ok: "#88b594" };
+
 const LAB_BODIES = ["Earth", "Moon", "Mars", "Jupiter", "Europa", "Saturn", "Titan", "Venus", "Mercury"];
 
 function meter(label, valText, pct, cls = "") {
@@ -49,13 +51,15 @@ export function renderLabView(workspace, ctx) {
   });
 
   const myFleet = snap.objects.filter(o => o.alive && o.own === snap.agency.id);
-  const realObjs = (core.getRealSkyCatalog().objects || []).slice(0, 18);
+  const realObjs = (core.getRealSkyCatalog().objects || []);
 
   const dragStatus = rep.reentered ? "RE-ENTERED" : (rep.altLossKm > 25 ? "HIGH DECAY" : "STABLE");
   const dragCls = rep.reentered ? "crit" : (rep.altLossKm > 25 ? "sig" : "ok");
   const batCls = rep.batteryMinPct < 20 ? "crit" : (rep.batteryMinPct < 45 ? "sig" : "ok");
   const radCls = rep.radFaultRisk ? "crit" : (rep.radTotalKrad > 12 ? "sig" : "ok");
-  const overallOk = !rep.reentered && !rep.radFaultRisk && rep.batteryMinPct >= 20;
+  const highDecay = rep.altLossKm > 25;
+  const overallOk = !rep.reentered && !highDecay && !rep.radFaultRisk && rep.batteryMinPct >= 20;
+  const overallLabel = highDecay ? "CAUTION · HIGH ORBITAL DECAY" : (overallOk ? "PASSES ENVELOPE" : "DESIGN HAZARD");
 
   workspace.className = "workspace split-even";
   workspace.innerHTML = `
@@ -68,8 +72,10 @@ export function renderLabView(workspace, ctx) {
         <div class="lead-card" style="margin-bottom:10px;">
           <div class="lead-top">
             <span class="lead-name">${escHtml(cfg.label || "CUSTOM TEST PROFILE")}</span>
-            <span class="status-pill ${overallOk ? "ok" : "crit"}">${overallOk ? "PASSES ENVELOPE" : "DESIGN HAZARD"}</span>
+            <span class="status-pill ${overallOk ? "ok" : (highDecay ? "sig" : "crit")}">${overallLabel}</span>
           </div>
+          ${cfg.heliocentricDisclosure ? `<div class="status-pill sig">DISCLOSURE · SUN-ORBIT TARGET; EARTH-EQUIVALENT 1 AU THERMAL/RADIATION TEST, NOT AN EARTH ORBIT</div>` : ""}
+          ${cfg.estimatedHardware ? `<div class="status-pill sig">ESTIMATED HARDWARE DEFAULTS · MASS, AREA, AND POWER NOT FULLY PROVIDED</div>` : ""}
           <div class="lead-meta">Isolated aerospace physics console inside Station 01. Stress-test your agency blueprints or live CelesTrak/NASA targets against real J2 precession, geomagnetic drag, eclipse batteries, radiation belts, and Sutton-Graves aerocapture.</div>
           <div class="toolbar" style="margin-bottom:0;">
             <select class="mono-select" id="lab-import">
@@ -126,8 +132,12 @@ export function renderLabView(workspace, ctx) {
         <div class="sec-rule">
           <div class="sec-label"><span>SPACECRAFT HARDWARE PARAMETERS</span></div>
           <div class="range-row">
-            <div class="range-head"><span>Wet Mass / Cross-Section Area</span><b>${Math.round(cfg.massKg).toLocaleString()} kg · ${cfg.areaM2} m²</b></div>
-            <input class="mono-range" id="lab-mass" type="range" min="150" max="20000" step="50" value="${Math.min(20000, cfg.massKg)}">
+            <div class="range-head"><span>Wet Mass</span><b id="lab-mass-readout">${Math.round(cfg.massKg).toLocaleString()} kg</b></div>
+            <input class="mono-range" id="lab-mass" type="range" min="150" max="${Math.max(20000, Math.ceil(cfg.massKg * 1.25))}" step="50" value="${cfg.massKg}">
+            <input class="search" id="lab-mass-number" aria-label="Wet mass in kilograms" type="number" min="150" value="${cfg.massKg}">
+          </div>
+          <div class="range-row"><div class="range-head"><span>Cross-Section Area (m²)</span><b id="lab-area-readout">${cfg.areaM2}</b></div><input class="search" id="lab-area" type="number" min="0.1" step="0.1" value="${cfg.areaM2}"></div>
+          <div class="range-row"><div class="range-head"><span>Power Output</span><b>${Math.round(cfg.powerW).toLocaleString()} W</b></div>
           </div>
           <div class="range-row">
             <div class="range-head"><span>Battery Capacity (${gTerm("Eclipse")})</span><b>${Math.round(cfg.batteryWh).toLocaleString()} Wh</b></div>
@@ -145,7 +155,7 @@ export function renderLabView(workspace, ctx) {
       </div>
     </section>
 
-    <section class="pane">
+    <section class="pane" id="lab-report">
       <div class="pane-head">
         <span class="title">LIVE SIMULATION REPORT</span>
         <span class="meta">${escHtml(cfg.parent.toUpperCase())} · ${Math.round(cfg.days)}D PROPAGATION</span>
@@ -173,6 +183,7 @@ export function renderLabView(workspace, ctx) {
           <b>ENGINEERING VERDICT:</b>
           ${rep.reentered ? `<span class="crit">Spacecraft burns up before day ${Math.round(cfg.days)} under Kp ${cfg.kp.toFixed(1)} drag — raise altitude or lower area-to-mass ratio.</span>` : ""}
           ${!rep.reentered && rep.radFaultRisk ? `<span class="crit">Radiation dose exceeds 30 krad electronics threshold — raise Radiation Hardening above ${Math.min(90, Math.round(cfg.radHardening * 100 + 25))}%.</span>` : ""}
+          ${!rep.reentered && highDecay ? `<span class="sig">High orbital decay: reduce cross-section area or raise the orbit before relying on this mission envelope.</span>` : ""}
           ${!rep.reentered && !rep.radFaultRisk && rep.batteryMinPct < 20 ? `<span class="sig">Battery drops below 20% in planetary umbra — increase Battery Wh or switch to RTG power.</span>` : ""}
           ${overallOk ? `<span class="ok">Bus survives ${Math.round(cfg.days)}-day mission envelope around ${escHtml(cfg.parent)} with healthy thermal, power, drag, and radiation margins.</span>` : ""}
         </div>
@@ -186,7 +197,7 @@ export function renderLabView(workspace, ctx) {
     const h = cv.clientHeight || 200;
     cv.width = w; cv.height = h;
     const g = cv.getContext("2d");
-    const pal = globalThis.OrbitTheme?.getPalette?.() || { bg: "#0a0c0d", ink: "#e8e6e0", inkDim: "#7b8288", signal: "#e27d4c", ok: "#88b594" };
+    const pal = canvasPalette();
     g.fillStyle = pal.bg;
     g.fillRect(0, 0, w, h);
 
@@ -246,11 +257,12 @@ export function renderLabView(workspace, ctx) {
 
   // Bind controls
   const reRender = () => actions.render();
+  const refreshReport = () => { const tmp = document.createElement("div"); renderLabView(tmp, ctx); const fresh = tmp.querySelector("#lab-report"); const old = workspace.querySelector("#lab-report"); if (fresh && old) old.replaceWith(fresh); };
   workspace.querySelectorAll("[data-lab-pre]").forEach(btn => {
     btn.onclick = () => {
       actions.playClick();
       const pre = LAB_PRESETS.find(p => p.id === btn.dataset.labPre);
-      if (pre) Object.assign(cfg, pre);
+      if (pre) { Object.assign(cfg, pre); cfg.estimatedHardware = false; cfg.heliocentricDisclosure = false; }
       reRender();
     };
   });
@@ -265,6 +277,9 @@ export function renderLabView(workspace, ctx) {
         const bR = bodies[o.parent]?.r || 6371;
         Object.assign(cfg, {
           label: o.vis,
+          massKg: Number(o.massKg || o.mass || 1000),
+          areaM2: Number(o.areaM2 || Math.max(1, Math.cbrt(Number(o.massKg || o.mass || 1000)) ** 2)),
+          powerW: Number(o.powerW || 1500),
           parent: LAB_BODIES.includes(o.parent) ? o.parent : "Earth",
           altKm: Math.max(180, Math.round(o.a - bR)),
           ecc: Number(o.e.toFixed(4)),
@@ -273,19 +288,26 @@ export function renderLabView(workspace, ctx) {
           batteryWh: Math.max(400, Math.round(o.batCap || 1200)),
           radHardening: o.radH || 0.25,
           heatShieldKg: o.tps || 0,
+          estimatedHardware: !(o.massKg || o.mass) || !o.areaM2 || !o.powerW,
         });
       }
     } else if (v.startsWith("real:")) {
       const ro = core.getRealSkyById(v.slice(5));
       if (ro) {
+        if (ro.parent === "Sun") {
+          cfg.label = `REAL · ${ro.name} · Sun-orbit — simulated at Earth-equivalent 1 AU thermal/rad test`;
+          cfg.heliocentricDisclosure = true;
+          cfg.parent = "Earth"; cfg.altKm = 35786; cfg.ecc = Math.min(0.8, Number(ro.e.toFixed(4))); cfg.incDeg = Number(ro.iDeg.toFixed(1));
+        } else {
         const bR = bodies[ro.parent]?.r || 6371;
+        cfg.heliocentricDisclosure = false; cfg.estimatedHardware = false;
         Object.assign(cfg, {
           label: `REAL · ${ro.name}`,
           parent: LAB_BODIES.includes(ro.parent) ? ro.parent : "Earth",
           altKm: Math.max(180, Math.min(45000, Math.round(ro.aKm - bR))),
           ecc: Math.min(0.8, Number(ro.e.toFixed(4))),
           incDeg: Number(ro.iDeg.toFixed(1)),
-        });
+        }); }
       }
     }
     reRender();
@@ -297,7 +319,7 @@ export function renderLabView(workspace, ctx) {
       powerSource: cfg.powerSource,
       radHardening: cfg.radHardening,
       heatShieldKg: cfg.heatShieldKg,
-      targetBody: cfg.parent,
+      targetBody: ({ Europa: "Jupiter", Titan: "Saturn", Venus: "Venus", Mercury: "Earth" })[cfg.parent] || cfg.parent,
     });
   };
 
@@ -305,7 +327,12 @@ export function renderLabView(workspace, ctx) {
   workspace.querySelector("#lab-pwr-src").onchange = e => { cfg.powerSource = e.target.value; reRender(); };
   const bindRange = (id, key, scale = 1) => {
     const el = workspace.querySelector(id);
-    if (el) el.oninput = () => { cfg[key] = Number(el.value) * scale; reRender(); };
+    if (el) el.oninput = () => { cfg[key] = Number(el.value) * scale; const read = workspace.querySelector(`#${id.slice(1)}-readout`); const head = el.parentElement.querySelector(".range-head b");
+      if (head) {
+        const text = key === "massKg" ? `${Math.round(cfg[key]).toLocaleString()} kg` : key === "altKm" ? `${Math.round(cfg[key]).toLocaleString()} km` : key === "incDeg" ? `${cfg[key].toFixed(1)}°` : key === "ecc" ? cfg[key].toFixed(3) : key === "kp" ? `Kp ${cfg[key].toFixed(1)}` : key === "days" ? `${Math.round(cfg[key])} days` : key === "batteryWh" ? `${Math.round(cfg[key]).toLocaleString()} Wh` : key === "radHardening" ? `${Math.round(cfg[key] * 100)}%` : `${Math.round(cfg[key])} kg`;
+        head.textContent = text;
+      }
+      if (key === "massKg") workspace.querySelector("#lab-mass-number").value = cfg[key]; refreshReport(); };
   };
   bindRange("#lab-alt", "altKm");
   bindRange("#lab-inc", "incDeg");
@@ -313,6 +340,9 @@ export function renderLabView(workspace, ctx) {
   bindRange("#lab-kp", "kp");
   bindRange("#lab-days", "days");
   bindRange("#lab-mass", "massKg");
+  const massNum = workspace.querySelector("#lab-mass-number");
+  massNum.oninput = () => { cfg.massKg = Math.max(150, Number(massNum.value) || 150); const slider = workspace.querySelector("#lab-mass"); slider.max = Math.max(20000, Math.ceil(cfg.massKg * 1.25)); slider.value = cfg.massKg; workspace.querySelector("#lab-mass-readout").textContent = `${Math.round(cfg.massKg).toLocaleString()} kg`; refreshReport(); };
+  workspace.querySelector("#lab-area").oninput = e => { cfg.areaM2 = Math.max(0.1, Number(e.target.value) || 0.1); workspace.querySelector("#lab-area-readout").textContent = cfg.areaM2; refreshReport(); };
   bindRange("#lab-bat", "batteryWh");
   bindRange("#lab-rad", "radHardening", 0.01);
   bindRange("#lab-tps", "heatShieldKg");

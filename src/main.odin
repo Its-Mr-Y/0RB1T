@@ -18,11 +18,17 @@ fail :: proc(message: string) -> ! {
 	os.exit(1)
 }
 
+parse_port :: proc(s: string) -> int {
+	value, ok := strconv.parse_int(s, 10)
+	if !ok || value < 1 || value > 65535 {
+		fail("Port must be a decimal integer from 1 through 65535 (port 0 is not allowed).")
+	}
+	return value
+}
+
 parse_nonneg_int :: proc(s: string) -> int {
 	value, ok := strconv.parse_int(s, 10)
-	if !ok || value < 0 {
-		fail("Expected a nonnegative decimal integer.")
-	}
+	if !ok || value < 0 { fail("Expected a nonnegative decimal integer.") }
 	return value
 }
 
@@ -52,7 +58,7 @@ parse_clock_and_args :: proc(raw_args: []string, allocator := context.temp_alloc
 
 // Opens the unified 0RB1T WASM workstation in an OS app-mode window when available,
 // falling back cleanly to the user's default browser.
-launch_desktop_window :: proc(url: string) {
+launch_desktop_window :: proc(url: string) -> bool {
 	when ODIN_OS == .Windows {
 		candidates := [?][]string{
 			{"msedge", fmt.tprintf("--app=%s", url)},
@@ -73,8 +79,16 @@ launch_desktop_window :: proc(url: string) {
 	}
 	for cmd in candidates {
 		if _, err := os.process_start({command = cmd}); err == nil {
-			return
+			return true
 		}
+	}
+	return false
+}
+
+desk_ready :: proc(url: string) {
+	fmt.printf("Launching 0RB1T Workstation -> %s\n", url)
+	if !launch_desktop_window(url) {
+		fmt.eprintln(fmt.tprintf("Browser auto-launch failed. Open this URL manually: %s", url))
 	}
 }
 
@@ -103,6 +117,7 @@ main :: proc() {
 		fmt.printf("0RB1T %s\n", sim.ORBIT_VERSION)
 
 	case "sim":
+		if len(a) > 4 { fail("Usage: 0rb1t sim [DAYS] [SEED]") }
 		days := len(a) >= 3 ? parse_nonneg_int(a[2]) : 1
 		seed := len(a) >= 4 ? u64(parse_nonneg_int(a[3])) : u64(2026)
 		u := sim.universe_seed(seed, sim.SOLAR_EPOCH, "POS-ALPHA")
@@ -133,8 +148,9 @@ main :: proc() {
 		}
 
 	case "desk":
+		if len(a) > 4 { fail("Usage: 0rb1t desk [WEB_DIR] [PORT]") }
 		web_dir := len(a) >= 3 ? a[2] : "web"
-		port    := len(a) >= 4 ? parse_nonneg_int(a[3]) : 8086
+		port    := len(a) >= 4 ? parse_port(a[3]) : 8086
 		db_path := "0rb1t-local.db"
 		if !os.is_dir(web_dir) {
 			fail(fmt.tprintf("Web workstation directory not found: %s", web_dir))
@@ -144,11 +160,8 @@ main :: proc() {
 			fail(fmt.tprintf("Cannot open local database %s (%v).", db_path, serr))
 		}
 		defer host.store_close(store)
-		url := fmt.tprintf("http://127.0.0.1:%d/terminal/", port)
-		fmt.printf("Launching 0RB1T Workstation -> %s\n", url)
-		launch_desktop_window(url)
-		if !host.server_run_blocking(store, port, clk, false, "", web_dir) {
-			fail(fmt.tprintf("Unable to listen on 127.0.0.1:%d.", port))
+		if !host.server_run_blocking(store, port, clk, false, "", web_dir, desk_ready) {
+			fail(fmt.tprintf("Unable to listen on 127.0.0.1:%d; choose another port.", port))
 		}
 
 	case "serve":
@@ -159,28 +172,27 @@ main :: proc() {
 		bind_all     := false
 		pos_idx      := 0
 		for i := 2; i < len(a); i += 1 {
-			if a[i] == "--bind" && i + 1 < len(a) {
+			if a[i] == "--bind" {
+				if i + 1 >= len(a) { fail("--bind requires an address.") }
+				if a[i + 1] != "0.0.0.0" && a[i + 1] != "*" && a[i + 1] != "127.0.0.1" { fail("--bind expects 127.0.0.1, 0.0.0.0, or *.") }
 				bind_all = a[i + 1] == "0.0.0.0" || a[i + 1] == "*"
 				i += 1
 				continue
 			}
-			if a[i] == "--realsky" && i + 1 < len(a) {
-				realsky_path = a[i + 1]
+			if a[i] == "--realsky" || a[i] == "--web" {
+				if i + 1 >= len(a) { fail(fmt.tprintf("%s requires a path.", a[i])) }
+				if a[i] == "--realsky" { realsky_path = a[i + 1] } else { web_root = a[i + 1] }
 				i += 1
 				continue
 			}
-			if a[i] == "--web" && i + 1 < len(a) {
-				web_root = a[i + 1]
-				i += 1
-				continue
-			}
+			if strings.has_prefix(a[i], "-") { fail(fmt.tprintf("Unrecognized serve option: %s", a[i])) }
 			if pos_idx == 0 {
 				db_path = a[i]
 				pos_idx += 1
 			} else if pos_idx == 1 {
-				port = parse_nonneg_int(a[i])
+				port = parse_port(a[i])
 				pos_idx += 1
-			}
+			} else { fail("Too many positional arguments for serve.") }
 		}
 		store, serr := host.store_open(db_path)
 		if serr != .None { fail(fmt.tprintf("Cannot open database %s (%v).", db_path, serr)) }

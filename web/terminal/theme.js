@@ -39,6 +39,34 @@
     ];
   }
 
+  function relativeLuminance(hex) {
+    const channels = hexToRgb(hex).map(v => {
+      const c = v / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  }
+
+  function contrastRatio(a, b) {
+    const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  function contrastSafeSignal(hex, theme) {
+    if (theme === "dark") return hex;
+    // Darken only the text/border variant; retain the selected color for fills and swatches.
+    const surfaces = ["#fbfaf7", theme === "paper" ? "#f6f4ee" : "#f4f2ec"];
+    const rgb = hexToRgb(hex);
+    let lo = 0, hi = 1;
+    for (let i = 0; i < 24; i++) {
+      const scale = (lo + hi) / 2;
+      const candidate = `#${rgb.map(v => Math.round(v * scale).toString(16).padStart(2, "0")).join("")}`;
+      if (surfaces.every(surface => contrastRatio(candidate, surface) >= 4.5)) lo = scale;
+      else hi = scale;
+    }
+    return `#${rgb.map(v => Math.round(v * lo).toString(16).padStart(2, "0")).join("")}`;
+  }
+
   function contrastInk(hex) {
     const [r, g, b] = hexToRgb(hex);
     // Relative perceived luminance (sRGB approximation)
@@ -71,6 +99,7 @@
   function buildPalette() {
     const [sr, sg, sb] = hexToRgb(curAccent);
     const sigRgb = `${sr},${sg},${sb}`;
+    const signalText = contrastSafeSignal(curAccent, curTheme);
     const isPaper = curTheme === "paper";
     const isLightUi = curTheme === "light" || curTheme === "paper";
     const okHex = isPaper ? "#246e48" : (isLightUi ? "#2b7a52" : "#88b594");
@@ -81,7 +110,9 @@
         theme: curTheme,
         isPaper: true,
         isLightUi: true,
-        signal: curAccent,
+        signal: signalText,
+        signalText,
+        signalFill: curAccent,
         signalRgb: sigRgb,
         signalInk: contrastInk(curAccent),
         ok: okHex,
@@ -123,7 +154,9 @@
       theme: curTheme,
       isPaper: false,
       isLightUi,
-      signal: curAccent,
+      signal: signalText,
+      signalText,
+      signalFill: curAccent,
       signalRgb: sigRgb,
       signalInk: contrastInk(curAccent),
       ok: "#88b594",
@@ -165,7 +198,9 @@
     cachedPalette = buildPalette();
     const root = document.documentElement;
     root.dataset.theme = curTheme;
-    root.style.setProperty("--signal", curAccent);
+    root.style.setProperty("--signal", cachedPalette.signal);
+    root.style.setProperty("--signal-text", cachedPalette.signalText);
+    root.style.setProperty("--signal-fill", curAccent);
     root.style.setProperty("--signal-rgb", cachedPalette.signalRgb);
     root.style.setProperty("--signal-ink", cachedPalette.signalInk);
 

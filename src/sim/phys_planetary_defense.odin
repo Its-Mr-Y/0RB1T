@@ -9,7 +9,6 @@ import "core:math"
 // =========================================================================
 
 @(private="file")
-G_GRAV_SI :: 6.67430e-11
 @(private="file")
 TROPICAL_YEAR_S :: 365.25 * DAY_S
 @(private="file")
@@ -171,7 +170,7 @@ apply_gravity_tractor_step :: proc(probe, asteroid: ^Space_Object, dt_s: f64, no
     }
 
     // Station-keeping hover acceleration countering asteroid gravity (+ plume cant loss).
-    a_probe_ms2 := (G_GRAV_SI * asteroid.mass_kg / (d_hover * d_hover)) * GRAVITY_TRACTOR_PLUME_CANT
+    a_probe_ms2 := (GRAV_CONST_SI * asteroid.mass_kg / (d_hover * d_hover)) * GRAVITY_TRACTOR_PLUME_CANT
     dv_probe_req := a_probe_ms2 * dt_s
     frac := dv_probe_req > 0.0 ? min(1.0, probe.dv_budget_ms / dv_probe_req) : 1.0
     eff_dt := dt_s * frac
@@ -188,7 +187,7 @@ apply_gravity_tractor_step :: proc(probe, asteroid: ^Space_Object, dt_s: f64, no
     }
 
     // Gravitational tug imparted to asteroid: a = G * m_probe / d_hover^2.
-    a_ast_ms2 := G_GRAV_SI * probe.mass_kg / (d_hover * d_hover)
+    a_ast_ms2 := GRAV_CONST_SI * probe.mass_kg / (d_hover * d_hover)
     dv_ast_ms := a_ast_ms2 * eff_dt
 
     old_period_s := kepler_period_s(asteroid.orbit)

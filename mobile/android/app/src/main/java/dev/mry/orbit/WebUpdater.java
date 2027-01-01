@@ -168,7 +168,7 @@ class WebUpdater {
         try {
             String raw = readFileString(activeFile, MAX_MANIFEST_BYTES);
             Manifest candidate = Manifest.parse(raw);
-            if (candidate != null && candidate.minShell <= shellVersion && isLocallyComplete(candidate, false)) {
+            if (candidate != null && candidate.minShell <= shellVersion && isLocallyComplete(candidate, true)) {
                 gcBlobs(candidate);
                 return candidate;
             }
@@ -264,7 +264,7 @@ class WebUpdater {
         }
 
         if (cancelled.get()) return Status.CANCELLED;
-        if (!isLocallyComplete(remote, false)) return Status.FAILED;
+        if (!isLocallyComplete(remote, true)) return Status.FAILED;
 
         // Verify index.html injection point when served from OTA blob.
         Entry idx = remote.files.get("index.html");

@@ -3,6 +3,7 @@
 // zero-copy Float64Array linear-memory frame buffers for 60 FPS rendering.
 
 const encoder = new TextEncoder();
+let encodeScratch = new Uint8Array(1024);
 const decoder = new TextDecoder();
 
 export const AU_KM  = 149_597_870.7;
@@ -29,6 +30,9 @@ export class OrbitCore {
     this._snapshotRev = -1;
     this._objById = new Map();
     this._realById = new Map();
+    this._realCatalogKey = "";
+    this._frameCache = null;
+    this._frameViews = null;
   }
 
   static async load(wasmUrl = "./0rb1t-core.wasm") {
@@ -52,19 +56,19 @@ export class OrbitCore {
       },
     };
 
-    const res = await fetch(wasmUrl);
-    if (!res.ok) throw new Error(`Failed to fetch ${wasmUrl} (${res.status})`);
     let instantiated;
     if (typeof WebAssembly.instantiateStreaming === "function") {
       try {
-        instantiated = await WebAssembly.instantiateStreaming(res.clone(), imports);
+        instantiated = await WebAssembly.instantiateStreaming(fetch(wasmUrl), imports);
       } catch (_) {
-        const bytes = await res.arrayBuffer();
-        instantiated = await WebAssembly.instantiate(bytes, imports);
+        const res = await fetch(wasmUrl);
+        if (!res.ok) throw new Error(`Failed to fetch ${wasmUrl} (${res.status})`);
+        instantiated = await WebAssembly.instantiate(await res.arrayBuffer(), imports);
       }
     } else {
-      const bytes = await res.arrayBuffer();
-      instantiated = await WebAssembly.instantiate(bytes, imports);
+      const res = await fetch(wasmUrl);
+      if (!res.ok) throw new Error(`Failed to fetch ${wasmUrl} (${res.status})`);
+      instantiated = await WebAssembly.instantiate(await res.arrayBuffer(), imports);
     }
 
     const inst = instantiated.instance;
@@ -85,10 +89,20 @@ export class OrbitCore {
 
   dispatch(payload) {
     const jsonStr = typeof payload === "string" ? payload : JSON.stringify(payload);
-    const bytes = encoder.encode(jsonStr);
-    const inPtr = this.exp.wasm_in_buf_ptr(bytes.length);
-    new Uint8Array(this.mem.buffer, inPtr, bytes.length).set(bytes);
-    const outLen = this.exp.wasm_dispatch(bytes.length);
+    let capacity = Math.max(encodeScratch.length, 1);
+    let encoded;
+    while (true) {
+      if (encodeScratch.length < capacity) encodeScratch = new Uint8Array(capacity);
+      encoded = encoder.encodeInto(jsonStr, encodeScratch);
+      if (encoded.read === jsonStr.length) break;
+      capacity *= 2;
+    }
+    const byteLength = encoded.written;
+    const inPtr = this.exp.wasm_in_buf_ptr(byteLength);
+    const target = new Uint8Array(this.mem.buffer, inPtr, byteLength);
+    const written = encoder.encodeInto(jsonStr, target);
+    if (written.read !== jsonStr.length || written.written !== byteLength) throw new Error("WASM input UTF-8 encoding was truncated");
+    const outLen = this.exp.wasm_dispatch(byteLength);
     const outPtr = this.exp.wasm_out_buf_ptr();
     const outStr = decoder.decode(new Uint8Array(this.mem.buffer, outPtr, outLen));
     return JSON.parse(outStr);
@@ -110,9 +124,14 @@ export class OrbitCore {
 
   getRealSkyCatalog(force = false) {
     if (force || !this._realskyCatalog) {
-      this._realskyCatalog = this.dispatch({ cmd: "get_realsky_catalog" });
-      this._realById = new Map();
-      for (const o of (this._realskyCatalog.objects || [])) this._realById.set(o.id, o);
+      const catalog = this.dispatch({ cmd: "get_realsky_catalog" });
+      const key = JSON.stringify(catalog.objects || []);
+      if (key !== this._realCatalogKey) {
+        this._realById = new Map();
+        for (const o of (catalog.objects || [])) this._realById.set(o.id, o);
+        this._realCatalogKey = key;
+      }
+      this._realskyCatalog = catalog;
     }
     return this._realskyCatalog;
   }
@@ -152,17 +171,21 @@ export class OrbitCore {
 
   // Hot 60 FPS zero-copy linear-memory views (single WASM call computes all 1,600+ bodies!)
   computeFrame(simNowS, utcNowS, includeRealSky = false) {
+    if (this._frameCache && this._frameCache.simNowS === simNowS && this._frameCache.utcNowS === utcNowS && this._frameCache.includeRealSky === !!includeRealSky && this._frameCache.buffer === this.mem.buffer) return this._frameCache.frame;
     this.exp.wasm_compute_frame(simNowS, utcNowS, includeRealSky ? 1 : 0);
     const buf = this.mem.buffer;
     const objCount = this.exp.wasm_obj_count();
     const realCount = this.exp.wasm_real_count();
-    return {
-      bodyPos:  new Float64Array(buf, this.exp.wasm_body_pos_ptr(), BODY_ORDER.length * 3),
-      objPos:   new Float64Array(buf, this.exp.wasm_obj_pos_ptr(), objCount * 3),
-      realPos:  new Float64Array(buf, this.exp.wasm_real_pos_ptr(), realCount * 6),
-      objCount,
-      realCount,
-    };
+    const bodyPtr = this.exp.wasm_body_pos_ptr(), objPtr = this.exp.wasm_obj_pos_ptr(), realPtr = this.exp.wasm_real_pos_ptr();
+    if (!this._frameViews || this._frameViews.buffer !== buf || this._frameViews.objCount !== objCount || this._frameViews.realCount !== realCount) {
+      this._frameViews = { buffer: buf, objCount, realCount,
+        bodyPos: new Float64Array(buf, bodyPtr, BODY_ORDER.length * 3),
+        objPos: new Float64Array(buf, objPtr, objCount * 3),
+        realPos: new Float64Array(buf, realPtr, realCount * 6) };
+    }
+    const frame = { bodyPos: this._frameViews.bodyPos, objPos: this._frameViews.objPos, realPos: this._frameViews.realPos, objCount, realCount };
+    this._frameCache = { simNowS, utcNowS, includeRealSky: !!includeRealSky, buffer: buf, frame };
+    return frame;
   }
 
   sampleObjectOrbit(objIdx, nowS, samples = 96) {

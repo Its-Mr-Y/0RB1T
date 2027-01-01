@@ -401,9 +401,6 @@ session_daily_cashflow :: proc(s: ^Session) -> Daily_Cashflow {
 session_evaluate_progress :: proc(s: ^Session) -> Progress_State {
 	m := &s.progress.milestones
 	st := &s.progress.stats
-	if st.ops_done > 0 || len(s.science_queue) > 0 || s.ag.discoveries > 0 {
-		m.observe = true
-	}
 	if st.science_sold_count > 0 || (len(s.science_claimed) > 0 && len(s.science_queue) == 0 && s.ag.science_sold_usd > 0) {
 		m.observe = true
 		m.research = true
@@ -428,7 +425,7 @@ session_evaluate_progress :: proc(s: ^Session) -> Progress_State {
 		m.launch_sat = true
 	}
 	cf := session_daily_cashflow(s)
-	if m.launch_sat && (cf.net_daily >= 0 || s.ag.passive_revenue_usd >= 120_000 || (cf.relays >= 2 && cf.refineries >= 1)) {
+	if m.launch_sat && cf.net_daily >= 0 {
 		m.profitable = true
 	}
 	done := (m.observe ? 1 : 0) + (m.research ? 1 : 0) + (m.contract ? 1 : 0) + (m.launch_sat ? 1 : 0) + (m.profitable ? 1 : 0)
@@ -571,7 +568,10 @@ session_plan_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: Op
 		lt = route.total_light_time_s
 	}
 
-	dp := session_dispatch_info(s, obj^)
+	dp: Dispatch_Info
+	if kind != .Observe && kind != .Triangulate && kind != .Survey {
+		dp = session_dispatch_info(s, obj^)
+	}
 	know := universe_get_knowledge(&s.u, s.ag.id, obj.id)
 	spin := analyze_object_spin(obj^)
 	is_deep := mode == .Deep
@@ -609,7 +609,7 @@ session_plan_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: Op
 				plan.actor_id = r_obj.id
 			}
 		}
-		plan.note = fmt.tprintf("%s · raises Knowledge to LVL %d/4", route.connected ? "RF/Optical Pass" : "Queued Next Pass", min(3, int(know.level) + 1))
+		plan.note = fmt.tprintf("%s · raises Knowledge to LVL %d/4", route.connected ? "RF/Optical Pass" : "Queued (scheduled next contact window)", min(3, int(know.level) + 1))
 
 	case .Triangulate:
 		if len(s.ag.ground_stations) < 2 {
@@ -701,6 +701,7 @@ session_plan_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: Op
 
 	case .Sample:
 		if obj.kind != .Comet { return Op_Plan{ok = false, error_msg = "Select a Comet to sample."} }
+		if obj.sample_collected { return Op_Plan{ok = false, error_msg = "Sample already collected from this comet."} }
 		if !dp.allowed { return Op_Plan{ok = false, physical_blocked = true, error_msg = dp.note} }
 		plan.fee_usd = dp.fee_usd
 		plan.duration_s = max(i64(30), i64(math.round(420.0 * bon.op_time_mult * (is_deep ? 1.6 : 1.0))))
@@ -789,11 +790,20 @@ session_start_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: O
 }
 
 @(private="file")
+push_op_result :: proc(s: ^Session, res: Op_Result) {
+	append(&s.last_op_results, res)
+	for len(s.last_op_results) > 10 {
+		destroy_op_result(&s.last_op_results[0])
+		ordered_remove(&s.last_op_results, 0)
+	}
+}
+
+@(private="file")
 complete_operation :: proc(s: ^Session, op: ^Timed_Operation, exec_s: i64) {
 	op.completed = true
 	obj, found := session_find_object(s, op.obj_id)
 	if !found || !obj.alive {
-		append(&s.last_op_results, Op_Result{
+		push_op_result(s, Op_Result{
 			id = op.id, kind = op.kind, obj_id = op.obj_id,
 			obj_name = strings.clone(op.obj_name), actor_id = op.actor_id,
 			headline = fmt.aprintf("%s aborted", op.title),
@@ -986,6 +996,7 @@ complete_operation :: proc(s: ^Session, op: ^Timed_Operation, exec_s: i64) {
 		universe_push_event(&s.u, exec_s, .Object_Discovered, s.ag.id, obj.id, headline, detail)
 
 	case .Sample:
+		if obj.sample_collected { return }
 		obj.sample_collected = true
 		rew := i64(math.round(620_000.0 * bon.science_mult * (is_deep ? 1.3 : 1.0)))
 		s.ag.funds_usd += rew
@@ -1028,7 +1039,7 @@ complete_operation :: proc(s: ^Session, op: ^Timed_Operation, exec_s: i64) {
 		detail = "Station consumables restored to 100% for continuous refinery ops."
 	}
 
-	append(&s.last_op_results, Op_Result{
+	push_op_result(s, Op_Result{
 		id = op.id, kind = op.kind, obj_id = obj.id,
 		obj_name = strings.clone(universe_visible_name(&s.u, s.ag.id, obj^)),
 		actor_id = op.actor_id,
@@ -1038,12 +1049,8 @@ complete_operation :: proc(s: ^Session, op: ^Timed_Operation, exec_s: i64) {
 		unlock_dossier = unlock_dossier,
 		completed_s = exec_s,
 	})
-	if len(s.last_op_results) > 10 {
-		destroy_op_result(&s.last_op_results[0])
-		ordered_remove(&s.last_op_results, 0)
-	}
 	s.progress.stats.ops_done += 1
-	session_evaluate_progress(s)
+	if op.kind == .Observe || op.kind == .Triangulate || op.kind == .Survey { s.progress.milestones.observe = true }
 	s.state_rev += 1
 }
 
@@ -1113,6 +1120,21 @@ push_decision :: proc(s: ^Session, kind: Decision_Kind, obj_id, probe_id: u64, t
 		primary_label = strings.clone(primary_lbl), secondary_label = strings.clone(secondary_lbl),
 		created_s = s.u.now_s,
 	})
+	resolved := 0
+	for d in s.decisions { if d.resolved { resolved += 1 } }
+	for resolved > 16 {
+		removed := false
+		for i := 0; i < len(s.decisions); i += 1 {
+			if s.decisions[i].resolved {
+				destroy_decision(&s.decisions[i])
+				ordered_remove(&s.decisions, i)
+				resolved -= 1
+				removed = true
+				break
+			}
+		}
+		if !removed { break }
+	}
 }
 
 session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {
@@ -1133,23 +1155,26 @@ session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {
 	days := f64(span) / DAY_S
 	cf := session_daily_cashflow(s)
 	burn_usd := i64(math.round(f64(cf.burn_daily) * days))
-	passive_usd := i64(math.round(f64(cf.income_daily) * days))
-	net_econ := passive_usd - burn_usd
-
+	refinery_income: f64 = 0
 	for &obj in s.u.objects {
 		if obj.alive && obj.owner_agency == s.ag.id && obj.kind == .Space_Station && obj.modules.refinery > 0 {
+			active_days := min(days, max(0.0, (obj.modules.supply_pct - 10.0) / (2.5 * f64(obj.modules.refinery))))
+			refinery_income += active_days * f64(obj.modules.refinery) * 65_000.0
 			obj.modules.supply_pct = max(0.0, obj.modules.supply_pct - days * 2.5 * f64(obj.modules.refinery))
 		}
 	}
+	passive_usd := i64(math.round(refinery_income + f64(cf.toll_daily) * days))
+	net_econ := passive_usd - burn_usd
 
-	if net_econ < 0 && s.ag.funds_usd + net_econ < OFFLINE_GRACE_FLOOR_USD && s.ag.funds_usd > OFFLINE_GRACE_FLOOR_USD {
-		s.ag.funds_usd = OFFLINE_GRACE_FLOOR_USD
-	} else {
-		s.ag.funds_usd += net_econ
-	}
+	if net_econ < 0 {
+		prev_funds := s.ag.funds_usd
+		new_funds := prev_funds + net_econ
+		s.ag.funds_usd = max(new_funds, min(prev_funds, OFFLINE_GRACE_FLOOR_USD))
+	} else { s.ag.funds_usd += net_econ }
 	s.ag.total_burn_paid_usd += burn_usd
 	s.ag.passive_revenue_usd += passive_usd
 	s.ag.relay_toll_revenue_usd += i64(math.round(f64(cf.toll_daily) * days))
+	if ops_done > 0 { session_evaluate_progress(s) }
 
 	// 4. Surface emergent decision alerts (conjunction threats & interstellar visitors)
 	if len(s.es.warnings) > 0 && target_s - s.last_conjunction_dec_s >= 3_600 {
@@ -1283,18 +1308,25 @@ session_deploy_blueprint :: proc(s: ^Session, bp: Spacecraft_Blueprint, target_b
 session_resolve_decision :: proc(s: ^Session, dec_id: u64, choice: string) -> (ok: bool, focus_id: u64, open_app: string, msg: string) {
 	for &d in s.decisions {
 		if d.id != dec_id || d.resolved { continue }
-		d.resolved = true
-		s.state_rev += 1
 		if choice == "dismiss" {
+			d.resolved = true
+			s.state_rev += 1
 			return true, 0, "", fmt.tprintf("Logged & dismissed: %s.", d.title)
 		}
 		if d.kind == .Conjunction && choice == "primary" && d.probe_id > 0 {
-			_, _, _, qmsg := queue_probe_command_rf(&s.u, &s.es, &s.ag, d.probe_id, .Evasion_Burn, 0, .Earth, 12.0, 0.0, 0, s.u.now_s)
+			cid, _, _, qmsg := queue_probe_command_rf(&s.u, &s.es, &s.ag, d.probe_id, .Evasion_Burn, 0, .Earth, 12.0, 0.0, 0, s.u.now_s)
+			if cid == 0 { return false, d.probe_id, "", qmsg }
+			d.resolved = true
+			s.state_rev += 1
 			return true, d.probe_id, "", qmsg
 		}
 		if d.kind == .Visitor && choice == "primary" {
+			d.resolved = true
+			s.state_rev += 1
 			return true, d.obj_id, "traject", fmt.tprintf("Locked interstellar visitor for intercept planning.")
 		}
+		d.resolved = true
+		s.state_rev += 1
 		return true, d.obj_id, "", "Decision recorded."
 	}
 	return false, 0, "", "Decision already resolved."

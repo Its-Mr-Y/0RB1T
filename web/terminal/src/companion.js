@@ -77,16 +77,19 @@ export function createCompanion(hooks) {
   let celebrateUntilMs = 0;
   let celebrateText = "";
   let spotlightTimer = null;
+  let pendingSpotlightTimer = null;
   let spotlightEl = null;
 
   function clearSpotlight() {
+    if (pendingSpotlightTimer) { clearTimeout(pendingSpotlightTimer); pendingSpotlightTimer = null; }
     if (spotlightTimer) { clearTimeout(spotlightTimer); spotlightTimer = null; }
     if (spotlightEl) { spotlightEl.classList.remove("orbi-spotlight"); spotlightEl = null; }
   }
 
   function spotlight(selector) {
     clearSpotlight();
-    setTimeout(() => {
+    pendingSpotlightTimer = setTimeout(() => {
+      pendingSpotlightTimer = null;
       const el = document.querySelector(selector);
       if (!el) return;
       spotlightEl = el;
@@ -120,6 +123,7 @@ export function createCompanion(hooks) {
           "Profitable Orbital Network achieved! Deep space awaits.",
         ];
         celebrateText = cheers[done] || "Milestone achieved!";
+        hooks.playMilestone?.();
       }
     }
 
@@ -150,7 +154,7 @@ export function createCompanion(hooks) {
         body: `ORBI online! Let's focus <b>${escHtml(unid?.vis || "an unidentified track")}</b> in Earth orbit and run your first observation pass.`,
         cta: "GUIDE ME TO TARGET ▸",
         guide: () => {
-          if (unid) hooks.focusObject(unid.id);
+          if (unid) hooks.focusObject(unid.id, "observe");
           spotlight("#insp-start-op, [data-mc-op]");
         },
       };
@@ -169,17 +173,20 @@ export function createCompanion(hooks) {
           guide: () => { hooks.navigateTo("spectra"); spotlight("#sp-sell, #mc-sp-sell"); },
         };
       }
-      const target = snap.objects.find(o => o.alive && !o.sciSold && (o.kind === "UNID" || o.kind === "AST" || o.kind === "DER") && o.parent === "Earth")
-        || snap.objects.find(o => o.alive && !o.sciSold && o.own !== snap.agency.id && o.kind !== "MOON");
+      const target = snap.objects.find(o => o.alive && !o.sciSold && o.own !== snap.agency.id &&
+        (o.kind === "UNID" || o.kind === "AST" || o.kind === "DER") && (o.parent === "Earth" || o.parent === "Moon"));
       return {
         ...base,
         stepIdx: 2,
         mood: celebrating ? "celebrating" : "pointing",
         title: "STEP 2/5 · RUN SPECTRAL ASSAY",
-        body: `Run a <b>Spectral Assay</b> on <b>${escHtml(target?.vis || "a nearby contact")}</b> to generate a calibrated science package for brokering.`,
+        body: target
+          ? `Run a <b>Spectral Assay</b> on reachable <b>${escHtml(target.vis || "Earth/Luna contact")}</b> to generate a calibrated science package for brokering.`
+          : `No reachable Earth/Luna assay target is available yet. Keep operating near Earth or Luna; ORBI will guide an assay when a safe target is available.` ,
         cta: "START ASSAY ▸",
         guide: () => {
-          if (target) hooks.focusObject(target.id, "survey");
+          if (!target) { hooks.navigateTo("track"); return; }
+          hooks.focusObject(target.id, "survey");
           spotlight("#insp-start-op, [data-mc-op]");
         },
       };
@@ -227,7 +234,7 @@ export function createCompanion(hooks) {
         stepIdx: 4,
         mood: celebrating ? "celebrating" : "pointing",
         title: "STEP 4/5 · LAUNCH YOUR EARNING SATELLITE",
-        body: `Your <b>-$1.00M First-Launch Grant</b> drops a starter <b>Relay Sat</b> to ~<b>$2.4M</b> and earns <b>+$22k/day</b>. Dry-run it in <b>LAB</b> or launch directly!`,
+        body: `Your <b>$1.00M First-Launch Grant credit</b> drops a starter <b>Relay Sat</b> to ~<b>$2.4M</b> and earns <b>+$22k/day</b>. Dry-run it in <b>LAB</b> or launch directly!`,
         cta: "LOAD STARTER RELAY SAT ▸",
         guide: () => { hooks.selectStarterPreset(); hooks.navigateTo("launch"); spotlight("#exec-launch, #mc-exec-launch"); },
       };
@@ -240,9 +247,9 @@ export function createCompanion(hooks) {
         stepIdx: 5,
         mood: celebrating ? "celebrating" : "idle",
         title: "STEP 5/5 · GROW PASSIVE INCOME",
-        body: `Daily net is <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. Install an <b>Ore Refinery (+$65k/d)</b> on STN-ORBITAL-1 in <b>AGENCY</b>${gap > 0 ? ` to close the ${fmtMoney(gap)}/d gap` : ""}.`,
+        body: `Daily net is <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. In <b>AGENCY</b>, an Ore Refinery costs <b>$1.5M</b> and adds <b>+$65k/d</b>; it needs a <b>$600k Solar Array</b> for power. Resupply consumables for <b>$180k</b> or income pauses below <b>10% supplies</b>${gap > 0 ? `; current gap is ${fmtMoney(gap)}/d` : ""}.`,
         cta: "OPEN STATION UPGRADES ▸",
-        guide: () => { hooks.navigateTo("agency"); spotlight("#ag-exp-stn, #mc-add-ref"); },
+        guide: () => { hooks.navigateTo("agency"); spotlight("[data-add-ref], #mc-add-ref"); },
       };
     }
 

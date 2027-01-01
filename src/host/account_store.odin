@@ -279,6 +279,9 @@ account_register_json :: proc(s: ^Store, body: string, now_s: i64, allocator := 
 
     // Optional initial guest save + progress ingested atomically during signup
     init_save, has_init_save := json_extract_raw_object(body, "save", context.temp_allocator)
+    if has_init_save && (len(init_save) < 2 || init_save[0] != '{') {
+        return 400, strings.clone(`{"ok":false,"error":"invalid_save","message":"Initial save must be a JSON object."}`, allocator)
+    }
     if has_init_save && len(init_save) > MAX_SAVE_JSON_BYTES {
         return 413, strings.clone(`{"ok":false,"error":"save_too_large","message":"Save payload exceeds 3.5 MB cap."}`, allocator)
     }
@@ -371,9 +374,10 @@ account_register_json :: proc(s: ^Store, body: string, now_s: i64, allocator := 
         sql_bind_str(s.api, pr_stmt, 5, first_sat)
         _ = s.api.bind_int64(pr_stmt, 6, daily_net)
         _ = s.api.bind_int64(pr_stmt, 7, now_s)
-        _ = s.api.step(pr_stmt)
+        rc_pr := s.api.step(pr_stmt)
         _ = s.api.finalize(pr_stmt)
-    }
+        if rc_pr != SQLITE_DONE { return 500, strings.clone(`{"ok":false,"error":"progress_write_failed"}`, allocator) }
+    } else { return 500, strings.clone(`{"ok":false,"error":"progress_write_failed"}`, allocator) }
 
     token, ok_tok := create_session_locked(s, acct_id, now_s, context.temp_allocator)
     if !ok_tok { return 500, strings.clone(`{"ok":false,"error":"session_failed"}`, allocator) }
@@ -505,16 +509,21 @@ account_recover_json :: proc(s: ^Store, body: string, now_s: i64, allocator := c
     defer if !committed { _, _ = sql_exec(s.api, s.db, "ROLLBACK") }
 
     if u_stmt, ok_u := sql_prepare(s.api, s.db,
-        "UPDATE accounts SET pw_salt = ?, pw_hash = ?, recovery_salt = ?, recovery_hash = ?, last_login_s = ? WHERE account_id = ?"); ok_u {
+        "UPDATE accounts SET pw_salt = ?, pw_hash = ?, recovery_salt = ?, recovery_hash = ?, last_login_s = ? WHERE account_id = ? AND recovery_hash = ?"); ok_u {
         sql_bind_str(s.api, u_stmt, 1, new_pw_salt)
         sql_bind_str(s.api, u_stmt, 2, new_pw_hash)
         sql_bind_str(s.api, u_stmt, 3, new_rec_salt)
         sql_bind_str(s.api, u_stmt, 4, new_rec_hash)
         _ = s.api.bind_int64(u_stmt, 5, now_s)
         sql_bind_str(s.api, u_stmt, 6, acct_id)
-        _ = s.api.step(u_stmt)
+        sql_bind_str(s.api, u_stmt, 7, rec_hash)
+        rc_u := s.api.step(u_stmt)
+        changed := s.api.changes(s.db) == 1
         _ = s.api.finalize(u_stmt)
-    }
+        if rc_u != SQLITE_DONE || !changed {
+            return 409, strings.clone(`{"ok":false,"error":"invalid_recovery","message":"Recovery key was already consumed."}`, allocator)
+        }
+    } else { return 500, strings.clone(`{"ok":false,"error":"recovery_update_failed"}`, allocator) }
     if d_stmt, ok_d := sql_prepare(s.api, s.db, "DELETE FROM account_sessions WHERE account_id = ?"); ok_d {
         sql_bind_str(s.api, d_stmt, 1, acct_id)
         _ = s.api.step(d_stmt)
@@ -527,9 +536,10 @@ account_recover_json :: proc(s: ^Store, body: string, now_s: i64, allocator := c
     }
     committed = true
 
+    has_save, save_sum, prog_sum := cloud_summary_json_locked(s, acct_id, context.temp_allocator)
     resp := fmt.aprintf(
-        `{{"ok":true,"token":"%s","recovery_key":"%s","account":{{"account_id":"%s","handle":"%s","agency_id":"%s"}},"serverTimeS":%d}}`,
-        token, new_rec_key, acct_id, json_escape(display), json_escape(agency_id), now_s, allocator = allocator)
+        `{{"ok":true,"token":"%s","recovery_key":"%s","account":{{"account_id":"%s","handle":"%s","agency_id":"%s"}},"has_save":%s,"cloud":%s,"progress":%s,"serverTimeS":%d}}`,
+        token, new_rec_key, acct_id, json_escape(display), json_escape(agency_id), has_save ? "true" : "false", save_sum, prog_sum, now_s, allocator = allocator)
     return 200, resp
 }
 
@@ -666,10 +676,10 @@ account_put_save_json :: proc(s: ^Store, bearer_token, body: string, now_s: i64,
         _ = s.api.finalize(r_stmt)
     }
 
-    if has_existing && !force_overwrite && has_exp && exp_rev != cur_rev {
+    if has_existing && !force_overwrite && (!has_exp || exp_rev != cur_rev) {
         _, cloud_sum, prog_sum := cloud_summary_json_locked(s, info.account_id, context.temp_allocator)
         return 409, fmt.aprintf(
-            `{{"ok":false,"error":"revision_conflict","cloud":%s,"progress":%s,"serverTimeS":%d}}`,
+            `{{"ok":false,"error":"revision_conflict","message":"expected_revision is required and must match the current cloud save revision (or set force_overwrite).","cloud":%s,"progress":%s,"serverTimeS":%d}}`,
             cloud_sum, prog_sum, now_s, allocator = allocator)
     }
 
@@ -705,9 +715,10 @@ account_put_save_json :: proc(s: ^Store, bearer_token, body: string, now_s: i64,
         sql_bind_str(s.api, pr_stmt, 5, first_sat)
         _ = s.api.bind_int64(pr_stmt, 6, daily_net)
         _ = s.api.bind_int64(pr_stmt, 7, now_s)
-        _ = s.api.step(pr_stmt)
+        rc_pr := s.api.step(pr_stmt)
         _ = s.api.finalize(pr_stmt)
-    }
+        if rc_pr != SQLITE_DONE { return 500, strings.clone(`{"ok":false,"error":"progress_write_failed"}`, allocator) }
+    } else { return 500, strings.clone(`{"ok":false,"error":"progress_write_failed"}`, allocator) }
 
     if ok_cm, _ := sql_exec(s.api, s.db, "COMMIT"); !ok_cm {
         return 500, strings.clone(`{"ok":false,"error":"commit_failed"}`, allocator)

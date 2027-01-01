@@ -2,7 +2,7 @@
 // Fetches live real-world orbital elements from CelesTrak GP JSON and NASA/JPL SBDB & CAD APIs.
 // Usage:
 //   node tools/fetch-realsky.mjs --out /var/lib/0rb1t/real-sky.json
-//   node tools/fetch-realsky.mjs --bake    (also updates web/terminal/realsky_data.js & src/sim/phys_realsky_baked.odin)
+//   node tools/fetch-realsky.mjs --bake    (updates src/sim/phys_realsky_baked.odin)
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,6 +11,8 @@ const MU_EARTH = 398600.4418;
 const AU_KM = 149597870.7;
 const DEG2RAD = Math.PI / 180;
 const DAY_S = 86400;
+const FETCH_DEADLINE_MS = 120000;
+const fetchDeadline = Date.now() + FETCH_DEADLINE_MS;
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -22,6 +24,9 @@ for (let i = 0; i < args.length; i++) {
 }
 
 async function fetchJson(url, timeoutMs = 15000) {
+  const remaining = fetchDeadline - Date.now();
+  if (remaining <= 0) throw new Error("RealSky total fetch deadline exceeded");
+  timeoutMs = Math.min(timeoutMs, remaining);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -57,7 +62,7 @@ function gpToEntry(gp, category, note) {
   const argp = Number(gp.ARG_OF_PERICENTER);
   const ma = Number(gp.MEAN_ANOMALY);
   const norad = Number(gp.NORAD_CAT_ID);
-  if (!Number.isFinite(mm) || mm <= 0 || !Number.isFinite(ecc) || ecc < 0 || ecc >= 0.99) return null;
+  if (![mm, ecc, inc, lan, argp, ma, norad].every(Number.isFinite) || mm <= 0 || ecc < 0 || ecc >= 0.99 || inc < 0 || inc > 180 || [lan, argp, ma].some(v => v < 0 || v > 360) || norad < 1 || !Number.isInteger(norad)) return null;
   const nRadS = (mm * 2 * Math.PI) / DAY_S;
   const aKm = Math.cbrt(MU_EARTH / (nRadS * nRadS));
   if (!Number.isFinite(aKm) || aKm < 6500 || aKm > 450000) return null;
@@ -130,7 +135,12 @@ function parseSbdbEntry(sbdb, fallbackLabel, category, note, cadExtra) {
   const orbit = sbdb && sbdb.orbit;
   if (!orbit || !Array.isArray(orbit.elements)) return null;
   const elMap = {};
-  for (const el of orbit.elements) elMap[el.name] = Number(el.value);
+  for (const el of orbit.elements) {
+    if (!el || typeof el.name !== "string") return null;
+    const v = Number(el.value);
+    if (!Number.isFinite(v)) return null;
+    elMap[el.name] = v;
+  }
   const aAu = elMap.a;
   const ecc = elMap.e;
   const inc = elMap.i;
@@ -138,8 +148,9 @@ function parseSbdbEntry(sbdb, fallbackLabel, category, note, cadExtra) {
   const argp = elMap.w;
   const ma = elMap.ma;
   const epochJd = Number(orbit.epoch);
-  if (!Number.isFinite(aAu) || aAu <= 0 || !Number.isFinite(ecc) || ecc < 0 || ecc >= 0.995) return null;
+  if (![aAu, ecc, inc, lan, argp, ma].every(Number.isFinite) || aAu <= 0 || ecc < 0 || ecc >= 0.995 || inc < 0 || inc > 180 || [lan, argp, ma].some(v => v < 0 || v > 360) || !Number.isFinite(epochJd)) return null;
   const aKm = aAu * AU_KM;
+  if (!Number.isFinite(aKm) || aKm <= 0) return null;
   const epochS = jdToUnixSec(epochJd);
   const epochUtc = new Date(epochS * 1000).toISOString().replace(/\.\d+Z$/, "Z");
   const objInfo = sbdb.object || {};
@@ -196,9 +207,16 @@ async function buildRealSkyCatalog() {
     return true;
   };
 
+  const requireGpArray = (value, group) => {
+    if (!Array.isArray(value) || value.some(gp => !gp || typeof gp !== "object" || Array.isArray(gp))) {
+      throw new Error(`invalid CelesTrak ${group} response shape`);
+    }
+    return value;
+  };
+
   // 1. CelesTrak Stations (ISS, Tiangong + key visiting/station modules)
   try {
-    const stations = await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json");
+    const stations = requireGpArray(await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json"), "stations");
     // Prioritize ISS (25544) & Tiangong (48274)
     for (const gp of stations) {
       if (gp.NORAD_CAT_ID === 25544 || gp.NORAD_CAT_ID === 48274) addSat(gp, "STATION");
@@ -215,7 +233,7 @@ async function buildRealSkyCatalog() {
 
   // 2. CelesTrak Science (Hubble, Chandra, TESS, Fermi, Swift, Terra, Aqua, Landsat, Sentinel)
   try {
-    const sci = await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=science&FORMAT=json");
+    const sci = requireGpArray(await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=science&FORMAT=json"), "science");
     for (const gp of sci) {
       if (ICONIC_NOTES.has(gp.NORAD_CAT_ID)) addSat(gp, "SCIENCE");
     }
@@ -231,13 +249,14 @@ async function buildRealSkyCatalog() {
     if (seenNorad.has(nid)) continue;
     try {
       const arr = await fetchJson(`https://celestrak.org/NORAD/elements/gp.php?CATNR=${nid}&FORMAT=json`, 10000);
-      if (Array.isArray(arr) && arr[0]) addSat(arr[0], "SCIENCE");
+      if (!Array.isArray(arr) || arr.some(gp => !gp || typeof gp !== "object" || Array.isArray(gp))) throw new Error("invalid CelesTrak catalog response shape");
+      if (arr[0]) addSat(arr[0], "SCIENCE");
     } catch (_) {}
   }
 
   // 3. CelesTrak Weather (GOES, NOAA, MetOp)
   try {
-    const wx = await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=json");
+    const wx = requireGpArray(await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=json"), "weather");
     for (const gp of wx) {
       if (ICONIC_NOTES.has(gp.NORAD_CAT_ID)) addSat(gp, "WEATHER");
     }
@@ -253,7 +272,7 @@ async function buildRealSkyCatalog() {
 
   // 4. CelesTrak GPS-OPS (8 representative MEO navigation planes)
   try {
-    const gps = await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=gps-ops&FORMAT=json");
+    const gps = requireGpArray(await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=gps-ops&FORMAT=json"), "gps-ops");
     let gCnt = 0;
     const step = Math.max(1, Math.floor(gps.length / 8));
     for (let i = 0; i < gps.length && gCnt < 8; i += step) {
@@ -263,7 +282,7 @@ async function buildRealSkyCatalog() {
 
   // 5. CelesTrak Active GEO (8 well-spaced Geostationary spacecraft)
   try {
-    const geo = await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=geo&FORMAT=json");
+    const geo = requireGpArray(await fetchJson("https://celestrak.org/NORAD/elements/gp.php?GROUP=geo&FORMAT=json"), "geo");
     let geoCnt = 0;
     const step = Math.max(1, Math.floor(geo.length / 8));
     for (let i = 0; i < geo.length && geoCnt < 8; i += step) {
@@ -375,7 +394,8 @@ function validatePayload(payload) {
     throw new Error(`ISS sanity check failed: alt=${issAlt.toFixed(1)}km, per=${issPerMin.toFixed(2)}m`);
   }
   for (const o of payload.objects) {
-    if (!Number.isFinite(o.a_km) || !Number.isFinite(o.e) || !Number.isFinite(o.i_deg)) {
+    const numeric = [o.norad_id, o.epoch_s, o.a_km, o.e, o.i_deg, o.lan_deg, o.argp_deg, o.ma_deg, o.mean_motion_rev_day, o.ca_dist_au, o.v_rel_kms, o.h_mag];
+    if (!numeric.every(Number.isFinite) || o.a_km <= 0 || o.e < 0 || o.e >= 1) {
       throw new Error(`NaN orbital element in ${o.name}`);
     }
   }
@@ -395,16 +415,6 @@ if (outPath) {
 }
 
 if (doBake) {
-  const jsOut = path.join(root, "web", "terminal", "realsky_data.js");
-  const jsSrc = `// 0RB1T v5 -- Verified Real-World Sky Baseline Catalog (CelesTrak GP + NASA/JPL SBDB/CAD + JWST SE-L2)
-// Generated ${payload.generated_utc} (${payload.count} real spacecraft & NEOs). Works 100% offline; auto-refreshed live from /api/v1/realsky when online.
-(function (global) {
-  "use strict";
-  global.ORBIT_REALSKY_BAKED = ${compactJson};
-})(typeof window !== "undefined" ? window : globalThis);
-`;
-  fs.writeFileSync(jsOut, jsSrc, "utf8");
-
   const odinOut = path.join(root, "src", "sim", "phys_realsky_baked.odin");
   const odinSrc = `package sim
 
@@ -413,8 +423,15 @@ if (doBake) {
 REALSKY_BAKED_GENERATED_S :: i64(${payload.generated_s})
 REALSKY_BAKED_JSON :: \`${compactJson.replace(/`/g, "'")}\`
 `;
-  fs.writeFileSync(odinOut, odinSrc, "utf8");
-  console.log(`Baked Real Sky baseline (${payload.count} objects) into web/terminal/realsky_data.js & src/sim/phys_realsky_baked.odin`);
+  const tmp = `${odinOut}.tmp.${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, odinSrc, { encoding: "utf8", flag: "wx" });
+    fs.renameSync(tmp, odinOut);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw new Error(`failed to atomically bake Odin RealSky baseline: ${e.message}`);
+  }
+  console.log(`Baked Real Sky Odin baseline (${payload.count} objects) into src/sim/phys_realsky_baked.odin`);
 }
 
 if (!outPath && !doBake) {

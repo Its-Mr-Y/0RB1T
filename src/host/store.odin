@@ -85,7 +85,11 @@ store_close :: proc(s: ^Store) {
 	if s == nil { return }
 	sync.mutex_lock(&s.mu)
 	if s.db != nil && s.api != nil {
-		_ = s.api.close(s.db)
+		rc := s.api.close(s.db)
+		if rc != SQLITE_OK {
+			sync.mutex_unlock(&s.mu)
+			return
+		}
 		s.db = nil
 	}
 	sync.mutex_unlock(&s.mu)
@@ -97,11 +101,16 @@ store_close :: proc(s: ^Store) {
 store_backup :: proc(s: ^Store, backup_path: string) -> Store_Error {
 	sync.mutex_lock(&s.mu)
 	defer sync.mutex_unlock(&s.mu)
-	if os.exists(backup_path) {
-		_ = os.remove(backup_path)
+	tmp_path := fmt.tprintf("%s.tmp", backup_path)
+	_ = os.remove(tmp_path)
+	query := fmt.tprintf("VACUUM INTO %s;", sql_quote_literal(tmp_path))
+	if ok, _ := sql_exec(s.api, s.db, query); !ok || !os.exists(tmp_path) {
+		_ = os.remove(tmp_path)
+		return .IO_Error
 	}
-	query := fmt.tprintf("VACUUM INTO %s;", sql_quote_literal(backup_path))
-	if ok, _ := sql_exec(s.api, s.db, query); !ok {
+	// POSIX rename replaces atomically; retain the old backup if replacement fails.
+	if os.rename(tmp_path, backup_path) != nil {
+		_ = os.remove(tmp_path)
 		return .IO_Error
 	}
 	return .None
@@ -124,7 +133,15 @@ store_restore_isolated :: proc(backup_path, target_db_path: string) -> Store_Err
 		_ = os.remove(target_db_path)
 		return oerr
 	}
-	defer store_close(restored)
+	restore_ok := false
+	defer {
+		store_close(restored)
+		if !restore_ok {
+			_ = os.remove(target_db_path)
+			_ = os.remove(fmt.tprintf("%s-wal", target_db_path))
+			_ = os.remove(fmt.tprintf("%s-shm", target_db_path))
+		}
+	}
 
 	stmt, ok := sql_prepare(restored.api, restored.db, "PRAGMA integrity_check;")
 	if !ok { return .Integrity_Failed }
@@ -136,6 +153,7 @@ store_restore_isolated :: proc(backup_path, target_db_path: string) -> Store_Err
 	if result != "ok" {
 		return .Integrity_Failed
 	}
+	restore_ok = true
 	return .None
 }
 

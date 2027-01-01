@@ -156,9 +156,9 @@
 
   // Native Back button: dismiss boot handover or exit 3D follow lock before minimizing the app.
   window.orbitBack = function () {
-    const ov = document.querySelector(".handover-banner:not(.hidden)");
+    const ov = document.querySelector("#handover-modal.modal-backdrop, .modal-backdrop");
     if (ov) { ov.click(); return true; }
-    const exitFocus = document.getElementById("btn-exit-focus");
+    const exitFocus = document.querySelector("#vp-exit-focus");
     if (exitFocus && window.getComputedStyle(exitFocus).display !== "none") {
       exitFocus.click();
       return true;

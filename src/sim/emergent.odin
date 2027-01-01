@@ -4,6 +4,8 @@ import "core:fmt"
 import "core:math"
 import "core:strings"
 
+MAX_DEBRIS_FRAGMENTS :: 1200
+
 Autonomy_Rule :: enum {
     Auto_Capture_Burn,
     Auto_Survey_On_Arrival,
@@ -35,7 +37,6 @@ Active_Transfer :: struct {
     correction_queued:   bool,
     target_aerocapture:  bool,
     target_peri_alt_km:  f64,
-    gravity_assist_body: Body_ID,
     low_thrust_spiral:   bool,
     missed_capture:      bool,
 }
@@ -125,7 +126,6 @@ Emergent_Sim_State :: struct {
     rad_faults_logged:    int,
     isru_propellant_kg:   f64,
     relay_tolls_usd:      i64,
-    defense_deflections:  int,
 }
 
 emergent_init :: proc() -> Emergent_Sim_State {
@@ -490,6 +490,11 @@ spawn_collision_debris :: proc(
     rng := Rng{state = u.seed ~ u64(impact_s) ~ (id_a << 16)}
 
     spawned := 0
+    debris_live := 0
+    for existing in u.objects {
+        if existing.alive && existing.kind == .Space_Debris { debris_live += 1 }
+    }
+    frag_count = min(frag_count, max(0, MAX_DEBRIS_FRAGMENTS - debris_live))
     for f in 0..<frag_count {
         // Isotropic ejecta impulse (15..260 m/s) producing realistic Gabbard-diagram spread of orbits!
         theta := rng_range(&rng, 0.0, 2.0 * math.PI)
@@ -522,6 +527,7 @@ spawn_collision_debris :: proc(
             alive       = true,
         }
         append(&u.objects, frag)
+        u.id_to_index[fid] = len(u.objects) - 1
         universe_set_knowledge(u, agency_notify, Catalog_Entry{
             object_id = fid, level = .Identified, sigma_km = 2.8,
             last_observed_s = impact_s, observation_count = 1, catalogued = true,
@@ -783,6 +789,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                 is_tumbling      = utumb,
                 alive            = true,
             })
+            u.id_to_index[nid] = len(u.objects) - 1
         }
 
         // Autonomous rival agency activity every ~18 days: new satellite launch OR aging commercial sat becomes a new derelict!
@@ -844,6 +851,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                     cd                     = 2.2,
                     alive                  = true,
                 })
+                u.id_to_index[nid] = len(u.objects) - 1
                 es.rival_events_logged += 1
                 universe_push_event(u, target_s, .Player_Relay_Online, owner, nid,
                     fmt.tprintf("%s deployed RIV-SAT-%04d into Earth orbit", owner, nid),

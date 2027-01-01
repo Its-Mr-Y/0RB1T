@@ -12,7 +12,7 @@
 - **EVE Online** — persistent shared orbital economy, public player relays, stations, mining, contracts, and cooperative infrastructure.
 - **Aurora 4X** — deep tracking, spectroscopy, autonomous flight rules, and unscripted simulation depth.
 - **SpaceEngine** — Solar System scale across Earth/Moon, Mars, Main Asteroid Belt, Jupiter, Saturn, outer giants, and comets.
-- **Uplink** — immersive, wonderfully outdated, restricted-access 9-app workstation suite (`TRACK`, `CATLOG`, `FLIGHT`, `TRAJECT`, `SPECTRA`, `LAUNCH`, `NETWORK`, `AGENCY`, `ARCHIVE`).
+- **Uplink** — immersive, wonderfully outdated, restricted-access 10-app workstation suite (`TRACK`, `LAB`, `CATLOG`, `FLIGHT`, `TRAJECT`, `SPECTRA`, `LAUNCH`, `NETWORK`, `AGENCY`, `ARCHIVE`).
 - **OSRS** — long-term persistent progression and real-time offline advancement.
 
 ## Foundation Complete
@@ -49,12 +49,12 @@
 ## Phase 5 · Restricted-Access 9-App SDL3 Workstation (`0rb1t-desk`)
 
 - [x] Native Odin + SDL3 9-application aerospace workstation (`TRACK`, `CATLOG`, `FLIGHT`, `TRAJECT`, `SPECTRA`, `LAUNCH`, `NETWORK`, `AGENCY`, `ARCHIVE`) sharing live selected-object context, usable without color or sound, and visually verified via offscreen snapshots.
-- [ ] Native Linux runtime verification (currently cross-typechecked cleanly via `odin check -target:linux_amd64`; native Linux execution test pending a Linux Odin toolchain).
+- [x] Native Linux and Windows workstation runtime verification via the unified `0rb1t desk` launcher (v6).
 - [ ] Public deployment of the live multiplayer host at `0RB1T.MR-Y.DEV`.
 
 ## Release `v2` · New-Player Accessibility, Operations Loop & Monotonic Versioning (`v1 → v2 → v3 ...`)
 
-- [x] **Monotonic integer version system (`VERSION`)**: single source of truth advancing `v1 → v2 → v3 ...` ad infinitum across `VERSION`, Odin (`src/sim/version.odin`), Web (`web/terminal`), OpenGame (`opengame_dist`), PWA Service Worker (`0rb1t-v2`), and Android builds (`tools/app-local.sh` / `tools/app-linux.sh`), with `tools/bump-version.ps1`.
+- [x] **Monotonic integer version system (`VERSION`)**: single source of truth advancing `v1 → v2 → v3 ...` ad infinitum across `VERSION`, Odin (`src/sim/version.odin`), Web (`web/terminal`), OpenGame (`opengame_dist`), PWA Service Worker (versioned cache), and Android builds (`tools/app-local.sh` / `tools/app-linux.sh`), with `node tools/bump-version.mjs` (Android packages still require a separate Android build).
 - [x] **First-contact accessibility**: removed the 1.6s auto-dismissing handover timer (explicit Audio On / Silent entry), added persistent `GUIDE` and `SYS` settings (with safe typed `RESET` confirmation), plain-language target lead cards with collapsible technical telemetry, tappable in-place aerospace glossary, `[HISTORICAL]` badges for Year-0 warmup events, visible `FOLLOW IN 3D` controls, and larger touch-friendly controls.
 - [x] **Tactile orbital operations & 3D payoff**: replaced instant remote action clicks with bounded operations (`Fast/Standard` vs `Deep/High-Yield`), line-of-sight pass checks, honest 0.45 AU heliocentric reach, live 3D lock beams, radial progress rings, completion pulses, floating contextual 3D quickbar, `NEXT OP ▸` fast-forward for short sessions, and discovery dossier reward cards.
 - [x] **Economy & agency rebalancing**: replaced infinite `Sell Science` clicks with one-time Level-4 Calibrated Science Packages, capped paid Ore Refineries (`$1.5M`) by Solar Array power (`$600k`) + consumables supply (`$180k` resupply), wired all 5 specialist staff departments to active bonuses, added rotating rival-race contracts (`+25%`), tuned starting funds to `$4.5M`, added emergent universe decision alerts, and added a `"Since Last Shift"` Return Digest with offline grace protection.
@@ -64,11 +64,11 @@
 
 - [x] **Shared Persistent Solar System ("Shared Sky")**: auto-discovered live uplink (`SHARED SKY 1:1 LIVE` vs `SOLO SANDBOX`), server-authoritative atomic `"FIRST OBSERVED BY @CALLSIGN"` discovery bonuses, cross-agency public relay tolls with anti-self-toll/rate-limit/USD conservation in SQLite WAL, rival fleet 3D markers, agency leaderboard, and live activity ticker.
 - [x] **Real-World Sky Layer**: daily CT 101 CelesTrak GP + NASA/JPL SBDB/CAD refresh (`0rb1t-realsky.timer` -> `/api/v1/realsky` with RFC-compliant `ETag`/`304`) plus verified real-data baked baseline (`67` live objects: ISS, Tiangong, Hubble, JWST SE-L2 halo, Apophis, Bennu, Ryugu, Eros, Psyche, Halley, and live close-approach NEOs) with real-time UTC J2 propagation in both Odin and JS.
-- [x] **Native Desktop (`0rb1t-desk`) & Mobile (`0RB1T.apk` / `.aab`) Parity**: Style 04 Dark / Light / Paper themes + 8 custom accents persisted to `0rb1t-desk.cfg`, Zero-Tab `MISSION CTRL` cockpit, ORBI animated companion & 5-step arc, Proxmox account cloud sync, Shared Sky uplink, Real-World Sky dossiers, and signed `v5` Android APK/AAB + OTA manifest.
+- [x] **Native Desktop (`0rb1t desk`) & Mobile (`0RB1T.apk` / `.aab`) Parity**: Style 04 Dark / Light / Paper themes + 8 custom accents persisted to `0rb1t-desk.cfg`, Zero-Tab `MISSION CTRL` cockpit, ORBI animated companion & 5-step arc, Proxmox account cloud sync, Shared Sky uplink, Real-World Sky dossiers, and signed `v5` Android APK/AAB + OTA manifest.
 
 ## Release `v6` · Unified Odin WebAssembly Core, In-Workstation Orbit Lab & Modular ES UI
 
-- [x] **Single Authoritative Pure-Odin Core (`src/sim/` → `0rb1t-core.wasm`)**: Split zero-OS simulation physics (`src/sim/`) from native SQLite/HTTP host (`src/host/`), retiring duplicated JS physics/engine (`engine.js`, `physics.js`, `dossiers.js`, `realsky.js`), the legacy Cloudflare worker, and the separate SDL3 `desk/` frontend. Compiled `src/wasm/` directly to a zero-dependency ~707 KB `0rb1t-core.wasm` with zero-copy `Float64Array` frame buffers (<0.5 ms/frame for 1,600+ objects).
+- [x] **Single Authoritative Pure-Odin Core (`src/sim/` → `0rb1t-core.wasm`)**: Split zero-OS simulation physics (`src/sim/`) from native SQLite/HTTP host (`src/host/`), retiring duplicated JS physics/engine (`engine.js`, `physics.js`, `dossiers.js`, `realsky.js`), the legacy Cloudflare worker, and the separate SDL3 `desk/` frontend. Compiled `src/wasm/` directly to a zero-dependency `0rb1t-core.wasm` with zero-copy `Float64Array` frame buffers.
 - [x] **In-Workstation Orbit Lab (`LAB`)**: Folded an isolated, zero-cost Flight Dynamics & Simulation Console directly inside the workstation. Load any active fleet probe, Launch Bay blueprint, or Real-World Sky object (ISS, Hubble, JWST, Apophis) to stress-test J2 precession, geomagnetic storm drag (`Kp`), eclipse battery margins, radiation belt dose, and Sutton-Graves aerocapture before spending agency funds.
 - [x] **Earned Deep Space & Curated Dossiers**: Commercial contractors are restricted to Earth/Luna orbit; deep space beyond Luna requires an owned agency spacecraft on-station (or within `0.45 AU` in Solar orbit). Replaced truncated/duplicated legacy dossier entries with clean, zero-duplicate aerospace records.
 - [x] **Zero-Bundler Modular Frontend & Unified `0rb1t desk`**: Split the 3,587-line `app.js` monolith into 19 focused ES modules under `web/terminal/src/`, updated Android WebView + OTA manifest + PWA Service Worker + OpenGame sync, and added `0rb1t desk` to launch the unified Odin workstation locally on Linux and Windows.
