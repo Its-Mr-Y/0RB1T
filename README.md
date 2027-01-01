@@ -60,4 +60,6 @@ Tested on Linux and Windows with Odin `dev-2026-12` + `lld` (`wasm-ld`). Zero ex
 
 [Roadmap](ROADMAP.md) | [Developer Architecture](GEMINI.md) | **https://0rb1t.mr-y.dev**
 
+Planetary equirectangular maps derived from NASA/JPL/USGS datasets via [Solar System Scope](https://www.solarsystemscope.com/textures/) (CC BY 4.0) — see `web/terminal/assets/planets/ATTRIBUTION.txt`.
+
 Flight hardware by **Precision Orbital Systems**. No user-serviceable parts in orbit.

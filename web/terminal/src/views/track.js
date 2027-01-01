@@ -26,16 +26,16 @@ export function buildViewportHtml(ui, snap) {
     <div class="vp-wrap">
       <canvas class="space-canvas" id="track-canvas"></canvas>
       <div class="vp-hud-top">
-        <div class="vp-title">0RB1T 3D <span class="slash">/</span> ${escHtml(focusLabel)}${ui.realSkyMode !== "OFF" ? ` <span class="slash">/</span> <span class="realsky-tag">REAL SKY: ${ui.realSkyMode}</span>` : ""}</div>
-        <div class="vp-controls">
+        <div class="vp-title" id="vp-title-bar">0RB1T 3D <span class="slash">/</span> ${escHtml(focusLabel)}${ui.realSkyMode !== "OFF" ? ` <span class="slash">/</span> <span class="realsky-tag">REAL SKY: ${ui.realSkyMode}</span>` : ""}</div>
+        <div class="vp-controls" id="vp-controls-bar">
           ${focused ? `<button class="btn sm signal" id="vp-exit-focus" type="button">EXIT FOLLOW</button>` : ""}
           <button class="btn sm ${ui.cam.orbitsOn ? "on" : ""}" id="vp-orbits" type="button">ORBITS</button>
           <button class="btn sm ${ui.cam.gridOn ? "on" : ""}" id="vp-grid" type="button">GRID</button>
           <button class="btn sm" id="vp-reset-cam" type="button">RESET</button>
         </div>
       </div>
-      <div class="vp-views">${presets}</div>
-      <div class="vp-real-mode" title="Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs"><span>REAL SKY</span>${["OFF", "OVERLAY", "ONLY"].map(mode => `<button class="btn sm ${ui.realSkyMode === mode ? "on" : ""}" data-rsmode="${mode}" type="button">${mode}</button>`).join("")}${realJumps || `<span class="dim">Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs</span>`}</div>
+      <div class="vp-views" id="vp-views-bar">${presets}</div>
+      <div class="vp-real-mode" id="vp-real-bar" title="Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs"><span>REAL SKY</span>${["OFF", "OVERLAY", "ONLY"].map(mode => `<button class="btn sm ${ui.realSkyMode === mode ? "on" : ""}" data-rsmode="${mode}" type="button">${mode}</button>`).join("")}${realJumps || `<span class="dim">Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs</span>`}</div>
       <div class="vp-gesture-hint">Drag: Orbit · Wheel/Pinch: Zoom · Click: Select</div>
       <div class="vp-quickbar" id="vp-quickbar"></div>
       <div class="vp-zoom-pad">
@@ -44,9 +44,86 @@ export function buildViewportHtml(ui, snap) {
       </div>
     </div>
     <div class="vp-legend">
-      <div><span class="leg-fix">■</span> FLEET / SAT · <span class="leg-pred">◆</span> UNID / DERELICT${rsActive ? ` · <span class="realsky-tag">◇</span> REAL SKY (UTC)` : ""}</div>
+      <div id="vp-legend-left"><span class="leg-fix">■</span> FLEET / SAT · <span class="leg-pred">◆</span> UNID / DERELICT${rsActive ? ` · <span class="realsky-tag">◇</span> REAL SKY (UTC)` : ""}</div>
       <div id="vp-scale-note">KP ${snap.weather.kp.toFixed(1)} · F10.7 ${snap.weather.f107.toFixed(0)} SFU · ${snap.weather.stormActive ? "SOLAR STORM" : "NOMINAL"}</div>
     </div>`;
+}
+
+export function updateViewportBar(root, ctx) {
+  const { ui, core, actions } = ctx;
+  const snap = core.getSnapshot();
+  const rsActive = ui.realSkyMode !== "OFF";
+  const focused = ui.cam.focusObjId != null || ui.cam.focusRealId != null;
+  const focusLabel = ui.cam.focusRealId
+    ? `REAL · ${ui.cam.focusRealId}`
+    : (ui.cam.focusObjId != null ? `FOLLOW · #${ui.cam.focusObjId}` : (PRESETS[ui.cam.preset]?.label || "EARTH LEO"));
+
+  const titleEl = root.querySelector("#vp-title-bar");
+  if (titleEl) {
+    titleEl.innerHTML = `0RB1T 3D <span class="slash">/</span> ${escHtml(focusLabel)}${rsActive ? ` <span class="slash">/</span> <span class="realsky-tag">REAL SKY: ${ui.realSkyMode}</span>` : ""}`;
+  }
+  const ctrlBar = root.querySelector("#vp-controls-bar");
+  if (ctrlBar) {
+    let exitBtn = ctrlBar.querySelector("#vp-exit-focus");
+    if (focused && !exitBtn) {
+      exitBtn = document.createElement("button");
+      exitBtn.className = "btn sm signal";
+      exitBtn.id = "vp-exit-focus";
+      exitBtn.type = "button";
+      exitBtn.textContent = "EXIT FOLLOW";
+      exitBtn.onclick = () => { actions.playClick(); exitFocus(ui.cam); actions.render(); };
+      ctrlBar.prepend(exitBtn);
+    } else if (!focused && exitBtn) {
+      exitBtn.remove();
+    }
+    const orbBtn = ctrlBar.querySelector("#vp-orbits");
+    if (orbBtn) orbBtn.classList.toggle("on", Boolean(ui.cam.orbitsOn));
+    const grdBtn = ctrlBar.querySelector("#vp-grid");
+    if (grdBtn) grdBtn.classList.toggle("on", Boolean(ui.cam.gridOn));
+  }
+  root.querySelectorAll("#vp-views-bar [data-preset]").forEach(btn => {
+    btn.classList.toggle("on", ui.cam.preset === btn.dataset.preset && !ui.cam.focusObjId && !ui.cam.focusRealId);
+  });
+  const realBar = root.querySelector("#vp-real-bar");
+  const realSig = `${ui.realSkyMode}|${ui.selectedRealId || ""}`;
+  if (realBar && realBar.dataset.sig !== realSig) {
+    realBar.dataset.sig = realSig;
+    const realJumps = rsActive ? `
+      <span style="width:1px;background:var(--rule);margin:0 2px;"></span>
+      <button class="btn sm ${ui.selectedRealId === "NORAD-25544" ? "on" : ""}" data-rjump="NORAD-25544" type="button" style="border-color:#3cb4d8;color:#6fd4ff;">ISS</button>
+      <button class="btn sm ${ui.selectedRealId === "NORAD-48274" ? "on" : ""}" data-rjump="NORAD-48274" type="button" style="border-color:#3cb4d8;color:#6fd4ff;">TIANGONG</button>
+      <button class="btn sm ${ui.selectedRealId === "NORAD-20580" ? "on" : ""}" data-rjump="NORAD-20580" type="button" style="border-color:#3cb4d8;color:#6fd4ff;">HUBBLE</button>
+      <button class="btn sm ${ui.selectedRealId === "NORAD-50463" ? "on" : ""}" data-rjump="NORAD-50463" type="button" style="border-color:#3cb4d8;color:#6fd4ff;">JWST L2</button>
+      <button class="btn sm ${ui.selectedRealId === "JPL-99942" ? "on" : ""}" data-rjump="JPL-99942" type="button" style="border-color:var(--signal);color:var(--signal);">APOPHIS</button>` : "";
+    realBar.innerHTML = `<span>REAL SKY</span>${["OFF", "OVERLAY", "ONLY"].map(mode => `<button class="btn sm ${ui.realSkyMode === mode ? "on" : ""}" data-rsmode="${mode}" type="button">${mode}</button>`).join("")}${realJumps || `<span class="dim">Live CelesTrak/NASA ISS, Hubble, JWST &amp; NEOs</span>`}`;
+    realBar.querySelectorAll("[data-rsmode]").forEach(btn => {
+      btn.onclick = () => {
+        const mode = btn.dataset.rsmode;
+        if (actions.setRealSkyMode) actions.setRealSkyMode(mode);
+        else { ui.realSkyMode = mode; try { localStorage.setItem("0rb1t_realsky_mode_v5", mode); } catch (_) {} actions.render(); }
+      };
+    });
+    realBar.querySelectorAll("[data-rjump]").forEach(btn => {
+      btn.onclick = () => {
+        actions.playLock();
+        const ro = core.getRealSkyById(btn.dataset.rjump);
+        if (ro) {
+          ui.selectedRealId = ro.id;
+          focusRealObject(ui.cam, ro);
+          actions.render();
+        }
+      };
+    });
+  }
+  const legLeft = root.querySelector("#vp-legend-left");
+  if (legLeft) {
+    legLeft.innerHTML = `<span class="leg-fix">■</span> FLEET / SAT · <span class="leg-pred">◆</span> UNID / DERELICT${rsActive ? ` · <span class="realsky-tag">◇</span> REAL SKY (UTC)` : ""}`;
+  }
+  const scaleNote = root.querySelector("#vp-scale-note");
+  if (scaleNote) {
+    scaleNote.textContent = `KP ${snap.weather.kp.toFixed(1)} · F10.7 ${snap.weather.f107.toFixed(0)} SFU · ${snap.weather.stormActive ? "SOLAR STORM" : "NOMINAL"}`;
+  }
+  renderQuickbar(root, ctx);
 }
 
 export function bindViewportBar(root, ctx) {
@@ -99,61 +176,69 @@ export function bindViewportBar(root, ctx) {
   const rst = root.querySelector("#vp-reset-cam");
   if (rst) rst.onclick = () => { actions.playClick(); setPreset(ui.cam, ui.cam.preset || "Earth_LEO"); actions.render(); };
   const zi = root.querySelector("#vp-zoom-in");
-  if (zi) zi.onclick = () => { actions.playClick(); zoomByFactor(ui.cam, 0.72); };
+  if (zi) zi.onclick = () => { actions.playClick(); zoomByFactor(ui.cam, 0.72); actions.render(); };
   const zo = root.querySelector("#vp-zoom-out");
-  if (zo) zo.onclick = () => { actions.playClick(); zoomByFactor(ui.cam, 1.38); };
+  if (zo) zo.onclick = () => { actions.playClick(); zoomByFactor(ui.cam, 1.38); actions.render(); };
 
+  renderQuickbar(root, ctx);
+}
+
+function renderQuickbar(root, ctx) {
+  const { ui, core, actions } = ctx;
+  const bodies = core.getBodies();
   // Floating quickbar inside the 3D viewport for selected target
   const qb = root.querySelector("#vp-quickbar");
-  if (qb) {
-    if (ui.selectedRealId && ui.realSkyMode !== "OFF") {
-      const ro = core.getRealSkyById(ui.selectedRealId);
-      if (ro) {
-        qb.innerHTML = `<div class="vp-quickbar-inner compact">
-          <span class="qb-name" style="color:#6fd4ff;">REAL · ${escHtml(ro.name)}</span>
-          <span class="qb-role">${escHtml(ro.category)} · ${escHtml(ro.parent)}</span>
-          <button class="btn sm" id="qb-real-follow" type="button">FOLLOW</button>
-          <button class="btn sm signal" id="qb-real-lab" type="button">TEST IN LAB ▸</button>
-        </div>`;
-        qb.querySelector("#qb-real-follow").onclick = () => { actions.playLock(); focusRealObject(ui.cam, ro); actions.render(); };
-        qb.querySelector("#qb-real-lab").onclick = () => {
-          actions.playClick();
-          actions.openInLab(realSkyLabConfig(ro, bodies, actions));
-        };
-      }
-    } else if (ui.selectedObjId != null && ui.realSkyMode !== "ONLY") {
-      const obj = core.getObjectById(ui.selectedObjId);
-      if (obj && obj.alive) {
-        qb.innerHTML = `<div class="vp-quickbar-inner compact">
-          <span class="qb-name">${escHtml(obj.vis)}</span>
-          <span class="qb-role">${escHtml(obj.kind)} · ${escHtml(obj.parent)}</span>
-          <button class="btn sm" id="qb-follow" type="button">${ui.cam.focusObjId === obj.id ? "EXIT FOLLOW" : "FOLLOW 3D"}</button>
-          <button class="btn sm" id="qb-lab" type="button">TEST IN LAB ▸</button>
-        </div>`;
-        qb.querySelector("#qb-follow").onclick = () => {
-          actions.playLock();
-          if (ui.cam.focusObjId === obj.id) exitFocus(ui.cam);
-          else focusObject(ui.cam, bodies, obj);
-          actions.render();
-        };
-        qb.querySelector("#qb-lab").onclick = () => {
-          actions.playClick();
-          const bR = bodies[obj.parent]?.r || 6371;
-          actions.openInLab({
-            label: obj.vis,
-            parent: obj.parent,
-            altKm: Math.max(180, Math.round(obj.a - bR)),
-            ecc: Number(obj.e.toFixed(4)),
-            incDeg: Number(((obj.i * 180) / Math.PI).toFixed(2)),
-            powerSource: obj.pwr || "Solar",
-            batteryWh: Math.max(400, Math.round(obj.batCap || 1200)),
-            radHardening: obj.radH || 0.25,
-            heatShieldKg: obj.tps || 0,
-          });
-        };
-      }
+  if (!qb) return;
+  if (ui.selectedRealId && ui.realSkyMode !== "OFF") {
+    const ro = core.getRealSkyById(ui.selectedRealId);
+    if (ro) {
+      qb.innerHTML = `<div class="vp-quickbar-inner compact">
+        <span class="qb-name" style="color:#6fd4ff;">REAL · ${escHtml(ro.name)}</span>
+        <span class="qb-role">${escHtml(ro.category)} · ${escHtml(ro.parent)}</span>
+        <button class="btn sm" id="qb-real-follow" type="button">FOLLOW</button>
+        <button class="btn sm signal" id="qb-real-lab" type="button">TEST IN LAB ▸</button>
+      </div>`;
+      qb.querySelector("#qb-real-follow").onclick = () => { actions.playLock(); focusRealObject(ui.cam, ro); actions.render(); };
+      qb.querySelector("#qb-real-lab").onclick = () => {
+        actions.playClick();
+        actions.openInLab(realSkyLabConfig(ro, bodies, actions));
+      };
+      return;
+    }
+  } else if (ui.selectedObjId != null && ui.realSkyMode !== "ONLY") {
+    const obj = core.getObjectById(ui.selectedObjId);
+    if (obj && obj.alive) {
+      qb.innerHTML = `<div class="vp-quickbar-inner compact">
+        <span class="qb-name">${escHtml(obj.vis)}</span>
+        <span class="qb-role">${escHtml(obj.kind)} · ${escHtml(obj.parent)}</span>
+        <button class="btn sm" id="qb-follow" type="button">${ui.cam.focusObjId === obj.id ? "EXIT FOLLOW" : "FOLLOW 3D"}</button>
+        <button class="btn sm" id="qb-lab" type="button">TEST IN LAB ▸</button>
+      </div>`;
+      qb.querySelector("#qb-follow").onclick = () => {
+        actions.playLock();
+        if (ui.cam.focusObjId === obj.id) exitFocus(ui.cam);
+        else focusObject(ui.cam, bodies, obj);
+        actions.render();
+      };
+      qb.querySelector("#qb-lab").onclick = () => {
+        actions.playClick();
+        const bR = bodies[obj.parent]?.r || 6371;
+        actions.openInLab({
+          label: obj.vis,
+          parent: obj.parent,
+          altKm: Math.max(180, Math.round(obj.a - bR)),
+          ecc: Number(obj.e.toFixed(4)),
+          incDeg: Number(((obj.i * 180) / Math.PI).toFixed(2)),
+          powerSource: obj.pwr || "Solar",
+          batteryWh: Math.max(400, Math.round(obj.batCap || 1200)),
+          radHardening: obj.radH || 0.25,
+          heatShieldKg: obj.tps || 0,
+        });
+      };
+      return;
     }
   }
+  qb.innerHTML = "";
 }
 
 function realSkyLabConfig(ro, bodies, actions) {
@@ -222,20 +307,29 @@ export function renderTrackView(workspace, ctx) {
   const bodies = core.getBodies();
   const dossiers = core.getDossiers();
 
-  workspace.className = "workspace split-ref";
-  workspace.innerHTML = `
-    <section class="pane viewport-pane">${buildViewportHtml(ui, snap)}</section>
-    <aside class="pane">
-      <div class="pane-head">
-        <span class="title">TARGET INSPECTOR</span>
-        <span class="meta">${fmtMoney(snap.agency.funds)} · ${snap.cashflow.netDaily >= 0 ? "+" : ""}${fmtMoney(snap.cashflow.netDaily)}/d</span>
-      </div>
-      <div class="pane-body" id="track-inspector"></div>
-    </aside>`;
-
-  bindViewportBar(workspace, ctx);
+  // Preserve mounted 3D canvas across 1 Hz simulation ticks so pointer drag/orbit NEVER cuts off!
+  const alreadyMounted = workspace.dataset.mountedView === "track" && Boolean(workspace.querySelector("#track-canvas"));
+  if (!alreadyMounted) {
+    workspace.dataset.mountedView = "track";
+    workspace.className = "workspace split-ref";
+    workspace.innerHTML = `
+      <section class="pane viewport-pane">${buildViewportHtml(ui, snap)}</section>
+      <aside class="pane">
+        <div class="pane-head">
+          <span class="title">TARGET INSPECTOR</span>
+          <span class="meta" id="track-insp-meta">${fmtMoney(snap.agency.funds)} · ${snap.cashflow.netDaily >= 0 ? "+" : ""}${fmtMoney(snap.cashflow.netDaily)}/d</span>
+        </div>
+        <div class="pane-body" id="track-inspector"></div>
+      </aside>`;
+    bindViewportBar(workspace, ctx);
+  } else {
+    updateViewportBar(workspace, ctx);
+    const metaEl = workspace.querySelector("#track-insp-meta");
+    if (metaEl) metaEl.textContent = `${fmtMoney(snap.agency.funds)} · ${snap.cashflow.netDaily >= 0 ? "+" : ""}${fmtMoney(snap.cashflow.netDaily)}/d`;
+  }
 
   const insp = workspace.querySelector("#track-inspector");
+  const prevDrawerOpen = Boolean(insp?.querySelector("details.tech-drawer")?.open);
   let html = "";
 
   // Open decisions banner
@@ -362,7 +456,7 @@ export function renderTrackView(workspace, ctx) {
 
     html += `
       <div class="dossier-box">${formatDossierHtml(dossiers, obj)}</div>
-      <details class="tech-drawer">
+      <details class="tech-drawer"${prevDrawerOpen ? " open" : ""}>
         <summary><span>EPHEMERIS, J2 &amp; RF TELEMETRY</span><span>▾</span></summary>
         <div class="tech-inner">
           <div class="kv-list" style="margin-bottom:0;">

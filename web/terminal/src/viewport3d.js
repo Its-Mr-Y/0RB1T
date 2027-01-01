@@ -3,6 +3,7 @@
 // geometry execute inside `0rb1t-core.wasm`; this module is pure camera + projection + drawing.
 
 import { AU_KM, BODY_INDEX, BODY_ORDER } from "./wasm_core.js";
+import { drawPlanet3D } from "./planets3d.js";
 
 const STAR_COUNT = 420;
 const ORBIT_SAMPLES = 64;
@@ -147,40 +148,6 @@ function getPalette() {
     satFill: "rgba(229,227,221,0.85)", debFill: "rgba(130,136,142,0.50)",
     astFill: "rgba(182,184,181,0.68)", prbMine: "#e8e6e0", prbOther: "#b6b8b5",
   };
-}
-
-function drawPlanet(ctx, x, y, rPx, bodyId, pal) {
-  const base = BODY_PALETTE[bodyId] || pal.inkMid;
-  ctx.save();
-  if (bodyId === "Sun") {
-    const g = ctx.createRadialGradient(x, y, rPx * 0.2, x, y, rPx * 2.8);
-    g.addColorStop(0, "#fff8e1");
-    g.addColorStop(0.35, "rgba(243,232,200,0.72)");
-    g.addColorStop(1, "rgba(243,232,200,0)");
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, rPx * 2.8, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  const grad = ctx.createRadialGradient(x - rPx * 0.35, y - rPx * 0.35, Math.max(1, rPx * 0.1), x, y, rPx);
-  grad.addColorStop(0, base);
-  grad.addColorStop(1, "#14181c");
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.arc(x, y, rPx, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = pal.bodyStroke || pal.ink;
-  ctx.lineWidth = 1;
-  ctx.stroke();
-
-  if (bodyId === "Saturn" && rPx >= 5) {
-    ctx.strokeStyle = "rgba(216,203,168,0.55)";
-    ctx.lineWidth = Math.max(1.2, rPx * 0.22);
-    ctx.beginPath();
-    ctx.ellipse(x, y, rPx * 2.15, rPx * 0.65, -0.22, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
 }
 
 function drawReticleBadge(ctx, x, y, label, color, pal) {
@@ -399,10 +366,14 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
     const rPx = Math.max(bid === "Sun" ? 6 : (b.isMoon ? 2.5 : 4), Math.min(w * 0.42, b.r * PROJ.scale));
     if (PROJ.x + rPx < 0 || PROJ.x - rPx > w || PROJ.y + rPx < 0 || PROJ.y - rPx > h) continue;
     const di = bodyDraws.length, d = bodyDraws[di] || (bodyDraws[di] = {});
-    d.bid = bid; d.b = b; d.x = PROJ.x; d.y = PROJ.y; d.z = PROJ.z; d.rPx = rPx;
+    d.bid = bid; d.bi = i; d.b = b; d.x = PROJ.x; d.y = PROJ.y; d.z = PROJ.z; d.rPx = rPx;
   }
   bodyDraws.sort((a, b) => b.z - a.z);
-  const sunVisible = projectHelio(bodyPos[BODY_INDEX.Sun * 3], bodyPos[BODY_INDEX.Sun * 3 + 1], bodyPos[BODY_INDEX.Sun * 3 + 2]);
+  const sunIdx = BODY_INDEX.Sun * 3;
+  const sunHx = bodyPos[sunIdx], sunHy = bodyPos[sunIdx + 1], sunHz = bodyPos[sunIdx + 2];
+  const camBasis = { rx, ry, rz, ux, uy, uz, fx, fy, fz };
+  const sunDir = [1, 0, 0];
+  const sunVisible = projectHelio(sunHx, sunHy, sunHz);
   const sunX = sunVisible ? PROJ.x : halfW, sunY = sunVisible ? PROJ.y : halfH;
   const bgHex = String(pal.bg || "#0a0c0d").match(/[0-9a-f]{6}/i)?.[0] || "0a0c0d";
   const bgLum = (Number.parseInt(bgHex.slice(0, 2), 16) * 0.2126 + Number.parseInt(bgHex.slice(2, 4), 16) * 0.7152 + Number.parseInt(bgHex.slice(4, 6), 16) * 0.0722) / 255;
@@ -419,7 +390,12 @@ export function renderViewport3D(canvas, core, cam, opts = {}) {
       ctx.beginPath(); ctx.moveTo(d.x - vy / vl * d.rPx, d.y + vx / vl * d.rPx);
       ctx.lineTo(d.x + vy / vl * d.rPx, d.y - vx / vl * d.rPx); ctx.lineTo(ex, ey); ctx.closePath(); ctx.fill(); ctx.stroke();
     }
-    drawPlanet(ctx, d.x, d.y, d.rPx, d.bid, pal);
+    const bi3 = d.bi * 3;
+    let sdx = sunHx - bodyPos[bi3], sdy = sunHy - bodyPos[bi3 + 1], sdz = sunHz - bodyPos[bi3 + 2];
+    const sdl = Math.hypot(sdx, sdy, sdz);
+    if (sdl > 1e-3) { sunDir[0] = sdx / sdl; sunDir[1] = sdy / sdl; sunDir[2] = sdz / sdl; }
+    else { sunDir[0] = -fx; sunDir[1] = -fy; sunDir[2] = -fz; }
+    drawPlanet3D(ctx, d.x, d.y, d.rPx, d.bid, pal, camBasis, sunDir, simNowS, snap.weather);
     if (!cam._bodyHits) cam._bodyHits = [];
     const bh = cam._bodyHits[cam._bodyHits.length] || (cam._bodyHits[cam._bodyHits.length] = {});
     bh.x = d.x; bh.y = d.y; bh.id = d.bid; bh.prio = 4;

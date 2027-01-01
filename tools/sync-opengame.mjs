@@ -22,7 +22,7 @@ function copyDir(fromDir, toDir) {
     const dstPath = path.join(toDir, entry.name);
     if (entry.isDirectory()) {
       copyDir(srcPath, dstPath);
-    } else if (entry.name.endsWith(".js") || entry.name.endsWith(".wasm")) {
+    } else if (entry.name.endsWith(".js") || entry.name.endsWith(".wasm") || entry.name.endsWith(".jpg") || entry.name.endsWith(".png") || entry.name.endsWith(".txt")) {
       fs.copyFileSync(srcPath, dstPath);
     }
   }

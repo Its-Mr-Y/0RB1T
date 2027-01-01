@@ -1,0 +1,13 @@
+Planetary Surface Texture Attribution — 0RB1T
+
+Equirectangular planetary surface maps in this directory are derived from NASA elevation,
+albedo, and imagery datasets via Solar System Scope (https://www.solarsystemscope.com/textures/)
+and NASA/JPL-Caltech/USGS public domain mosaics, distributed under Creative Commons
+Attribution 4.0 International (CC BY 4.0) / NASA Public Domain:
+
+- Earth (Blue Marble day, Black Marble night lights, global cloud deck)
+- Moon (NASA LRO), Mars (NASA Viking/MGS), Mercury (NASA MESSENGER)
+- Venus (NASA Magellan / cloud atmosphere), Jupiter (NASA Cassini)
+- Saturn (NASA Cassini), Uranus & Neptune (NASA Voyager 2), Sun (NASA SDO)
+- Ceres (NASA Dawn)
+- Outer moons (Io, Europa, Ganymede, Callisto, Titan, Enceladus, Phobos, Deimos) are synthesized procedurally in `src/planets3d.js`.

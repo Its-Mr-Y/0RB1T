@@ -4,6 +4,7 @@
 import { DAY_S, OrbitCore } from "./src/wasm_core.js";
 import { closeGlossary, escHtml, fmtClock, fmtDur, openGlossary } from "./src/format.js";
 import { createCamera, exitFocus, focusObject, focusRealObject, renderViewport3D } from "./src/viewport3d.js";
+import { preloadCorePlanets, setOnPlanetTextureReady } from "./src/planets3d.js";
 import { createCompanion } from "./src/companion.js";
 import { createAccountClient } from "./src/account.js";
 import { createSharedSkyClient, loadMpConfig, saveMpConfig } from "./src/shared_sky.js";
@@ -481,6 +482,7 @@ async function boot() {
         renderAppInto(existingSub, ui.app);
         return;
       }
+      delete ws.dataset.mountedView;
       ws.dataset.subGroup = groupKey;
       ws.dataset.subApp = ui.app;
       ws.className = "workspace has-subnav";
@@ -504,6 +506,7 @@ async function boot() {
   }
 
   function renderAppInto(targetEl, appId) {
+    if (appId !== "track" && targetEl === ws) delete ws.dataset.mountedView;
     switch (appId) {
       case "track":   return renderTrackView(targetEl, ctx);
       case "lab":     return renderLabView(targetEl, ctx);
@@ -673,6 +676,8 @@ async function boot() {
   let scrubbing = false;
   let viewportDirty = true;
   function markViewportDirty() { viewportDirty = true; }
+  setOnPlanetTextureReady(markViewportDirty);
+  preloadCorePlanets();
   function applyScrub(clientX) {
     const r = trackEl.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
