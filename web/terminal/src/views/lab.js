@@ -111,7 +111,7 @@ export function renderLabView(workspace, ctx) {
 
           <div class="range-row">
             <div class="range-head"><span>Semi-Major Altitude</span><b>${Math.round(cfg.altKm).toLocaleString()} km</b></div>
-            <input class="mono-range" id="lab-alt" type="range" min="180" max="${cfg.parent === "Jupiter" ? 800000 : 45000}" step="${cfg.parent === "Jupiter" ? 5000 : 20}" value="${cfg.altKm}">
+            <input class="mono-range" id="lab-alt" type="range" min="180" max="${cfg.parent === "Jupiter" ? 1600000 : (cfg.parent === "Saturn" ? 1000000 : Math.max(45000, Math.round(cfg.altKm)))}" step="${cfg.parent === "Jupiter" || cfg.parent === "Saturn" ? 5000 : 20}" value="${cfg.altKm}">
           </div>
           <div class="range-row">
             <div class="range-head"><span>Inclination (${gTerm("J2")} SSO @ 98°)</span><b>${cfg.incDeg.toFixed(1)}°</b></div>

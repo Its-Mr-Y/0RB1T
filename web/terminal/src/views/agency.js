@@ -20,8 +20,10 @@ export function renderAgencyView(workspace, ctx) {
   const contractAction = c => ({
     DEB: "SALVAGE / CLEAR", AST: "SPECTRAL ASSAY", SAT: "SERVICE",
     UNID: "OBSERVE / SURVEY", COM: "SAMPLE", MOON: "MAP MOON",
+    REL: "DEPLOY RELAY", RESCUE: "SERVICE / RECOVER", DEFENSE: "DEFLECT", ISRU: "ISRU REFUEL",
     "Debris Clearance": "SALVAGE / CLEAR", "Asteroid Survey": "SPECTRAL ASSAY", "Satellite Servicing": "SERVICE",
-    "UNID Classification": "OBSERVE / SURVEY", "Comet Sample": "SAMPLE", "Moon Mapping": "MAP MOON"
+    "UNID Classification": "OBSERVE / SURVEY", "Comet Sample": "SAMPLE", "Moon Mapping": "MAP MOON",
+    "Relay Deployment": "DEPLOY RELAY", "Rescue Recovery": "SERVICE / RECOVER", "Planetary Defense": "DEFLECT", "ISRU Delivery": "ISRU REFUEL"
   }[c.cat] || "SURVEY");
 
   workspace.className = "workspace split-even";
@@ -82,10 +84,11 @@ export function renderAgencyView(workspace, ctx) {
               <span class="h">${escHtml(st.vis)} (${escHtml(st.parent)})</span>
               <span class="v ok">Refineries ${st.ref}/${Math.max(1, st.sol)} · Sup ${Math.round(st.sup)}%</span>
             </div>
-            <div class="d" style="margin:4px 0 8px;">Depot: ${Math.round(st.dep)} kg prop · ${Math.round(st.ice)} kg ice · Each refinery earns +$65k/day when powered by solar arrays. Refineries pause at 10% supplies or lower · Resupply $180k (run RESUPPLY in TRACK).</div>
+            <div class="d" style="margin:4px 0 8px;">Depot: ${Math.round(st.dep)} kg prop · ${Math.round(st.ice)} kg ice · Each refinery earns +$65k/day when powered by solar arrays (~$3k/d amortized consumables; pauses at ≤10% supplies).</div>
             <div class="toolbar" style="margin-bottom:0;">
               <button class="btn sm" data-add-sol="${st.id}" type="button">+ SOLAR ARRAY ($600k)</button>
               <button class="btn sm signal" ${stations[0]?.id === st.id ? 'id="ag-exp-stn"' : ""} data-add-ref="${st.id}" type="button">+ ORE REFINERY ($1.5M · +$65k/d)</button>
+              ${st.sup < 95 ? `<button class="btn sm" data-resup-stn="${st.id}" type="button">RESUPPLY ($108k)</button>` : ""}
             </div>
           </div>`).join("") || `<div class="dim">No owned orbital stations.</div>`}
 
@@ -135,6 +138,12 @@ export function renderAgencyView(workspace, ctx) {
     b.onclick = () => {
       const r = actions.dispatchAndRefresh({ cmd: "add_refinery", stationId: Number(b.dataset.addRef) });
       if (r?.ok) { actions.playSignal(); actions.setPrompt(r.msg); } else { actions.playAlert(); actions.setPrompt(r?.msg); }
+    };
+  });
+  workspace.querySelectorAll("[data-resup-stn]").forEach(b => {
+    b.onclick = () => {
+      const r = actions.dispatchAndRefresh({ cmd: "start_op", kind: "resupply", objId: Number(b.dataset.resupStn), mode: "standard" });
+      if (r?.ok) { actions.playSignal(); actions.setPrompt(r.msg); } else { actions.playAlert(); actions.setPrompt(r?.msg || "Resupply unavailable."); }
     };
   });
   workspace.querySelectorAll("[data-hire]").forEach(b => {

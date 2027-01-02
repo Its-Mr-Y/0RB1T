@@ -684,8 +684,7 @@ screen_earth_conjunctions :: proc(
 ) -> (warnings_added: int, impacts_detected: int) {
     if u == nil || es == nil || target_s < start_s { return 0, 0 }
 
-    metas := make([dynamic]Earth_Obj_Meta)
-    defer delete(metas)
+    metas := make([dynamic]Earth_Obj_Meta, 0, 512, context.temp_allocator)
 
     for obj, idx in u.objects {
         if !obj.alive || obj.orbit.parent != .Earth || obj.kind == .Natural_Moon { continue }
@@ -732,6 +731,10 @@ screen_earth_conjunctions :: proc(
             // Sweep-and-prune break: since sorted by rp_km, no subsequent object can radially overlap ma!
             if mb.rp_km > ma.ra_km + screen_margin {
                 break
+            }
+            // Fast L1-cache radial overlap guard before touching u.objects[ib]
+            if mb.ra_km + screen_margin < ma.rp_km {
+                continue
             }
             ib := mb.idx
             if !u.objects[ib].alive { continue }

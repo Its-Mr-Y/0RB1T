@@ -56,6 +56,7 @@ export function renderFlightView(workspace, ctx) {
               <button class="btn sm" id="flt-relay" type="button">${craft.rel ? "DISABLE RELAY" : "ENABLE RELAY"}</button>
               <button class="btn sm" id="flt-evade" type="button">EVASION BURN</button>
               ${craft.safe || craft.radF ? `<button class="btn sm signal" id="flt-reboot" type="button">REBOOT SAFE MODE</button>` : ""}
+              ${craft.kind !== "STN" && (craft.radF || craft.safe || craft.hp < 95) ? `<button class="btn sm" id="flt-service" type="button">SERVICE / REPAIR</button>` : ""}
               ${craft.kind !== "STN" && stations.length ? `<button class="btn sm ok-btn" id="flt-refuel" type="button">ISRU REFUEL</button>` : ""}
             </div>
           </div>` : ""}
@@ -86,7 +87,7 @@ export function renderFlightView(workspace, ctx) {
                 <span class="sig"><b>Probe #${t.probeId}</b> ${escHtml(t.origin)} → ${escHtml(t.dest)}${t.aerocapture ? " (AEROCAPTURE)" : ""}</span>
                 <span class="v">ETA ${fmtDur(Math.max(0, t.arriveS - snap.nowS))}</span>
               </div>
-              ${!t.mccDone && t.mccDv > 0.5 ? `<button class="btn sm signal" data-mcc-prb="${t.probeId}" style="margin-top:6px;" type="button">QUEUE MCC BURN (${t.mccDv.toFixed(1)} m/s)</button>` : ""}
+              ${!t.mccDone && t.mccDv > 0.5 ? `<button class="btn sm signal" data-mcc-prb="${t.probeId}" data-mcc-dv="${t.mccDv.toFixed(1)}" style="margin-top:6px;" type="button">QUEUE MCC BURN (${t.mccDv.toFixed(1)} m/s)</button>` : ""}
             </div>`).join("") || `<div class="dim" style="margin-bottom:8px;">No interplanetary transfers in flight.</div>`}
 
           ${(snap.cmdQueue || []).filter(c => !c.executed).map(c => `
@@ -118,8 +119,14 @@ export function renderFlightView(workspace, ctx) {
     const rb = workspace.querySelector("#flt-reboot");
     if (rb) rb.onclick = () => {
       const r = actions.dispatchAndRefresh({ cmd: "queue_command", probeId: craft.id, kind: "SAFE_RECOVER" });
-      if (r?.msg) actions.setPrompt(r.msg);
-      if (r && !r.ok) actions.setPrompt(r.msg || "Safe-mode reboot rejected.");
+      if (r?.ok) { actions.playSignal(); actions.setPrompt(r.msg); }
+      else { actions.playAlert(); actions.setPrompt(r?.msg || r?.error || "Safe-mode reboot rejected — dispatch SERVICE / REPAIR."); }
+    };
+    const sv = workspace.querySelector("#flt-service");
+    if (sv) sv.onclick = () => {
+      const r = actions.dispatchAndRefresh({ cmd: "start_op", kind: "service", objId: craft.id, mode: "standard" });
+      if (r?.ok) { actions.playSignal(); actions.setPrompt(r.msg); }
+      else { actions.playAlert(); actions.setPrompt(r?.msg || r?.error || "Servicing unavailable."); }
     };
     const rf = workspace.querySelector("#flt-refuel");
     if (rf) rf.onclick = () => {
@@ -146,7 +153,7 @@ export function renderFlightView(workspace, ctx) {
   });
   workspace.querySelectorAll("[data-mcc-prb]").forEach(b => {
     b.onclick = () => {
-      const r = actions.dispatchAndRefresh({ cmd: "queue_command", probeId: Number(b.dataset.mccPrb), kind: "MCC" });
+      const r = actions.dispatchAndRefresh({ cmd: "queue_command", probeId: Number(b.dataset.mccPrb), kind: "MCC", dv1: Number(b.dataset.mccDv) || 12 });
       if (r?.msg) actions.setPrompt(r.msg);
     };
   });

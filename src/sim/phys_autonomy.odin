@@ -220,8 +220,8 @@ evaluate_probe_autonomy :: proc(
         }
     }
 
-    // 5. Space station autonomous orbital reboost below periapsis threshold
-    if obj.kind == .Space_Station && obj.orbit.e < 1.0 && obj.orbit.a_km > 0.0 {
+    // 5. Space station & owned probe autonomous orbital station-keeping reboost below periapsis threshold
+    if (obj.kind == .Space_Station || obj.kind == .Player_Probe) && obj.orbit.e < 1.0 && obj.orbit.a_km > 0.0 {
         body := SOLAR_BODIES[obj.orbit.parent]
         if body.atmo_top_km > 0.0 {
             r_peri := kepler_periapsis_km(obj.orbit)
@@ -234,9 +234,9 @@ evaluate_probe_autonomy :: proc(
                 new_ra_goal := max(r_apo, r_target)
 
                 dv_need := orbit_raise_dv_ms(obj.orbit.parent, r_peri, r_apo, r_target, new_ra_goal)
-                station_mass := max(1_000.0, obj.mass_kg)
+                craft_mass := max(100.0, obj.mass_kg)
                 isp_rcs := 300.0
-                depot_dv := obj.modules.propellant_depot_kg > 0.0 ? tsiolkovsky_dv_ms(isp_rcs, station_mass + obj.modules.propellant_depot_kg, station_mass) : 0.0
+                depot_dv := (obj.kind == .Space_Station && obj.modules.propellant_depot_kg > 0.0) ? tsiolkovsky_dv_ms(isp_rcs, craft_mass + obj.modules.propellant_depot_kg, craft_mass) : 0.0
                 avail_dv := max(0.0, obj.dv_budget_ms) + depot_dv
 
                 if avail_dv >= 1.0 && dv_need > 0.0 {
@@ -246,9 +246,9 @@ evaluate_probe_autonomy :: proc(
                         spend_craft_dv(obj, from_budget)
                     }
                     rem_burn := burn - from_budget
-                    if rem_burn > 0.0 && obj.modules.propellant_depot_kg > 0.0 {
+                    if rem_burn > 0.0 && obj.kind == .Space_Station && obj.modules.propellant_depot_kg > 0.0 {
                         ve := isp_rcs * G0_M_S2
-                        used_depot := station_mass * (math.exp(rem_burn / ve) - 1.0)
+                        used_depot := craft_mass * (math.exp(rem_burn / ve) - 1.0)
                         obj.modules.propellant_depot_kg = max(0.0, obj.modules.propellant_depot_kg - used_depot)
                     }
 
@@ -265,7 +265,7 @@ evaluate_probe_autonomy :: proc(
                         action      = .Station_Reboost,
                         dv_spent_ms = burn,
                         triggered   = true,
-                        note        = "Executed autonomous station orbital reboost",
+                        note        = obj.kind == .Space_Station ? "Executed autonomous station orbital reboost" : "Executed autonomous probe station-keeping reboost",
                     }
                 }
             }

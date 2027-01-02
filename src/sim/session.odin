@@ -14,7 +14,7 @@ SESSION_STARTING_FUNDS_USD :: i64(4_500_000)
 LOCAL_HELIO_REACH_AU       :: 0.45
 REFINERY_COST_USD          :: i64(1_500_000)
 SOLAR_ARRAY_COST_USD       :: i64(600_000)
-RESUPPLY_COST_USD          :: i64(180_000)
+RESUPPLY_COST_USD          :: i64(108_000)
 DSN_DISH_COST_USD          :: i64(18_000_000)
 FIRST_LAUNCH_GRANT_USD     :: i64(1_000_000)
 OFFLINE_GRACE_FLOOR_USD    :: i64(500_000)
@@ -315,7 +315,6 @@ session_init :: proc(seed: u64 = 2026, warmup_days: int = 365, now_unix_s: i64 =
 	}
 
 	agency_refresh_contracts(&s.u, &s.ag)
-	_ = ensure_first_week_mission_arc(&s.u, &s.ag)
 	session_rebuild_index(&s)
 	session_evaluate_progress(&s)
 	return s
@@ -341,20 +340,16 @@ session_destroy :: proc(s: ^Session) {
 }
 
 session_rebuild_index :: proc(s: ^Session) {
+	clear(&s.u.id_to_index)
 	clear(&s.obj_index)
 	for obj, idx in s.u.objects {
+		s.u.id_to_index[obj.id] = idx
 		s.obj_index[obj.id] = idx
 	}
 	s.obj_index_len = len(s.u.objects)
 }
 
 session_find_object :: proc(s: ^Session, obj_id: u64) -> (^Space_Object, bool) {
-	if s.obj_index_len != len(s.u.objects) {
-		session_rebuild_index(s)
-	}
-	if idx, ok := s.obj_index[obj_id]; ok && idx >= 0 && idx < len(s.u.objects) && s.u.objects[idx].id == obj_id {
-		return &s.u.objects[idx], true
-	}
 	return universe_find_object(&s.u, obj_id)
 }
 
@@ -665,6 +660,9 @@ session_plan_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: Op
 		if obj.kind != .Artificial_Satellite && obj.kind != .Player_Probe {
 			return Op_Plan{ok = false, error_msg = "Select an Artificial Satellite or Probe to service."}
 		}
+		if obj.health_pct >= 98.0 && !obj.in_safe_mode && !obj.rad_fault {
+			return Op_Plan{ok = false, error_msg = "Target spacecraft is already healthy (>=98%) with no active faults."}
+		}
 		if !dp.allowed { return Op_Plan{ok = false, physical_blocked = true, error_msg = dp.note} }
 		plan.fee_usd = dp.fee_usd
 		plan.duration_s = max(i64(18), i64(math.round((is_local ? 45.0 : 300.0) * bon.op_time_mult * (is_deep ? 1.55 : 1.0))))
@@ -724,6 +722,7 @@ session_plan_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: Op
 
 	case .Map_Moon:
 		if obj.kind != .Natural_Moon { return Op_Plan{ok = false, error_msg = "Select a Natural Moon to map."} }
+		if obj.surface_mapped_pct >= 100.0 { return Op_Plan{ok = false, error_msg = "Moon surface is already 100% mapped."} }
 		if !dp.allowed { return Op_Plan{ok = false, physical_blocked = true, error_msg = dp.note} }
 		plan.fee_usd = dp.fee_usd
 		plan.duration_s = max(i64(25), i64(math.round((is_local ? 60.0 : 360.0) * bon.op_time_mult * (is_deep ? 1.5 : 1.0))))
@@ -745,6 +744,9 @@ session_plan_operation :: proc(s: ^Session, kind: Op_Kind, obj_id: u64, mode: Op
 	case .Resupply:
 		if obj.kind != .Space_Station || obj.owner_agency != s.ag.id {
 			return Op_Plan{ok = false, error_msg = "Select an agency-owned space station to resupply."}
+		}
+		if obj.modules.supply_pct >= 99.0 {
+			return Op_Plan{ok = false, error_msg = "Station consumables are already at 100%."}
 		}
 		plan.fee_usd = RESUPPLY_COST_USD
 		plan.duration_s = max(i64(15), i64(math.round(40.0 * bon.op_time_mult)))
@@ -1173,6 +1175,7 @@ session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {
 	funds_before := s.ag.funds_usd
 	prev_ev_seq := s.u.next_event_seq
 	prev_visitors := s.es.visitors_spawned
+	prev_shuttle_rev := s.es.shuttle_revenue_usd
 
 	// 1. Advance all 20 physics modules across the Solar System
 	universe_advance(&s.u, &s.es, target_s, s.ag.id)
@@ -1180,7 +1183,7 @@ session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {
 	// 2. Complete timed operations
 	ops_done := session_advance_operations(s, target_s)
 
-	// 3. Daily cashflow + station refinery supply burn + offline grace floor
+	// 3. Daily cashflow + station refinery supply burn + mining shuttle ore revenue + offline grace floor
 	days := f64(span) / DAY_S
 	cf := session_daily_cashflow(s)
 	burn_usd := i64(math.round(f64(cf.burn_daily) * days))
@@ -1192,8 +1195,10 @@ session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {
 			obj.modules.supply_pct = max(0.0, obj.modules.supply_pct - days * 2.5 * f64(obj.modules.refinery))
 		}
 	}
+	bon := session_staff_bonuses(s)
+	shuttle_rev_delta := i64(math.round(f64(max(i64(0), s.es.shuttle_revenue_usd - prev_shuttle_rev)) * bon.shuttle_mult))
 	passive_usd := i64(math.round(refinery_income + f64(cf.toll_daily) * days))
-	net_econ := passive_usd - burn_usd
+	net_econ := passive_usd + shuttle_rev_delta - burn_usd
 
 	if net_econ < 0 {
 		prev_funds := s.ag.funds_usd
@@ -1202,6 +1207,7 @@ session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {
 	} else { s.ag.funds_usd += net_econ }
 	s.ag.total_burn_paid_usd += burn_usd
 	s.ag.passive_revenue_usd += passive_usd
+	s.ag.ore_revenue_usd += shuttle_rev_delta
 	s.ag.relay_toll_revenue_usd += i64(math.round(f64(cf.toll_daily) * days))
 	if ops_done > 0 { session_evaluate_progress(s) }
 
@@ -1250,7 +1256,6 @@ session_advance :: proc(s: ^Session, target_s: i64) -> Advance_Digest {
 	}
 
 	agency_refresh_contracts(&s.u, &s.ag)
-	_ = ensure_first_week_mission_arc(&s.u, &s.ag)
 	session_evaluate_progress(s)
 	s.state_rev += 1
 

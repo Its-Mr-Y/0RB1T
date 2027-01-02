@@ -1217,9 +1217,12 @@ act_repurpose_derelict :: proc(u: ^Universe, agency_id: string, der_id: u64, now
     obj.relay_dish_m = 4.5
     obj.relay_bandwidth_kbps = 140.0
     obj.relay_toll_usd_per_mb = 30.0
+    obj.power_source = .Solar_Array
     obj.power_w = 1_800.0
     obj.battery_wh = 320.0
     obj.battery_cap_wh = 400.0
+    if obj.area_m2 <= 0.0 { obj.area_m2 = 16.0 }
+    if obj.cd <= 0.0 { obj.cd = 2.2 }
     obj.autonomy_rules = {.Auto_Low_Power_Safe_Mode, .Auto_Evade_Conjunction}
     obj.autonomy_cfg = default_autonomy_config()
     obj.in_safe_mode = false

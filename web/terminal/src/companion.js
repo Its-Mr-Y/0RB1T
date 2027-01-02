@@ -266,7 +266,7 @@ export function createCompanion(hooks) {
         stepIdx: 5,
         mood: celebrating ? "celebrating" : "idle",
         title: "STEP 5/5 · GROW PASSIVE INCOME",
-        body: `Daily net is <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. In <b>AGENCY</b>, an Ore Refinery costs <b>$1.5M</b> and adds <b>+$65k/d</b>; it needs a <b>$600k Solar Array</b> for power. Resupply consumables for <b>$180k</b> or income pauses below <b>10% supplies</b>${gap > 0 ? `; current gap is ${fmtMoney(gap)}/d` : ""}.`,
+        body: `Daily net is <b>${cf.netDaily >= 0 ? "+" : ""}${fmtMoney(cf.netDaily)}/d</b>. In <b>AGENCY</b>, an Ore Refinery costs <b>$1.5M</b> and adds <b>+$65k/d</b>; it needs a <b>$600k Solar Array</b> for power. Resupply consumables in <b>AGENCY</b> for <b>$108k</b> (~$3k/d) or income pauses below <b>10% supplies</b>${gap > 0 ? `; current gap is ${fmtMoney(gap)}/d` : ""}.`,
         cta: "OPEN STATION UPGRADES ▸",
         guide: () => { hooks.navigateTo("agency"); spotlight("[data-add-ref], #mc-add-ref"); },
       };

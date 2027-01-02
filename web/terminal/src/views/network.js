@@ -88,7 +88,7 @@ export function renderNetworkView(workspace, ctx) {
                 </div>` : ""}` : ""}
           </div>` : ""}
 
-        <div class="sec-label"><span>ACTIVE RELAY NODES (${relays.length})</span><button class="btn sm" id="net-sim-partner" type="button">TEST PARTNER RELAY</button></div>
+        <div class="sec-label"><span>ACTIVE RELAY NODES (${relays.length})</span>${!mp.connected ? `<button class="btn sm" id="net-sim-partner" type="button">TEST PARTNER RELAY</button>` : ""}</div>
         ${relays.map(r => `
           <div class="ev-row">
             <div class="h ok">${escHtml(r.vis)} · ${r.rDisc}% DSN Discount</div>
@@ -107,9 +107,10 @@ export function renderNetworkView(workspace, ctx) {
     if (r?.ok) { actions.playSignal(); actions.setPrompt(r.msg); }
     else { actions.playAlert(); actions.setPrompt(r?.msg || "Need $18.0M to construct a 70m Deep Space dish."); }
   };
-  workspace.querySelector("#net-sim-partner").onclick = () => {
+  const spBtn = workspace.querySelector("#net-sim-partner");
+  if (spBtn) spBtn.onclick = () => {
     const r = actions.dispatchAndRefresh({ cmd: "simulate_partner_relay" });
-    if (r?.msg) { actions.playSignal(); actions.setPrompt(r.msg); }
+    if (r?.msg) { (r.ok ? actions.playSignal : actions.playAlert)(); actions.setPrompt(r.msg); }
   };
 
   if (!window.ORBIT_STANDALONE) {

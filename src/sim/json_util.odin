@@ -51,9 +51,64 @@ skip_ws :: proc(s: string, pos: int) -> int {
 	return p
 }
 
-// Locates the value start byte index immediately after `"key" :` (respecting key/value syntax).
+// Locates the value start byte index immediately after `"key" :` at root object depth 1,
+// ignoring string literal contents and nested `{...}` / `[...]` scopes so inner keys cannot shadow root keys.
 @(private="file")
 find_json_value_start :: proc(body, key: string) -> (val_pos: int, ok: bool) {
+	p0 := skip_ws(body, 0)
+	if p0 < len(body) && body[p0] == '{' {
+		depth := 0
+		in_str := false
+		escaped := false
+		i := p0
+		for i < len(body) {
+			ch := body[i]
+			if in_str {
+				if escaped { escaped = false }
+				else if ch == '\\' { escaped = true }
+				else if ch == '"' { in_str = false }
+				i += 1
+				continue
+			}
+			if ch == '{' || ch == '[' {
+				depth += 1
+				i += 1
+				continue
+			}
+			if ch == '}' || ch == ']' {
+				depth -= 1
+				i += 1
+				if depth <= 0 { break }
+				continue
+			}
+			if ch == '"' {
+				if depth == 1 {
+					// Parse key string slice at root object depth
+					k_start := i + 1
+					j := k_start
+					esc_k := false
+					for j < len(body) {
+						c2 := body[j]
+						if esc_k { esc_k = false }
+						else if c2 == '\\' { esc_k = true }
+						else if c2 == '"' { break }
+						j += 1
+					}
+					if j >= len(body) { return 0, false }
+					after := skip_ws(body, j + 1)
+					if after < len(body) && body[after] == ':' && body[k_start:j] == key {
+						return skip_ws(body, after + 1), true
+					}
+					i = j + 1
+					continue
+				}
+				in_str = true
+			}
+			i += 1
+		}
+		return 0, false
+	}
+
 	needle := fmt.tprintf(`"%s"`, key)
 	search_off := 0
 	for search_off < len(body) {
@@ -206,4 +261,61 @@ json_extract_raw_object :: proc(body, key: string, allocator := context.temp_all
 		}
 	}
 	return "", false
+}
+
+// Splits a top-level JSON array of objects (`[{...},{...}]`) into non-owning `{...}` slices.
+json_array_objects :: proc(arr_json: string, allocator := context.temp_allocator) -> [dynamic]string {
+	out := make([dynamic]string, 0, 8, allocator)
+	p := skip_ws(arr_json, 0)
+	if p >= len(arr_json) || arr_json[p] != '[' { return out }
+	depth := 0
+	in_str := false
+	escaped := false
+	obj_start := -1
+	for i := p + 1; i < len(arr_json); i += 1 {
+		ch := arr_json[i]
+		if in_str {
+			if escaped { escaped = false }
+			else if ch == '\\' { escaped = true }
+			else if ch == '"' { in_str = false }
+			continue
+		}
+		if ch == '"' {
+			in_str = true
+		} else if ch == '{' {
+			if depth == 0 { obj_start = i }
+			depth += 1
+		} else if ch == '}' {
+			depth -= 1
+			if depth == 0 && obj_start >= 0 {
+				append(&out, arr_json[obj_start:i + 1])
+				obj_start = -1
+			}
+		} else if ch == ']' && depth == 0 {
+			break
+		}
+	}
+	return out
+}
+
+// Parses a flat JSON array of nonnegative integers (`[12, 45, 90]`) into u64 values.
+json_array_u64s :: proc(arr_json: string, allocator := context.temp_allocator) -> [dynamic]u64 {
+	out := make([dynamic]u64, 0, 16, allocator)
+	p := skip_ws(arr_json, 0)
+	if p >= len(arr_json) || arr_json[p] != '[' { return out }
+	i := p + 1
+	for i < len(arr_json) {
+		ch := arr_json[i]
+		if ch == ']' { break }
+		if ch >= '0' && ch <= '9' {
+			start := i
+			for i < len(arr_json) && arr_json[i] >= '0' && arr_json[i] <= '9' { i += 1 }
+			if v, ok := strconv.parse_u64_of_base(arr_json[start:i], 10); ok {
+				append(&out, v)
+			}
+			continue
+		}
+		i += 1
+	}
+	return out
 }

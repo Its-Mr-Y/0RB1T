@@ -363,6 +363,21 @@ apply_missed_flyby_deflection :: proc(u: ^Universe, probe: ^Space_Object, tr: Ac
     return v3_dist(p_rel, rel_p)
 }
 
+@(private="file")
+safe_capture_radius_km :: proc(dest: Body_ID) -> f64 {
+    if dest == .Sun { return 0.35 * AU_KM }
+    b := SOLAR_BODIES[dest]
+    if dest == .Earth {
+        // Safe operational LEO below Earth's 1.15 Re inner Van Allen belt edge and above heavy drag.
+        return b.radius_km + 750.0
+    }
+    if b.rad_peak_krad_day > 0.0 && b.rad_outer_r > 0.0 {
+        // Park outside intense planetary radiation belts (e.g. 17.5 Rj at Jupiter, 11.5 Rs at Saturn).
+        return b.radius_km * (b.rad_outer_r + 1.5)
+    }
+    return b.radius_km * 3.2
+}
+
 // Resolves transfer arrival at `tr.arrive_s` (propagating target phase dynamically, validating burn error and DV).
 // Recoverable-first policy: never deletes craft on missed capture; transitions to recoverable drift + safe mode.
 // `result.summary` is allocated with `allocator` (default `context.temp_allocator`).
@@ -438,7 +453,7 @@ resolve_transfer_arrival :: proc(
         if probe.dv_budget_ms >= aero_dv {
             probe.dv_budget_ms = max(0.0, probe.dv_budget_ms - aero_dv)
             probe.in_safe_mode = false
-            dest_r := SOLAR_BODIES[tr.dest_body].radius_km * 3.4
+            dest_r := safe_capture_radius_km(tr.dest_body)
             probe.orbit = Kepler_Elements{tr.dest_body, dest_r, 0.14, 8.0 * DEG2RAD, 0.2, 0.0, 0.0, arrival_s}
             return Transfer_Flight_Result{
                 outcome          = .Aerocaptured,
@@ -485,11 +500,11 @@ resolve_transfer_arrival :: proc(
             p_tgt, _ := kepler_heliocentric_state(tgt.orbit, arrival_s)
             miss_km = v3_dist(p_probe, p_tgt)
         } else {
-            dest_r := tr.dest_body == .Sun ? 0.35 * AU_KM : SOLAR_BODIES[tr.dest_body].radius_km * 3.2
+            dest_r := safe_capture_radius_km(tr.dest_body)
             probe.orbit = Kepler_Elements{tr.dest_body, dest_r, 0.04, 8.0 * DEG2RAD, 0.2, 0.0, 0.0, arrival_s}
         }
     } else {
-        dest_r := tr.dest_body == .Sun ? 0.35 * AU_KM : SOLAR_BODIES[tr.dest_body].radius_km * 3.2
+        dest_r := safe_capture_radius_km(tr.dest_body)
         probe.orbit = Kepler_Elements{tr.dest_body, dest_r, 0.04, 8.0 * DEG2RAD, 0.2, 0.0, 0.0, arrival_s}
     }
 

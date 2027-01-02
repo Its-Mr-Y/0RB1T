@@ -155,6 +155,9 @@ universe_store_save :: proc(s: ^Store, u: ^sim.Universe, ag: ^sim.Agency) -> Sto
         if rc_a != SQLITE_DONE { return .IO_Error }
     }
 
+    // Clear stale rows from recycled dead slots before batch-upserting live universe objects inside this transaction.
+    if ok_del, _ := sql_exec(s.api, s.db, "DELETE FROM universe_objects"); !ok_del { return .IO_Error }
+
     // Batch-upsert all simulated objects inside the single transaction (very fast in SQLite WAL!)
     o_stmt, ok_o := sql_prepare(s.api, s.db,
         `INSERT OR REPLACE INTO universe_objects

@@ -372,13 +372,36 @@ agency_launch_spacecraft :: proc(
     if rules == {} {
         rules = {.Auto_Capture_Burn, .Auto_Evade_Conjunction, .Auto_Low_Power_Safe_Mode}
     }
+    launch_a_km := 7_050.0 // ~679 km safe operational LEO parking orbit
+    if bp.bus == .Station_Core_Bus {
+        launch_a_km = 6_850.0
+    } else if is_rel {
+        launch_a_km = 7_260.0 // ~889 km high-LEO relay shell (above heavy drag and below 1.15 Re Van Allen edge)
+    }
+    bus_area_m2 := 18.0
+    switch bp.bus {
+    case .MicroSat_Bus:     bus_area_m2 = 8.0
+    case .Explorer_Bus:     bus_area_m2 = 18.0
+    case .DeepSpace_Bus:    bus_area_m2 = 28.0
+    case .Mining_Rig_Bus:   bus_area_m2 = 36.0
+    case .Station_Core_Bus: bus_area_m2 = 450.0
+    }
+    launch_inc := 28.5 * DEG2RAD
+    launch_lan := 0.3
+    for existing in u.objects {
+        if existing.alive && existing.kind == .Space_Station && existing.owner_agency == ag.id && existing.orbit.parent == .Earth {
+            launch_inc = existing.orbit.i_rad
+            launch_lan = existing.orbit.lan_rad
+            break
+        }
+    }
     obj := Space_Object{
         id                     = id,
         designation            = strings.clone(len(bp.name) > 0 ? bp.name : fmt.tprintf("CRAFT-%03d", id)),
         unid_code              = fmt.aprintf("UNID-%04d", id),
         kind                   = bp.bus == .Station_Core_Bus ? .Space_Station : .Player_Probe,
         true_kind              = bp.bus == .Station_Core_Bus ? .Space_Station : .Player_Probe,
-        orbit                  = Kepler_Elements{.Earth, 6_820.0, 0.002, 28.5 * DEG2RAD, 0.3, 0.0, 0.0, now_s},
+        orbit                  = Kepler_Elements{.Earth, launch_a_km, 0.002, launch_inc, launch_lan, 0.0, 0.0, now_s},
         mass_kg                = metrics.wet_mass_kg,
         dry_mass_kg            = metrics.dry_mass_kg,
         propellant_kg          = max(0.0, bp.propellant_kg),
@@ -388,7 +411,7 @@ agency_launch_spacecraft :: proc(
         heat_shield_kg         = clamp(bp.heat_shield_kg, 0.0, 2_500.0),
         rad_hardening          = clamp(bp.rad_hardening, 0.0, 0.90),
         radius_m               = bp.bus == .Station_Core_Bus ? 24.0 : 4.2,
-        area_m2                = bp.bus == .Station_Core_Bus ? 450.0 : 22.0,
+        area_m2                = bus_area_m2,
         cd                     = 2.2,
         albedo                 = 0.48,
         spectral               = .A_Artificial_Alloy,
@@ -675,8 +698,20 @@ agency_capture_asteroid :: proc(u: ^Universe, ag: ^Agency, ast_id: u64, now_s: i
     return true, fmt.tprintf("Captured %s into Earth orbit (-$35M, +120,000 kg ore access).", ast.designation)
 }
 
+staff_role_cap :: proc(role: Staff_Role) -> int {
+    switch role {
+    case .Flight_Dynamics:  return 6
+    case .Deep_Space_Comms: return 6
+    case .Spectroscopy:     return 7
+    case .Propulsion_Eng:   return 7
+    case .Autonomy_AI:      return 6
+    }
+    return 6
+}
+
 agency_hire_staff :: proc(ag: ^Agency, role: Staff_Role) -> bool {
     cost :: i64(250_000)
+    if ag.staff[role] >= staff_role_cap(role) { return false }
     if ag.funds_usd < cost { return false }
     ag.funds_usd -= cost
     ag.staff[role] += 1

@@ -4,7 +4,30 @@ import "core:fmt"
 import "core:math"
 import "core:strings"
 
-MAX_DEBRIS_FRAGMENTS :: 1200
+MAX_DEBRIS_FRAGMENTS :: 750
+
+// Inserts a spawned object, recycling a retired non-owned debris or escaped-visitor slot when available
+// so long-running persistent worlds never stall on dead-object bloat or leak strings.
+universe_insert_object :: proc(u: ^Universe, obj: Space_Object, skip_a := -1, skip_b := -1) -> int {
+    for &existing, idx in u.objects {
+        if idx == skip_a || idx == skip_b { continue }
+        if !existing.alive && len(existing.owner_agency) == 0 && (existing.kind == .Space_Debris || existing.orbit.e >= 1.0) {
+            delete_key(&u.id_to_index, existing.id)
+            delete(existing.designation)
+            delete(existing.unid_code)
+            delete(existing.owner_agency)
+            delete(existing.transponder_sig)
+            delete(existing.discovered_by)
+            existing = obj
+            u.id_to_index[obj.id] = idx
+            return idx
+        }
+    }
+    append(&u.objects, obj)
+    idx := len(u.objects) - 1
+    u.id_to_index[obj.id] = idx
+    return idx
+}
 
 Autonomy_Rule :: enum {
     Auto_Capture_Burn,
@@ -526,8 +549,7 @@ spawn_collision_debris :: proc(
             health_pct  = 5.0,
             alive       = true,
         }
-        append(&u.objects, frag)
-        u.id_to_index[fid] = len(u.objects) - 1
+        _ = universe_insert_object(u, frag, idx_a, idx_b)
         universe_set_knowledge(u, agency_notify, Catalog_Entry{
             object_id = fid, level = .Identified, sigma_km = 2.8,
             last_observed_s = impact_s, observation_count = 1, catalogued = true,
@@ -552,7 +574,9 @@ apply_gravity_perturbation :: proc(
     enc_s: i64,
     agency_notify := "AGENCY-01",
 ) -> bool {
-    if last_t, ok := es.perturbed_pairs[obj.id]; ok && math.abs(f64(enc_s - last_t)) < 30.0 * DAY_S {
+    // Cooldown exceeds the planet's SOI crossing time so a single flyby applies one integrated patched-conic bend.
+    cool_days := planet == .Jupiter ? 365.0 : 60.0
+    if last_t, ok := es.perturbed_pairs[obj.id]; ok && math.abs(f64(enc_s - last_t)) < cool_days * DAY_S {
         return false
     }
     p_pos, p_vel := body_heliocentric_state(planet, enc_s)
@@ -565,12 +589,15 @@ apply_gravity_perturbation :: proc(
     v_inf := v3_sub(o_vel, p_vel)
     v_inf_mag := v3_len(v_inf)
     if v_inf_mag < 0.05 { return false }
+    // Only apply the encounter bend while inbound (approaching periapsis); never pull an outbound body back inward.
+    if v3_dot(r_rel, v_inf) >= 0.0 { return false }
 
-    // Hyperbolic deflection angle delta = 2 * atan(mu / (b * v_inf^2)), clamped to realistic encounter bend.
+    // Hyperbolic deflection angle delta = 2 * atan(mu / (b * v_inf^2)) with no artificial minimum turn floor.
     mu_p := body_mu(planet)
     b := max(SOLAR_BODIES[planet].radius_km * 2.5, dist)
     delta := 2.0 * math.atan(mu_p / (b * v_inf_mag * v_inf_mag))
-    delta = clamp(delta, 0.03, 0.65)
+    if delta < 0.001 { return false }
+    delta = min(delta, 0.65)
 
     // Rotate v_inf in the encounter plane toward the planet.
     n_hat := v3_norm(v3_cross(r_rel, v_inf))
@@ -681,8 +708,20 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
     days_span := f64(span) / DAY_S
     if days_span > 0.0 {
         unid_alive := 0
+        alive_total := 0
         for &obj in u.objects {
             if !obj.alive { continue }
+            alive_total += 1
+
+            // Retire hyperbolic interstellar visitors once they have passed perihelion and escaped beyond 30 AU.
+            if obj.orbit.e >= 1.0 && obj.orbit.parent == .Sun && target_s > obj.orbit.epoch_s + 365 * 86_400 {
+                hp, _ := kepler_to_state(obj.orbit, target_s)
+                if v3_len(hp) > 30.0 * AU_KM {
+                    obj.alive = false
+                    alive_total -= 1
+                    continue
+                }
+            }
 
             // Secular J2 oblateness precession for planetary/lunar orbiters (non-Lagrange)
             if obj.lagrange_point == .None && obj.orbit.parent != .Sun && obj.orbit.e < 0.95 {
@@ -696,9 +735,15 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                 peri_alt := kepler_periapsis_km(obj.orbit) - SOLAR_BODIES[.Earth].radius_km
                 if peri_alt < 900.0 && (obj.kind == .Space_Debris || obj.kind == .Artificial_Satellite || obj.kind == .Player_Probe || obj.kind == .Space_Station) {
                     drag_res := apply_atmospheric_drag(&obj, f64(span), es.weather.drag_multiplier)
-                    if drag_res.reentered && obj.kind == .Space_Debris {
+                    if drag_res.reentered {
                         obj.alive = false
                         obj.health_pct = 0.0
+                        alive_total -= 1
+                        if (obj.kind == .Player_Probe || obj.kind == .Space_Station) && obj.owner_agency == agency_notify {
+                            universe_push_event(u, target_s, .Autonomous_Action, agency_notify, obj.id,
+                                fmt.tprintf("%s lost on atmospheric reentry", obj.designation),
+                                "Orbital decay dropped periapsis below fatal atmosphere threshold after propellant depletion.")
+                        }
                         continue
                     }
                 }
@@ -771,7 +816,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
             a_km := par == .Sun ? rng_range(&rng, 0.95, 3.6) * AU_KM : rng_range(&rng, 7_800.0, 44_000.0)
             urad := rng_range(&rng, 6.0, 320.0)
             uspin, utumb := default_object_spin(nid, tk, urad, .X_Anomalous)
-            append(&u.objects, Space_Object{
+            _ = universe_insert_object(u, Space_Object{
                 id               = nid,
                 designation      = fmt.aprintf("OBJ-%04d", nid),
                 unid_code        = fmt.aprintf("UNID-%04d", nid),
@@ -789,17 +834,19 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                 is_tumbling      = utumb,
                 alive            = true,
             })
-            u.id_to_index[nid] = len(u.objects) - 1
+            alive_total += 1
         }
 
-        // Autonomous rival agency activity every ~18 days: new satellite launch OR aging commercial sat becomes a new derelict!
-        if (target_s / (18 * 86400)) > (start_s / (18 * 86400)) && len(u.objects) < 2_600 {
+        // Autonomous rival agency activity every ~18 days: aging commercial sat becomes derelict OR new launch up to steady-state traffic cap.
+        if (target_s / (18 * 86400)) > (start_s / (18 * 86400)) && alive_total < 2_300 {
             rng := Rng{state = u.seed ~ u64(target_s) ~ 0x517CC1B7}
             der_cnt := 0
+            sat_alive := 0
             degraded_sat_idx := -1
             for o, oi in u.objects {
                 if !o.alive { continue }
                 if o.kind == .Derelict_Spacecraft { der_cnt += 1 }
+                if o.kind == .Artificial_Satellite { sat_alive += 1 }
                 if degraded_sat_idx < 0 && o.kind == .Artificial_Satellite && len(o.owner_agency) > 0 && o.owner_agency != agency_notify && o.health_pct < 62.0 {
                     degraded_sat_idx = oi
                 }
@@ -819,7 +866,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                 universe_push_event(u, target_s, .Autonomous_Action, agency_notify, s.id,
                     fmt.tprintf("Commercial satellite %s lost attitude lock (now derelict)", s.designation),
                     "Transponder drifted silent & tumbling; detumble/recovery authorized.")
-            } else {
+            } else if sat_alive < 260 {
                 // Rival agency launches a fresh commercial satellite into LEO/GEO!
                 nid := u.next_obj_id
                 u.next_obj_id += 1
@@ -827,7 +874,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                 owner := rivals[int(nid) % len(rivals)]
                 is_rel := nid % 3 == 0
                 a_km := is_rel ? 42_164.0 : rng_range(&rng, 6_850.0, 7_950.0)
-                append(&u.objects, Space_Object{
+                _ = universe_insert_object(u, Space_Object{
                     id                     = nid,
                     designation            = fmt.aprintf("RIV-SAT-%04d", nid),
                     unid_code              = fmt.aprintf("UNID-%04d", nid),
@@ -851,7 +898,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                     cd                     = 2.2,
                     alive                  = true,
                 })
-                u.id_to_index[nid] = len(u.objects) - 1
+                alive_total += 1
                 es.rival_events_logged += 1
                 universe_push_event(u, target_s, .Player_Relay_Online, owner, nid,
                     fmt.tprintf("%s deployed RIV-SAT-%04d into Earth orbit", owner, nid),
@@ -860,7 +907,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
         }
 
         // Rare time-limited Hyperbolic Interstellar Visitor (e > 1.0) roughly every ~120 days (~3/year)!
-        if (target_s / (120 * 86400)) > (start_s / (120 * 86400)) && len(u.objects) < 2_650 {
+        if (target_s / (120 * 86400)) > (start_s / (120 * 86400)) && alive_total < 2_350 {
             rng := Rng{state = u.seed ~ u64(target_s) ~ 0xCAFEBABE}
             nid := u.next_obj_id
             u.next_obj_id += 1
@@ -874,7 +921,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
             vname := fmt.aprintf("%dI/2026-V%d", es.visitors_spawned, nid % 100)
             vrad := rng_range(&rng, 250.0, 1_800.0)
             vspin, vtumb := default_object_spin(nid, .Comet, vrad, .X_Anomalous)
-            append(&u.objects, Space_Object{
+            _ = universe_insert_object(u, Space_Object{
                 id            = nid,
                 designation   = vname,
                 unid_code     = fmt.aprintf("UNID-%04d", nid),
@@ -891,6 +938,7 @@ universe_advance :: proc(u: ^Universe, es: ^Emergent_Sim_State, target_s: i64, a
                 is_tumbling   = vtumb,
                 alive         = true,
             })
+            alive_total += 1
             universe_push_event(u, target_s, .Interstellar_Visitor, agency_notify, nid,
                 fmt.tprintf("Hyperbolic interstellar visitor detected: %s (e=%.2f)", vname, exc),
                 fmt.tprintf("Inbound perihelion %.2f AU in ~35 days. Narrow intercept window before solar escape.", peri_au))

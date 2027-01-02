@@ -252,23 +252,24 @@ export function renderLaunchView(workspace, ctx) {
   };
   workspace.querySelector("#ln-pre-jove").onclick = () => {
     actions.playClick();
-    Object.assign(bp, { name: "JOVE-HARVESTER", bus: "MiningRig", prop: "NTR", propKg: 4200, powerSource: "RTG", launcher: "Heavy", targetBody: "Jupiter", radHardening: 0.75, heatShieldKg: 0, instruments: ["Radar", "MassSpec", "Drill", "RelayDish"] });
+    Object.assign(bp, { name: "JOVE-HARVESTER", bus: "MiningRig", prop: "HallIon", propKg: 4800, powerSource: "RTG", launcher: "Heavy", targetBody: "Jupiter", radHardening: 0.85, heatShieldKg: 0, instruments: ["Radar", "MassSpec", "Drill", "RelayDish"] });
     re();
   };
 
   workspace.querySelector("#ln-dry-lab").onclick = () => {
     actions.playClick();
+    const busArea = { MicroSat: 8, Explorer: 18, DeepSpace: 28, MiningRig: 36, StationCore: 450 }[bp.bus] || 18;
     actions.openInLab({
       label: `BLUEPRINT · ${validateCraftDesignation(bp.name).clean || "SAT"}`,
       parent: bp.targetBody,
-      altKm: bp.targetBody === "Jupiter" ? 420000 : 480,
+      altKm: bp.targetBody === "Jupiter" ? 1150000 : (bp.targetBody === "Saturn" ? 610000 : 889),
       ecc: 0.02,
       incDeg: 45,
       massKg: Math.round(ev.wet),
-      areaM2: bp.bus === "MicroSat" ? 8 : (bp.bus === "StationCore" ? 48 : 18),
+      areaM2: busArea,
       powerSource: bp.powerSource,
       powerW: Math.round(ev.power1AuW),
-      batteryWh: bp.bus === "MicroSat" ? 800 : 2400,
+      batteryWh: bp.bus === "MicroSat" ? 500 : (bp.bus === "StationCore" ? 4000 : 1200),
       radHardening: bp.radHardening,
       heatShieldKg: bp.heatShieldKg,
     });
