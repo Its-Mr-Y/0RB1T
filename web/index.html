@@ -264,11 +264,12 @@
       border-radius: 2px;
     }
     .btn-secondary:hover { border-color: var(--ivory); color: var(--ivory); }
+    .btn-apk { border-color: var(--signal); color: var(--ivory); font-weight: 700; }
+    .btn-apk:hover { background: rgba(var(--signal-rgb), 0.14); border-color: var(--signal); color: var(--ivory); }
 
     .session-loop {
-      flex: 1 1 280px;
-      max-width: 360px;
-      margin: 0;
+      max-width: 470px;
+      margin: 0 0 14px;
       padding: 10px 13px;
       border-left: 2px solid var(--signal);
       background: var(--surface);
@@ -499,6 +500,7 @@
         <span class="hide-xs">ACCENT</span>
       </button>
       <button class="meta-btn" type="button" data-theme-toggle title="Cycle Dark / Light / Paper theme">☾ DARK</button>
+      <a class="meta-btn hide-xs" href="./0RB1T.apk" download="0RB1T-v10.apk" title="Download signed Android APK">ANDROID APK ↓</a>
       <a class="meta-btn hide-xs" href="./terminal/#account">SIGN IN</a>
       <a class="cta-top" href="./terminal/">OPEN TERMINAL ▸</a>
     </div>
@@ -510,17 +512,18 @@
       <h1>0RB1T</h1>
       <p class="lead">
         Persistent real-time Solar System tracking &amp; space agency simulation powered by one unified <strong>Odin WebAssembly core</strong>.
-        Switch between <strong>Solo Sandbox</strong> and <strong>Shared Sky (1:1 Live)</strong>, dry-run spacecraft &amp; real <strong>ISS / Hubble / JWST / Apophis</strong> orbits inside the in-workstation <strong>Orbit Lab</strong> — <strong>everything keeps moving while you're offline.</strong>
+        Runs on a <strong>1:1 Live Persistent UTC</strong> clock synced with <strong>Shared Sky</strong>, with dry-run <strong>ISS / Hubble / JWST / Apophis</strong> orbits inside the in-workstation <strong>Orbit Lab</strong> — <strong>everything keeps moving while you're offline.</strong>
       </p>
       <div class="cta-row">
         <a class="btn-primary" href="./terminal/">PLAY IN BROWSER &nbsp;▸</a>
-      <div class="session-loop" aria-label="Your first session">
-        <strong>YOUR FIRST SESSION</strong><br>
-        1. Observe an Earth-orbit track → 2. Sell calibrated science &amp; claim a contract →
-        3. Launch your earning Relay Sat with a <strong>$1.00M First-Launch Grant credit</strong>.
-      </div>
+        <a class="btn-secondary btn-apk" id="btn-dl-apk" href="./0RB1T.apk" download="0RB1T-v10.apk">DOWNLOAD ANDROID APK (v10) ↓</a>
         <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T/releases" target="_blank" rel="noopener">Desktop / Server Binary</a>
         <a class="btn-secondary" href="https://github.com/Its-Mr-Y/0RB1T" target="_blank" rel="noopener">Source</a>
+      </div>
+      <div class="session-loop" aria-label="Your first session">
+        <strong>YOUR FIRST SESSION</strong><br>
+        1. Build &amp; name your first Relay Sat with a <strong>$1.00M First-Launch Grant credit</strong> →
+        2. Run an Earth-orbit Observe &amp; Spectral Assay → 3. Claim agent missions &amp; expand refineries.
       </div>
       <div class="orbi-intro">
         <svg viewBox="0 0 64 58" width="44" height="40" aria-hidden="true" style="flex-shrink:0;">
@@ -580,7 +583,7 @@
 
   <footer>
     <span><strong>0RB1T</strong> · Precision Orbital Systems · No user-serviceable parts in orbit</span>
-    <span><a href="./terminal/">/terminal</a> · <a href="https://github.com/Its-Mr-Y/0RB1T">GitHub</a></span>
+    <span><a href="./terminal/">/terminal</a> · <a href="./0RB1T.apk" download="0RB1T-v10.apk">Android APK (v10)</a> · <a href="https://github.com/Its-Mr-Y/0RB1T">GitHub</a></span>
   </footer>
 
   <script>

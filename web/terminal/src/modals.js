@@ -123,6 +123,10 @@ export function showSettingsModal(hooks) {
       <button class="btn ${audioOn ? "on" : ""}" id="sys-audio" type="button" style="flex:1;">${audioOn ? "MUTE AUDIO" : "ENABLE AUDIO"}</button>
       <button class="btn" id="sys-export" type="button" style="flex:1;">DOWNLOAD SAVE JSON</button>
     </div>
+    ${!window.ORBIT_STANDALONE ? `
+    <div class="toolbar" style="margin:0 0 12px;">
+      <a class="btn signal" id="sys-dl-apk" href="../0RB1T.apk" download="0RB1T-${escHtml(snap.version)}.apk" style="flex:1;text-align:center;text-decoration:none;">DOWNLOAD ANDROID APK (${escHtml(snap.version)}) ↓</a>
+    </div>` : ""}
     <div class="sec-rule">
       <div class="sec-label"><span>FACTORY RESET LOCAL AGENCY</span><span class="dim">DESTRUCTIVE</span></div>
       <div class="dim" style="font-size:11px;margin-bottom:6px;">Type <b>RESET</b> below to re-seed a fresh Solar System from scratch.</div>

@@ -36,6 +36,8 @@ const replacements = [
   ["web/index.html", /OPERATIONS · v\d+/g, `OPERATIONS · ${nextTag}`],
   ["web/index.html", /RELEASE v\d+/g, `RELEASE ${nextTag}`],
   ["web/index.html", /0RB1T <code>v\d+<\/code>/g, `0RB1T <code>${nextTag}</code>`],
+  ["web/index.html", /0RB1T-v\d+\.apk/g, `0RB1T-${nextTag}.apk`],
+  ["web/index.html", /ANDROID APK \(v\d+\)/gi, m => m[0] === "A" && m[1] === "N" ? `ANDROID APK (${nextTag})` : `Android APK (${nextTag})`],
   ["web/index.html", /og-card\.jpg\?v=\d+/g, `og-card.jpg?v=${nextNum}`],
   ["web/terminal/index.html", /0RB1T v\d+/g, `0RB1T ${nextTag}`],
   ["web/terminal/index.html", /id="ver-pill">v\d+</g, `id="ver-pill">${nextTag}<`],
